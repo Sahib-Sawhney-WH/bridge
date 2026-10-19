@@ -1,0 +1,44 @@
+# Live dropdowns for az parameters. Each resolver lists values with a low-risk command, run in the
+# active context only when you focus or refresh the field. Never required: a field without a
+# resolver, or whose resolver fails, is a plain text box. Resolvers that aren't low risk are refused.
+resolvers:
+  resource-group:
+    params: ["--resource-group", "-g"]
+    cli: az
+    argv: ["az", "group", "list", "-o", "json"]
+    parse: json
+    value: name
+  group-name:
+    params: ["--name", "-n"]
+    cli: az
+    argv: ["az", "group", "list", "-o", "json"]
+    parse: json
+    value: name
+    scope: ["az group show", "az group delete", "az group update", "az group export", "az group wait"]
+  location:
+    params: ["--location", "-l"]
+    cli: az
+    argv: ["az", "account", "list-locations", "-o", "json"]
+    parse: json
+    value: name
+    label: displayName
+  subscription:
+    params: ["--subscription"]
+    cli: az
+    argv: ["az", "account", "list", "-o", "json"]
+    parse: json
+    value: id
+    label: name
+  keyvault-name:
+    params: ["--vault-name"]
+    cli: az
+    argv: ["az", "keyvault", "list", "-o", "json"]
+    parse: json
+    value: name
+  webapp-name:
+    params: ["--name", "-n"]
+    cli: az
+    argv: ["az", "webapp", "list", "-o", "json"]
+    parse: json
+    value: name
+    scope: ["az webapp show", "az webapp delete", "az webapp restart", "az webapp start", "az webapp stop", "az webapp config", "az webapp log"]

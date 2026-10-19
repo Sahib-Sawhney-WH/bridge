@@ -1,0 +1,17 @@
+# Live dropdowns for pac parameters. pac prints tables, so columns are read by their headers.
+resolvers:
+  environment:
+    params: ["--environment", "-env"]
+    cli: pac
+    argv: ["pac", "env", "list"]
+    parse: table
+    value: "Environment URL"
+    label: "Display Name"
+  admin-environment:
+    params: ["--environment", "-env"]
+    cli: pac
+    argv: ["pac", "admin", "list"]
+    parse: table
+    value: "Environment Url"
+    label: "Environment"
+    scope: ["pac admin"]
