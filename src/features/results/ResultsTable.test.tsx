@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ResultsTable } from "./ResultsTable";
 import { buildTable, type ResultTable } from "./table";
 
@@ -120,4 +120,42 @@ test("Copy cell copies the focused cell; arrows move and Ctrl+C copies", async (
   fireEvent.keyDown(document.activeElement!, { key: "Home" });
   expect(document.activeElement).toHaveAttribute("data-cell", "1:0");
   expect(document.activeElement).toHaveTextContent("rg-web");
+});
+
+const secrets = [
+  { name: "app", password: "pw1", properties: { password: "pw2", note: "ok" } },
+  { name: "web", password: "pw3", properties: { password: "pw4", note: "fine" } },
+];
+
+test("masked columns show the mask and never reach filter, copy or CSV", async () => {
+  render(<ResultsTable table={table(secrets)} masked={["password", "properties.password"]} />);
+  expect(document.body.textContent).not.toMatch(/pw\d/);
+  expect(column(1)).toEqual(["••••", "••••"]);
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter rows" }), { target: { value: "pw1" } });
+  await waitFor(() => expect(screen.getByText(/No rows match/)).toBeInTheDocument());
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter rows" }), { target: { value: "" } });
+  const cell = within(bodyRows()[0]!).getAllByRole("gridcell")[1]!;
+  act(() => cell.focus());
+  fireEvent.click(screen.getByRole("button", { name: /Copy cell/ }));
+  await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("••••"));
+  fireEvent.click(screen.getByRole("button", { name: /Copy as CSV/ }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+  const csv = writeText.mock.calls[1]![0];
+  expect(csv).toContain("••••");
+  expect(csv).not.toMatch(/pw\d/);
+  expect(csv).toContain("ok");
+});
+
+test("Use this in later steps names the active column", () => {
+  const onKeep = vi.fn();
+  render(<ResultsTable table={table([{ EnvironmentId: "e1", Name: "dev" }])} onKeep={onKeep} />);
+  const cell = within(bodyRows()[0]!).getAllByRole("gridcell")[0]!;
+  act(() => cell.focus());
+  fireEvent.click(screen.getByRole("button", { name: "Use this in later steps" }));
+  expect(onKeep).toHaveBeenCalledWith("EnvironmentId");
+});
+
+test("there is no keep button without onKeep", () => {
+  render(<ResultsTable table={table()} />);
+  expect(screen.queryByRole("button", { name: "Use this in later steps" })).not.toBeInTheDocument();
 });

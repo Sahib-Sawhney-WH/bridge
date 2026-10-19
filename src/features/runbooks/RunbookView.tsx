@@ -5,6 +5,7 @@ import { useBridge } from "../../lib/store";
 import { Preview } from "../form/Preview";
 import { RiskTag } from "../guardrails/RiskTag";
 import { ExportDialog } from "./ExportDialog";
+import { KeepDialog } from "./KeepDialog";
 import { MakeVariableDialog, type MakeTarget } from "./MakeVariableDialog";
 import { stepBuilt, substitute } from "./placeholders";
 import { HIGH_RISK_TEXT, RunAllDialog } from "./RunAllDialog";
@@ -213,6 +214,7 @@ export function RunbookView() {
       </div>
       <ExportDialog slug={open.slug} name={rb.name} modified={open.modified} open={exportOpen} onClose={() => setExportOpen(false)} />
       <RunAllDialog open={runAllOpen} onClose={() => setRunAllOpen(false)} />
+      <KeepDialog />
       <MakeVariableDialog
         target={target}
         onClose={(created) => {

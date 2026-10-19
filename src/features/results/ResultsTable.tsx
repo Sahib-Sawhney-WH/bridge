@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useDeferredValue, useMemo, useRef, useState } from "react";
-import { CaretDown, CaretUp, Check, Copy, MagnifyingGlass } from "@phosphor-icons/react";
-import { cellText, columnKind, filterRows, nextSort, type ResultTable, rowsLabel, type SortState, sortRows, toCsv } from "./table";
+import { BookmarkSimple, CaretDown, CaretUp, Check, Copy, MagnifyingGlass } from "@phosphor-icons/react";
+import { SECRET_MASK } from "../../lib/argv";
+import { type Cell, cellText, columnKind, filterRows, nextSort, type ResultTable, rowsLabel, type SortState, sortRows, toCsv, type TableRow } from "./table";
 
 /** Rows rendered at most. Filtering, sorting and Copy as CSV still use every row. */
 export const RENDER_CAP = 5000;
@@ -8,10 +9,35 @@ const PAGE = 20;
 const fmt = (n: number) => n.toLocaleString("en-US");
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
+const NONE: string[] = [];
+
+/** The rows with every non-empty cell of a masked column replaced by the mask. Done once, before filter, sort and copy. */
+function maskRows(rows: TableRow[], masked: string[]): TableRow[] {
+  if (masked.length === 0) return rows;
+  return rows.map((row) => {
+    const cells = Object.create(null) as Record<string, Cell>;
+    Object.assign(cells, row.cells);
+    for (const col of masked) {
+      const v = cells[col];
+      if (v !== null && v !== undefined && v !== "") cells[col] = SECRET_MASK;
+    }
+    return { index: row.index, cells };
+  });
+}
+
 type Copied = { what: "cell" | "csv"; ok: boolean; message: string } | null;
 
-export function ResultsTable({ table }: { table: ResultTable }) {
-  const { columns, rows } = table;
+type Props = {
+  table: ResultTable;
+  /** Columns that show the mask. Keep the array stable between renders. */
+  masked?: string[];
+  /** Offers "Use this in later steps" for the active cell's column. */
+  onKeep?: (column: string) => void;
+};
+
+export function ResultsTable({ table, masked = NONE, onKeep }: Props) {
+  const { columns } = table;
+  const rows = useMemo(() => maskRows(table.rows, masked), [table.rows, masked]);
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [sort, setSort] = useState<SortState | null>(null);
@@ -103,6 +129,12 @@ export function ResultsTable({ table }: { table: ResultTable }) {
           {copyIcon("cell")}
           Copy cell
         </button>
+        {onKeep && (
+          <button type="button" onClick={() => columns[c] !== undefined && onKeep(columns[c])} disabled={columns.length === 0} className={toolButton}>
+            <BookmarkSimple size={14} weight="regular" aria-hidden />
+            Use this in later steps
+          </button>
+        )}
         <button type="button" onClick={copyCsv} disabled={sorted.length === 0} className={toolButton}>
           {copyIcon("csv")}
           Copy as CSV

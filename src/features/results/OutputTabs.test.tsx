@@ -1,4 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { LoadedRunbook, RunbookFile } from "../../lib/schema";
+import { useRunbook } from "../runbooks/store";
 import { OutputTabs } from "./OutputTabs";
 import { useResults } from "./store";
 import { buildTable } from "./table";
@@ -8,7 +10,21 @@ vi.mock("../terminal/TerminalPane", () => ({ TerminalPane: () => <div data-testi
 vi.mock("../../lib/ipc", () => ({ ipc: { cancelRun: () => Promise.resolve() } }));
 
 const result = { runId: "r1", ...buildTable([{ name: "a" }, { name: "b" }]) };
-beforeEach(() => useResults.setState(useResults.getInitialState()));
+beforeEach(() => {
+  useResults.setState(useResults.getInitialState());
+  useRunbook.setState(useRunbook.getInitialState());
+});
+
+function loaded(keep: Record<string, string>): LoadedRunbook {
+  const runbook: RunbookFile = {
+    name: "Setup",
+    variables: { sp_password: { label: "Password", secret: true } },
+    steps: [{ title: "Create", argv: ["az", "ad", "sp", "create", "-o", "json"], ...(Object.keys(keep).length ? { keep } : {}) }],
+  };
+  return { slug: "setup", text: "", runbook, steps: [{ commandId: "az ad sp create", risk: "low" }], warnings: [], modified: 1 };
+}
+const secretRows = buildTable([{ appId: "a1", password: "pw-secret" }]);
+const source = { slug: "setup", step: 0, secretFields: [], keepable: true };
 
 test("only the Terminal tab shows until a run has a table", () => {
   render(<OutputTabs />);
@@ -56,4 +72,35 @@ test("a run that asked for a table opens it; clearing returns to Terminal", () =
   act(() => useResults.getState().clear());
   expect(screen.queryByRole("tab", { name: /Table/ })).not.toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("the table masks a column once a later keep marks it secret", () => {
+  useRunbook.setState({ open: loaded({}) });
+  render(<OutputTabs />);
+  act(() => useResults.getState().show({ runId: "r2", ...secretRows, source, masked: [] }, true));
+  expect(screen.getByText("pw-secret")).toBeInTheDocument();
+  act(() => useRunbook.setState({ open: loaded({ sp_password: "password" }) }));
+  expect(screen.queryByText("pw-secret")).not.toBeInTheDocument();
+  expect(screen.getByText("••••")).toBeInTheDocument();
+});
+
+test("Use this in later steps asks the open runbook to keep the column", () => {
+  useRunbook.setState({ open: loaded({}) });
+  render(<OutputTabs />);
+  act(() => useResults.getState().show({ runId: "r2", ...secretRows, source, masked: [] }, true));
+  fireEvent.click(screen.getByRole("button", { name: "Use this in later steps" }));
+  expect(useRunbook.getState().keepRequest).toEqual({ step: 0, field: "appId", rows: 1, runId: "r2" });
+});
+
+test("no keep button for a loop step, another runbook, or a run that isn't a runbook step", () => {
+  useRunbook.setState({ open: loaded({}) });
+  render(<OutputTabs />);
+  act(() => useResults.getState().show({ runId: "r2", ...secretRows, source: { ...source, keepable: false }, masked: [] }, true));
+  expect(screen.queryByRole("button", { name: "Use this in later steps" })).not.toBeInTheDocument();
+  act(() => useResults.getState().show({ runId: "r3", ...secretRows, source, masked: [] }, true));
+  expect(screen.getByRole("button", { name: "Use this in later steps" })).toBeInTheDocument();
+  act(() => useRunbook.setState({ open: { ...loaded({}), slug: "other" } }));
+  expect(screen.queryByRole("button", { name: "Use this in later steps" })).not.toBeInTheDocument();
+  act(() => useResults.getState().show({ runId: "r4", ...secretRows }, true));
+  expect(screen.queryByRole("button", { name: "Use this in later steps" })).not.toBeInTheDocument();
 });

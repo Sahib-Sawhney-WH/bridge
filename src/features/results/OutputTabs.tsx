@@ -1,5 +1,7 @@
-import { type KeyboardEvent, useRef } from "react";
+import { type KeyboardEvent, useMemo, useRef } from "react";
 import { Table as TableIcon, TerminalWindow } from "@phosphor-icons/react";
+import { maskedColumns, secretKeptFields } from "../runbooks/keep";
+import { useRunbook } from "../runbooks/store";
 import { StatusStrip } from "../terminal/StatusStrip";
 import { TerminalPane } from "../terminal/TerminalPane";
 import { ResultsTable } from "./ResultsTable";
@@ -14,6 +16,20 @@ export function OutputTabs() {
   const refs = useRef<Partial<Record<OutputTab, HTMLButtonElement | null>>>({});
   const tabs: OutputTab[] = result ? ["terminal", "table"] : ["terminal"];
   const count = result?.rows.length ?? 0;
+  const open = useRunbook((s) => s.open);
+  const requestKeep = useRunbook((s) => s.requestKeep);
+  const source = result?.source;
+  const sameRunbook = source !== undefined && open?.slug === source.slug;
+  // The columns hiding a kept secret: the run's own, plus any the open runbook has gained since.
+  const masked = useMemo(() => {
+    if (!result) return [];
+    const later = source && open?.slug === source.slug ? maskedColumns(secretKeptFields(open.runbook, source.step), result.columns) : [];
+    return [...new Set([...(result.masked ?? []), ...later])];
+  }, [result, source, open]);
+  const onKeep =
+    result && source?.keepable && sameRunbook
+      ? (column: string) => requestKeep({ step: source.step, field: column, rows: result.rows.length, runId: result.runId })
+      : undefined;
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const i = tabs.indexOf(tab);
@@ -77,7 +93,7 @@ export function OutputTabs() {
         {result && (
           <div role="tabpanel" id="output-panel-table" aria-labelledby="output-tab-table" hidden={tab !== "table"} className="absolute inset-0">
             {/* A new run's table starts with no filter, sort or active cell. */}
-            <ResultsTable key={result.runId} table={result} />
+            <ResultsTable key={result.runId} table={result} masked={masked} onKeep={onKeep} />
           </div>
         )}
       </div>
