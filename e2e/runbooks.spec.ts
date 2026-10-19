@@ -13,7 +13,7 @@ function filesUnder(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesUnder(join(dir, e.name)) : [join(dir, e.name)]));
 }
 
-test("capture two steps, run them one at a time, export to bash, and no secret is saved anywhere", async () => {
+test("capture two steps, run them one at a time, export to all four targets, and no secret is saved anywhere", async () => {
   const page = app();
   const search = page.getByRole("textbox", { name: "Search commands" });
 
@@ -91,9 +91,29 @@ test("capture two steps, run them one at a time, export to bash, and no secret i
   const exported = readFileSync(join(app.home, "exports", "e2e-steps.sh"), "utf8");
   expect(lf(exported)).toBe(lf(readFileSync(GOLDEN, "utf8")));
 
-  // No file under BRIDGE_HOME holds a secret, history.db included.
+  // Acceptance 3: save the other three exports too, so the scan below covers every target.
+  const others = [
+    { radio: "PowerShell (.ps1)", file: "e2e-steps.ps1", reads: "$env:RB_VALUE" },
+    { radio: "GitHub Actions (.yml)", file: "e2e-steps.github.yml", reads: "${{ secrets.RB_VALUE }}" },
+    { radio: "Azure DevOps (.yml)", file: "e2e-steps.azure-pipelines.yml", reads: "RB_VALUE: $(RB_VALUE)" },
+  ];
+  for (const o of others) {
+    await exportDialog.getByRole("radio", { name: o.radio }).check();
+    await expect(exportDialog.getByLabel("Script preview")).toContainText(o.reads);
+    await exportDialog.getByRole("button", { name: "Save…" }).click();
+    await expect(exportDialog).toContainText(`${o.file}.`);
+    expect(readFileSync(join(app.home, "exports", o.file), "utf8")).toContain(o.reads);
+  }
+  // Back to bash, so the screenshot below shows the same preview as before.
+  await exportDialog.getByRole("radio", { name: "bash (.sh)" }).check();
+  await expect(exportDialog.getByLabel("Script preview")).toContainText("RB_VALUE");
+
+  // No file under BRIDGE_HOME holds a secret, history.db and all four exports included.
   const files = filesUnder(app.home);
   expect(files.some((f) => f.endsWith("e2e-steps.yaml"))).toBe(true);
+  for (const ext of ["sh", "ps1", "github.yml", "azure-pipelines.yml"]) {
+    expect(files.some((f) => f.endsWith(`e2e-steps.${ext}`)), ext).toBe(true);
+  }
   let scanned = 0;
   for (const f of files) {
     const bytes = readFileSync(f);
