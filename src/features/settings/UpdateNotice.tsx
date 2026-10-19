@@ -5,8 +5,8 @@ import { ArrowCircleUp } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
 import { useBridge } from "../../lib/store";
 import { popoverClass } from "../contexts/styles";
-import { errorText, useRunbook } from "../runbooks/store";
-import { UPDATE_KEY } from "./SettingsDialog";
+import { useRunbook } from "../runbooks/store";
+import { errorText, UPDATE_KEY } from "./keys";
 
 /** "Update available" in the context bar. Installs only when you click, and never during a run. */
 export function UpdateNotice() {

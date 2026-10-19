@@ -95,3 +95,16 @@ test("the table switch starts off and resets on every command selection", () => 
   useBridge.getState().clearCommand();
   expect(useBridge.getState().asTable).toBe(false);
 });
+
+test("openSettings opens Settings and closes the palette, but never over another dialog or a confirmation", () => {
+  useBridge.setState({ settingsOpen: false, paletteOpen: true, modalOpen: false, confirm: null });
+  useBridge.getState().openSettings();
+  expect(useBridge.getState()).toMatchObject({ settingsOpen: true, paletteOpen: false });
+  useBridge.setState({ settingsOpen: false, modalOpen: true });
+  useBridge.getState().openSettings();
+  expect(useBridge.getState().settingsOpen).toBe(false);
+  useBridge.setState({ modalOpen: false, confirm: { kind: "repeat", argv: ["az"], until: Date.now() + 1000 } });
+  useBridge.getState().openSettings();
+  expect(useBridge.getState().settingsOpen).toBe(false);
+  useBridge.setState({ confirm: null });
+});

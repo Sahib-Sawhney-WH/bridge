@@ -332,3 +332,16 @@ test("Settings comes after matching commands, and 'update' doesn't offer it", as
   await userEvent.type(input, "update");
   expect(screen.queryByRole("option", { name: /Settings/ })).toBeNull();
 });
+
+test("the Settings item does nothing while another dialog is open", async () => {
+  useBridge.setState({ paletteOpen: true, settingsOpen: false, modalOpen: true });
+  try {
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await userEvent.type(screen.getByRole("textbox", { name: "Search commands" }), "theme");
+    await userEvent.keyboard("{Enter}");
+    expect(useBridge.getState().settingsOpen).toBe(false);
+    expect(useBridge.getState().modalOpen).toBe(true);
+  } finally {
+    useBridge.setState({ modalOpen: false });
+  }
+});

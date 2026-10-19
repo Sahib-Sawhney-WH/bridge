@@ -10,7 +10,7 @@ import { UpdateNotice } from "../settings/UpdateNotice";
 export function ContextBar() {
   const context = useQuery({ queryKey: ["context"], queryFn: ipc.getContext, staleTime: 60_000 });
   const setPaletteOpen = useBridge((s) => s.setPaletteOpen);
-  const setSettingsOpen = useBridge((s) => s.setSettingsOpen);
+  const openSettings = useBridge((s) => s.openSettings);
   return (
     <header aria-label="Context" className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-chrome px-2">
       <ContextSwitcher />
@@ -36,7 +36,7 @@ export function ContextBar() {
           aria-label="Settings (Ctrl ,)"
           aria-keyshortcuts="Control+Comma"
           title="Settings (Ctrl ,)"
-          onClick={() => setSettingsOpen(true)}
+          onClick={openSettings}
           className="flex h-7 w-7 items-center justify-center rounded-ctl text-faint hover:bg-raised hover:text-muted"
         >
           <GearSix size={16} weight="regular" aria-hidden />

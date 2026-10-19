@@ -53,8 +53,11 @@ type BridgeState = {
   clearCommand: () => void;
   setValue: (name: string, value: FormValue) => void;
   setPaletteOpen: (open: boolean) => void;
-  /** Opening Settings also closes the palette. */
+  /** Opening Settings also closes the palette. Entry points use `openSettings`, which has the modal guard. */
   setSettingsOpen: (open: boolean) => void;
+  /** Opens Settings unless another dialog or a confirmation is open: closing Settings over one would
+   *  drop that dialog's Ctrl+Enter guard. Every entry point (Ctrl+,, the gear, the palette) uses this. */
+  openSettings: () => void;
   startRun: (run: RunState) => void;
   finishRun: (runId: string, exitCode: number | null, durationMs: number) => void;
   failRun: (runId: string, error: string) => void;
@@ -116,6 +119,8 @@ export const useBridge = create<BridgeState>()((set) => ({
   setValue: (name, value) => set((s) => ({ values: { ...s.values, [name]: value } })),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, paletteOpen: false } : { settingsOpen }),
+  openSettings: () =>
+    set((s) => (s.modalOpen || s.confirm !== null ? s : { settingsOpen: true, paletteOpen: false })),
   startRun: (run) => set({ run }),
   finishRun: (runId, exitCode, durationMs) =>
     set((s) => (s.run?.runId === runId ? { run: { ...s.run, status: "done", exitCode, durationMs } } : s)),

@@ -122,3 +122,11 @@ test("an update found at startup reaches the update status", () => {
   act(() => updateAvailableHandlers.at(-1)?.({ version: "0.2.0", notes: null }));
   expect(client.getQueryData(["update"])).toEqual({ version: "0.2.0", notes: null });
 });
+
+test("Ctrl+K does nothing while Settings is open", () => {
+  renderApp();
+  act(() => useBridge.setState({ settingsOpen: true, paletteOpen: false }));
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  expect(useBridge.getState().paletteOpen).toBe(false);
+  act(() => useBridge.getState().setSettingsOpen(false));
+});

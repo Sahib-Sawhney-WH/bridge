@@ -6,7 +6,8 @@ import { ConfirmDialog } from "./features/guardrails/ConfirmDialog";
 import { AddToRunbookDialog } from "./features/runbooks/AddToRunbookDialog";
 import { RUNBOOKS_KEY, useRunbook } from "./features/runbooks/store";
 import { Palette } from "./features/palette/Palette";
-import { SETTINGS_KEY, SettingsDialog, UPDATE_KEY } from "./features/settings/SettingsDialog";
+import { SETTINGS_KEY, UPDATE_KEY } from "./features/settings/keys";
+import { SettingsDialog } from "./features/settings/SettingsDialog";
 import { runCurrentCommand } from "./features/form/CommandForm";
 import { FormPane } from "./features/form/FormPane";
 import { events, ipc } from "./lib/ipc";
@@ -28,13 +29,12 @@ export function App() {
       if (e.key.toLowerCase() === "k" && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
-        useBridge.getState().setPaletteOpen(true);
+        // The palette would open behind Settings' overlay.
+        if (!useBridge.getState().settingsOpen) useBridge.getState().setPaletteOpen(true);
       } else if (e.key === "," && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
-        // Settings over another dialog would clear that dialog's Ctrl+Enter guard when it closes.
-        const { modalOpen, confirm, setSettingsOpen } = useBridge.getState();
-        if (!modalOpen && confirm === null) setSettingsOpen(true);
+        useBridge.getState().openSettings();
       } else if (e.key === "`") {
         e.preventDefault();
         useResults.getState().setTab("terminal");

@@ -5,10 +5,7 @@ import { ipc } from "../../lib/ipc";
 import type { Settings, Theme } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { applyTheme } from "../../lib/theme";
-import { errorText } from "../runbooks/store";
-
-export const SETTINGS_KEY = ["settings"] as const;
-export const UPDATE_KEY = ["update"] as const;
+import { errorText, SETTINGS_KEY, UPDATE_KEY } from "./keys";
 
 const THEMES: { id: Theme; label: string }[] = [
   { id: "system", label: "System" },
@@ -23,10 +20,12 @@ export function SettingsDialog() {
   const setModalOpen = useBridge((s) => s.setModalOpen);
 
   // Radix doesn't call onOpenChange on a programmatic open, so the guard follows `open` itself.
+  // Closing restores what was there before, so it can never clear another dialog's guard.
   useEffect(() => {
     if (!open) return;
+    const before = useBridge.getState().modalOpen;
     setModalOpen(true);
-    return () => setModalOpen(false);
+    return () => setModalOpen(before);
   }, [open, setModalOpen]);
 
   return (

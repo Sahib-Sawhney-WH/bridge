@@ -100,3 +100,13 @@ test("while open, Ctrl+Enter can't run the form", async () => {
   expect(useBridge.getState().settingsOpen).toBe(false);
   expect(useBridge.getState().modalOpen).toBe(false);
 });
+
+test("closing restores the guard that was there before, never clearing it", async () => {
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  useBridge.setState({ modalOpen: true, settingsOpen: true });
+  rtlRender(<QueryClientProvider client={client}><Dialog /></QueryClientProvider>);
+  await screen.findByRole("dialog", { name: "Settings" });
+  await userEvent.keyboard("{Escape}");
+  expect(useBridge.getState().settingsOpen).toBe(false);
+  expect(useBridge.getState().modalOpen).toBe(true);
+});

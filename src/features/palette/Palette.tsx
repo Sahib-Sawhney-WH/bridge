@@ -107,7 +107,7 @@ export function Palette() {
   const choose = async (item: Item | undefined) => {
     if (!item) return;
     if (item.kind === "action") {
-      useBridge.getState().setSettingsOpen(true);
+      useBridge.getState().openSettings();
     } else if (item.kind === "runbook") {
       // Opening only shows the runbook. Nothing runs.
       try {
