@@ -87,7 +87,7 @@ A runbook is a list of commands you run again and again, saved as a YAML file in
 - `msi/`: a per-machine MSI. It bundles WebView2 offline, so each MSI is about 210 MB, and it installs on air-gapped machines. It suits Intune.
 - `msix/`: an MSIX, built from the same release build by `scripts/package-msix.ps1`.
 
-Unsigned builds work and print one warning: `Unsigned build: set BRIDGE_SIGN_MODE to sign it.` In CI, pull requests from forks get no secrets, so they build unsigned.
+Unsigned builds work and print one warning: `Unsigned build: set BRIDGE_SIGN_MODE to sign it.` In CI, pull requests from forks and Dependabot get no secrets, so they build unsigned.
 
 ### Signing
 

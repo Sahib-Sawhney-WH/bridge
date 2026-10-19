@@ -13,8 +13,8 @@ jobs:
     runs-on: windows-latest
     env:
       # Not a secret: the signing mode only chooses which steps run. Set it as a repository variable.
-      # Blank for pull requests from forks, which get no secrets, so those build unsigned.
-      BRIDGE_SIGN_MODE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.BRIDGE_SIGN_MODE || '' }}
+      # Blank for pull requests from forks and Dependabot, which get no secrets, so those build unsigned.
+      BRIDGE_SIGN_MODE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') && vars.BRIDGE_SIGN_MODE || '' }}
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -73,7 +73,10 @@ jobs:
         shell: pwsh
         env:
           BRIDGE_CERT_THUMBPRINT: ${{ secrets.BRIDGE_CERT_THUMBPRINT }}
-        run: Remove-Item "Cert:\CurrentUser\My\$env:BRIDGE_CERT_THUMBPRINT" -Force -ErrorAction SilentlyContinue
+        run: |
+          if ($env:BRIDGE_CERT_THUMBPRINT) {
+            Remove-Item "Cert:\CurrentUser\My\$env:BRIDGE_CERT_THUMBPRINT" -DeleteKey -Force -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: bridge-windows
