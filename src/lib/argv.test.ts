@@ -75,6 +75,14 @@ describe("display", () => {
     expect(quotePowerShell("@splat")).toBe("'@splat'");
     expect(quotePowerShell("")).toBe("''");
   });
+
+  test("quotePowerShell quotes values that start with a dash", () => {
+    // `--%` is PowerShell's stop-parsing token; PS 5.1 splits a bare `-a.b` into two arguments.
+    expect(quotePowerShell("--%")).toBe("'--%'");
+    expect(quotePowerShell("-a.b")).toBe("'-a.b'");
+    expect(quotePowerShell("--weird")).toBe("'--weird'");
+    expect(quotePowerShell("a-b")).toBe("a-b");
+  });
 });
 
 describe("parsing back", () => {

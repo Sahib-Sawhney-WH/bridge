@@ -37,7 +37,8 @@ export function buildCommand(schema: CommandSchema, values: FormValues): BuiltCo
 }
 
 export function quotePowerShell(s: string): string {
-  return s !== "" && SAFE.test(s) ? s : `'${s.replace(/'/g, "''")}'`;
+  // A bare value starting with "-" can read as `--%` (stop parsing) or be split by PS 5.1 (`-a.b`).
+  return s !== "" && !s.startsWith("-") && SAFE.test(s) ? s : `'${s.replace(/'/g, "''")}'`;
 }
 
 export function displayTokens(built: BuiltCommand): { text: string; kind: ArgKind }[] {
