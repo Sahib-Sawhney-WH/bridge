@@ -10,6 +10,8 @@ pub enum AppError {
     Invalid(String),
     #[error("not found: {0}")]
     NotFound(String),
+    #[error("This is a high-risk command in a production context. Type the {0} to confirm.")]
+    ConfirmationRequired(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]

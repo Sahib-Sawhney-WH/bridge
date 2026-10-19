@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod contexts;
 pub mod error;
+pub mod guardrails;
 pub mod history;
 pub mod ipc;
 pub mod paths;

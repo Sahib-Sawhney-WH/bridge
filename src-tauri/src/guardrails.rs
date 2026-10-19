@@ -1,0 +1,103 @@
+//! Which confirmation a run needs. Pure, so the backend check and the UI prompt share one rule.
+use serde::Serialize;
+
+use crate::catalog::risk::risk_for_verb;
+use crate::catalog::schema::Risk;
+
+/// Flags whose value names the thing a command acts on, in priority order.
+const TARGET_FLAGS: [&str; 7] = ["--name", "-n", "--resource-group", "-g", "--environment", "-env", "--id"];
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Gate {
+    None,
+    Repeat,
+    /// `hint` names where `expected` came from (a flag, or "context name"); it is what an error may show.
+    TypeName { expected: String, hint: String },
+}
+
+pub fn gate(risk: Risk, production: bool, argv: &[String], context_name: &str) -> Gate {
+    if risk != Risk::High {
+        return Gate::None;
+    }
+    if !production {
+        return Gate::Repeat;
+    }
+    match target(argv) {
+        Some((flag, value)) => Gate::TypeName { expected: value, hint: flag },
+        None => Gate::TypeName { expected: context_name.to_string(), hint: "context name".into() },
+    }
+}
+
+/// The first TARGET_FLAGS value present in argv, as (flag, value). Handles `--flag value` and `--flag=value`.
+fn target(argv: &[String]) -> Option<(String, String)> {
+    for flag in TARGET_FLAGS {
+        for (i, arg) in argv.iter().enumerate() {
+            if arg == flag {
+                if let Some(v) = argv.get(i + 1).filter(|v| !v.starts_with('-') || v.len() == 1) {
+                    return Some((flag.to_string(), v.clone()));
+                }
+            } else if let Some(v) = arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')) {
+                return Some((flag.to_string(), v.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// Risk when no catalog entry is known: the verb heuristic on the last path token.
+pub fn risk_for_argv(argv: &[String]) -> Risk {
+    argv.iter().skip(1).take_while(|a| !a.starts_with('-')).last().map(|v| risk_for_verb(v)).unwrap_or(Risk::Low)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn table() {
+        let argv = v(&["az", "group", "delete", "--name", "rg-x"]);
+        assert_eq!(gate(Risk::Low, false, &argv, "C"), Gate::None);
+        assert_eq!(gate(Risk::Low, true, &argv, "C"), Gate::None);
+        assert_eq!(gate(Risk::Medium, false, &argv, "C"), Gate::None);
+        assert_eq!(gate(Risk::Medium, true, &argv, "C"), Gate::None);
+        assert_eq!(gate(Risk::High, false, &argv, "C"), Gate::Repeat);
+        assert_eq!(gate(Risk::High, true, &argv, "C"), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+    }
+
+    #[test]
+    fn expected_name_follows_flag_priority_and_forms() {
+        let t = |a: &[&str]| gate(Risk::High, true, &v(a), "Contoso");
+        assert_eq!(t(&["az", "x", "delete", "-g", "rg", "-n", "vm1"]), Gate::TypeName { expected: "vm1".into(), hint: "-n".into() });
+        assert_eq!(t(&["az", "group", "delete", "--resource-group=rg-y"]), Gate::TypeName { expected: "rg-y".into(), hint: "--resource-group".into() });
+        assert_eq!(t(&["pac", "env", "delete", "-env", "https://c.crm.dynamics.com/"]), Gate::TypeName { expected: "https://c.crm.dynamics.com/".into(), hint: "-env".into() });
+        assert_eq!(t(&["az", "x", "delete", "--id", "/subs/1"]), Gate::TypeName { expected: "/subs/1".into(), hint: "--id".into() });
+        assert_eq!(t(&["az", "x", "purge", "--yes"]), Gate::TypeName { expected: "Contoso".into(), hint: "context name".into() });
+    }
+
+    #[test]
+    fn a_flag_without_a_value_is_skipped() {
+        assert_eq!(
+            gate(Risk::High, true, &v(&["az", "x", "delete", "--name", "--yes"]), "Contoso"),
+            Gate::TypeName { expected: "Contoso".into(), hint: "context name".into() }
+        );
+    }
+
+    #[test]
+    fn serializes_for_the_ui() {
+        let j = serde_json::to_value(Gate::TypeName { expected: "a".into(), hint: "--name".into() }).unwrap();
+        assert_eq!(j, serde_json::json!({"kind": "typeName", "expected": "a", "hint": "--name"}));
+        assert_eq!(serde_json::to_value(Gate::Repeat).unwrap(), serde_json::json!({"kind": "repeat"}));
+    }
+
+    #[test]
+    fn risk_from_argv_uses_the_last_path_token() {
+        assert_eq!(risk_for_argv(&v(&["az", "group", "delete", "-n", "x"])), Risk::High);
+        assert_eq!(risk_for_argv(&v(&["az", "group", "list"])), Risk::Low);
+        assert_eq!(risk_for_argv(&v(&["pac"])), Risk::Low);
+    }
+}
