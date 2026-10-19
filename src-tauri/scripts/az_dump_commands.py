@@ -1,4 +1,4 @@
-"""Dump az's full command table (core + installed extensions) as JSON on stdout.
+r"""Dump az's full command table (core + installed extensions) as JSON on stdout.
 
 Run with az's own interpreter in isolated mode:
     "<CLI2>\python.exe" -I az_dump_commands.py

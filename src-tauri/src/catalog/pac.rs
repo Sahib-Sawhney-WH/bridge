@@ -182,8 +182,16 @@ pub fn walk(run: &(dyn Fn(&[String]) -> AppResult<String> + Sync), version: &str
     result
 }
 
+/// pac's deepest real command today is 3 words below `pac`; anything well past that
+/// means the help tree loops (a child echoing its parent's help), which would overflow the stack.
+const MAX_DEPTH: usize = 6;
+
 fn walk_node(run: &(dyn Fn(&[String]) -> AppResult<String> + Sync), path: Vec<String>, summary: &str, version: &str) -> DumpResult {
     let mut result = DumpResult::default();
+    if path.len() > MAX_DEPTH {
+        result.skipped.push(format!("pac {}: deeper than {MAX_DEPTH} levels, not walked", path.join(" ")));
+        return result;
+    }
     match run(&path).map(|t| parse_help(&t)) {
         Err(e) => result.skipped.push(format!("pac {}: {e}", path.join(" "))),
         Ok(PacHelp::Leaf(flags)) => result.commands.push(to_schema(&path, summary, flags, version)),
@@ -322,6 +330,22 @@ mod tests {
         assert_eq!(r.commands[0].summary, "Create a profile.");
         assert_eq!(r.skipped.len(), 1);
         assert!(r.skipped[0].starts_with("pac admin"));
+    }
+
+    #[test]
+    fn walk_stops_when_help_echoes_the_parent_forever() {
+        // Every path returns the same group listing, so an unbounded walk would never end.
+        let run = |_: &[String]| -> AppResult<String> {
+            Ok("Usage: pac [loop]
+
+  loop     Loops forever.
+".to_string())
+        };
+        let r = walk(&run, "2.13.1");
+        assert!(r.commands.is_empty());
+        assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+        assert!(r.skipped[0].contains("deeper than 6 levels"), "{:?}", r.skipped);
+        assert_eq!(r.skipped[0].split(' ').filter(|w| w.starts_with("loop")).count(), MAX_DEPTH + 1);
     }
 
     #[test]
