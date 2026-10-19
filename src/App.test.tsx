@@ -6,6 +6,9 @@ import { useBridge } from "./lib/store";
 // xterm needs a real canvas, so the terminal pane is stubbed here.
 vi.mock("./features/terminal/TerminalPane", () => ({ TerminalPane: () => <div /> }));
 
+type RunExit = { runId: string; code: number | null; durationMs: number };
+const runExitHandlers: ((p: RunExit) => void)[] = [];
+
 vi.mock("./lib/ipc", () => ({
   ipc: {
     searchIndex: () => Promise.resolve([]),
@@ -15,14 +18,17 @@ vi.mock("./lib/ipc", () => ({
     getCommand: () => Promise.reject(new Error("unused")),
   },
   events: {
-    onRunExit: () => Promise.resolve(() => {}),
+    onRunExit: (cb: (p: RunExit) => void) => {
+      runExitHandlers.push(cb);
+      return Promise.resolve(() => {});
+    },
     onCatalogUpdated: () => Promise.resolve(() => {}),
   },
 }));
 
-function renderApp() {
+function renderApp(client = new QueryClient()) {
   return render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <App />
     </QueryClientProvider>,
   );
@@ -37,4 +43,15 @@ test("Ctrl+K opens the palette", () => {
   renderApp();
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   expect(useBridge.getState().paletteOpen).toBe(true);
+});
+
+test("a finished run refreshes history and the context bar", () => {
+  const client = new QueryClient();
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  renderApp(client);
+  const onExit = runExitHandlers.at(-1);
+  expect(onExit).toBeDefined();
+  onExit?.({ runId: "r1", code: 0, durationMs: 5 });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["history"] });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["context"] });
 });

@@ -40,6 +40,8 @@ export function App() {
       events.onRunExit((p) => {
         handleRunExit(p.runId, p.code, p.durationMs);
         void queryClient.invalidateQueries({ queryKey: ["history"] });
+        // Any run may have changed where Bridge points (az account set, pac auth select, ...).
+        void queryClient.invalidateQueries({ queryKey: ["context"] });
       }),
       events.onCatalogUpdated((statuses) => {
         queryClient.setQueryData(["catalogStatus"], statuses);
