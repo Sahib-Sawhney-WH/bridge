@@ -58,6 +58,7 @@ impl CliAdapter for FakeAdapter {
 pub fn run() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().pubkey(update::UPDATER_PUBKEY).build())
         .setup(|app| {
             let (adapters, snapshot): (Vec<Arc<dyn CliAdapter>>, PathBuf) = if fake_mode() {
                 (vec![Arc::new(FakeAdapter)], paths::fixtures_dir().join("catalog").join("snapshot"))
@@ -92,6 +93,8 @@ pub fn run() {
                 ipc::apply_window_theme(app.handle(), current.theme);
             }
             app.manage(settings);
+            app.manage(update::UpdateState::new());
+            update::spawn_loop(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -130,6 +133,9 @@ pub fn run() {
             ipc::import_runbook,
             ipc::get_settings,
             ipc::set_settings,
+            ipc::update_status,
+            ipc::check_for_updates,
+            ipc::install_update,
         ])
         .run(tauri::generate_context!());
     if let Err(err) = result {

@@ -87,6 +87,7 @@ struct ShellOutput {
 pub fn run_command(
     app: AppHandle,
     state: State<'_, AppState>,
+    updates: State<'_, crate::update::UpdateState>,
     run_id: String,
     command_id: Option<String>,
     argv: Vec<String>,
@@ -95,6 +96,9 @@ pub fn run_command(
     confirmation: Option<String>,
     runbook: Option<RunbookTag>,
 ) -> AppResult<()> {
+    // Held until the runner has registered this run, so an install can't claim the runner in between.
+    let _update_gate = updates.gate()?;
+    refuse_if_installing(&updates)?;
     let cli = argv
         .first()
         .and_then(|p| Cli::from_program(p))
@@ -143,6 +147,14 @@ pub fn run_command(
             record_run(&history, base, Some(-1), 0).await;
         });
         return Err(err);
+    }
+    Ok(())
+}
+
+/// Runs are refused while an update downloads and installs, because the restart would cut them off.
+pub fn refuse_if_installing(updates: &crate::update::UpdateState) -> AppResult<()> {
+    if updates.installing() {
+        return Err(AppError::Process("Bridge is installing an update.".into()));
     }
     Ok(())
 }
@@ -597,16 +609,16 @@ pub struct SettingsView {
     pub default_shell: Option<String>,
 }
 
-fn view(settings: &Settings, policy: &Policy) -> AppResult<SettingsView> {
+/// Never fails: an unreadable exe path only means this process can't update.
+fn view(settings: &Settings, policy: &Policy) -> SettingsView {
     let config = update_config(settings, policy);
-    let exe = std::env::current_exe()?;
-    Ok(SettingsView {
+    SettingsView {
         theme: settings.theme,
         update_url: config.url.map(String::from),
         update_url_locked: config.locked,
-        can_update: crate::update::can_update(crate::update::UPDATER_PUBKEY, &exe, crate::fake_mode()),
+        can_update: crate::update::can_update_here(),
         default_shell: settings.default_shell.clone(),
-    })
+    }
 }
 
 /// Sets the native title bar theme (System follows Windows). Errors are ignored: the theme is cosmetic.
@@ -623,21 +635,79 @@ pub fn apply_window_theme(app: &AppHandle, theme: Theme) {
 
 #[tauri::command]
 pub fn get_settings(settings: State<'_, SettingsState>) -> AppResult<SettingsView> {
-    view(&settings.store.get()?, &policy::read_policy())
+    Ok(view(&settings.store.get()?, &policy::read_policy()))
 }
 
 #[tauri::command]
 pub fn set_settings(app: AppHandle, settings: State<'_, SettingsState>, patch: SettingsPatch) -> AppResult<SettingsView> {
     let policy = policy::read_policy();
+    let before = update_config(&settings.store.get()?, &policy).url;
     let updated = settings.store.update(patch, &policy)?;
     apply_window_theme(&app, updated.theme);
-    view(&updated, &policy)
+    let after = update_config(&updated, &policy).url;
+    if should_check_after_save(before.as_ref(), after.as_ref()) {
+        tauri::async_runtime::spawn(async move {
+            crate::update::check_now(&app).await;
+        });
+    }
+    Ok(view(&updated, &policy))
+}
+
+/// A newly set or changed address is checked right away. Turning updates off checks nothing.
+fn should_check_after_save(before: Option<&tauri::Url>, after: Option<&tauri::Url>) -> bool {
+    after.is_some() && before != after
+}
+
+// ---- Updates ----
+
+use crate::update::{UpdateInfo, UpdateState};
+
+#[tauri::command]
+pub fn update_status(updates: State<'_, UpdateState>) -> AppResult<Option<UpdateInfo>> {
+    updates.info()
+}
+
+#[tauri::command]
+pub async fn check_for_updates(app: AppHandle) -> AppResult<Option<UpdateInfo>> {
+    Ok(crate::update::check_now(&app).await)
+}
+
+/// Refused while a run is active. The UI also disables the button during a runbook Run all.
+#[tauri::command]
+pub async fn install_update(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    let runner = Arc::clone(&state.runner);
+    crate::update::install(&app, move || runner.is_running()).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::schema::{GeneratedFrom, ParamSchema, ParamType, Risk, Source};
+
+    #[test]
+    fn run_refused_while_installing() {
+        let updates = crate::update::UpdateState::new();
+        assert!(refuse_if_installing(&updates).is_ok());
+        updates.set_installing_for_test(true);
+        assert_eq!(refuse_if_installing(&updates).unwrap_err().to_string(), "Bridge is installing an update.");
+    }
+
+    #[test]
+    fn only_a_new_address_triggers_a_check() {
+        let a: tauri::Url = "https://a.example/u.json".parse().unwrap();
+        let b: tauri::Url = "https://b.example/u.json".parse().unwrap();
+        assert!(should_check_after_save(None, Some(&a)));
+        assert!(should_check_after_save(Some(&a), Some(&b)));
+        assert!(!should_check_after_save(Some(&a), Some(&a)), "a theme change doesn't check");
+        assert!(!should_check_after_save(Some(&a), None));
+        assert!(!should_check_after_save(None, None));
+    }
+
+    #[test]
+    fn the_webview_gets_no_updater_permissions() {
+        let caps = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities/default.json")).unwrap();
+        assert!(!caps.contains("updater:"), "the frontend must not call the updater directly");
+    }
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
