@@ -1,0 +1,12 @@
+name: Rotate a key vault secret
+description: Sets a new secret version and lists versions.
+variables:
+  vault: { label: Key vault, default: kv-contoso-prod, resolver: keyvault-name }
+  name: { label: Secret name }
+  value: { label: New value, secret: true }
+steps:
+  - title: Set the new version
+    argv: ["az", "keyvault", "secret", "set", "--vault-name", "${vault}", "--name", "${name}", "--value", "${value}"]
+  - title: List versions
+    argv: ["az", "keyvault", "secret", "list-versions", "--vault-name", "${vault}", "--name", "${name}"]
+    stopOnFailure: false

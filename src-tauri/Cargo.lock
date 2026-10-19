@@ -168,6 +168,7 @@ name = "bridge"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "indexmap 2.14.2",
  "portable-pty",
  "regex",
  "serde",
