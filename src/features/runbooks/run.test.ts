@@ -735,3 +735,35 @@ test("run all stops when a loop confirm is open", async () => {
   await runAll();
   expect(message()).toBe("Run all stopped before step 1: a dialog was open.");
 });
+
+test("a second Run during the loop's gate phase is refused, not run twice", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  let release: (g: Gate) => void = () => {};
+  m.runGate.mockImplementationOnce(() => new Promise<Gate>((r) => (release = r)));
+  const first = runStep(2);
+  expect(await runStep(2)).toEqual({ error: LOOP_RUNNING });
+  expect(await runStep(0)).toEqual({ error: LOOP_RUNNING });
+  release({ kind: "none" });
+  expect(await first).toBe("started");
+  await exitWith(1, 0);
+  await exitWith(2, 0);
+  await exitWith(3, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("done"));
+  expect(m.runCommand).toHaveBeenCalledTimes(3);
+  // The gate phase ends on every path: a refused loop (no items) lets the next Run through.
+  useRunbook.setState({ values: { env: "e1", members: "" } });
+  expect(await runStep(2)).toEqual({ error: "Fill in Team members." });
+  expect(await runStep(0)).not.toEqual({ error: LOOP_RUNNING });
+});
+
+test("run all's stop message adds the item failures when a loop failed items and was stopped", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  const done = runAll();
+  await exitWith(1, 0, create);
+  await exitWith(2, 0, members);
+  await vi.waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(3));
+  stopRunAll();
+  await exitWith(3, 1);
+  await done;
+  expect(message()).toBe("Run all stopped in step 3 after item 1 of 3. Step 3: 1 of 3 items failed.");
+});

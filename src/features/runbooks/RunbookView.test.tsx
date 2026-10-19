@@ -395,3 +395,162 @@ test("running a single step clears an old run-all message", async () => {
   expect(screen.queryByText("Run all stopped after step 1.")).not.toBeInTheDocument();
   expect(useRunbook.getState().runAllState).toBeNull();
 });
+
+const SETUP = `name: Set up a team
+variables:
+  name:
+    label: Environment name
+    default: contoso
+  env:
+    label: Environment
+  members:
+    label: Team members
+    list: true
+steps:
+  - title: Create
+    argv: [ "pac", "admin", "create", "--name", "\${name}", "--json" ]
+    keep:
+      env: EnvironmentId
+  - title: Add
+    argv: [ "pac", "admin", "assign-user", "--environment", "\${env}", "--user", "\${members}" ]
+    forEach: members
+`;
+const MEMBERS3 = "avery@fabrikam.example\ncasey@fail.example\nrowan@fabrikam.example";
+const stepItem = (n: number) => screen.getByRole("listitem", { name: `Step ${n}` });
+
+test("a list variable is a one-item-per-line box with a count", async () => {
+  await mount(SETUP);
+  const box = screen.getByLabelText("Team members");
+  expect(box.tagName).toBe("TEXTAREA");
+  expect(within(screen.getByRole("group", { name: "Variables" })).getByText("${members}")).toBeInTheDocument();
+  expect(screen.getByText("One item per line. 0 items. Used in step 2")).toBeInTheDocument();
+  fireEvent.change(box, { target: { value: MEMBERS3 } });
+  expect(screen.getByText("One item per line. 3 items. Used in step 2")).toBeInTheDocument();
+  expect(useRunbook.getState().values.members).toBe(MEMBERS3);
+});
+
+test("a kept variable says where it comes from", async () => {
+  await mount(SETUP);
+  expect(screen.getByText("Fills in when step 1 runs.")).toBeInTheDocument();
+  act(() => useRunbook.getState().setValue("env", "e1"));
+  expect(screen.getByText("Kept from step 1's result.")).toBeInTheDocument();
+  // Still editable.
+  await userEvent.type(screen.getByLabelText("Environment"), "x");
+  expect(useRunbook.getState().values.env).toBe("e1x");
+});
+
+test("a kept secret is masked in the variable panel", async () => {
+  await mount(SETUP.replace("  env:\n    label: Environment", "  env:\n    label: Environment\n    secret: true"));
+  expect(screen.getByLabelText("Environment")).toHaveAttribute("type", "password");
+});
+
+test("keep chips show and can be removed", async () => {
+  await mount(SETUP);
+  expect(within(stepItem(1)).getByText("${env} ← EnvironmentId")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Stop keeping ${env}" }));
+  await waitFor(() => expect(m.save).toHaveBeenCalledTimes(1));
+  expect((parse(lastSaved()) as RunbookFile).steps[0]?.keep).toBeUndefined();
+});
+
+test("a keeping step's stop box is locked on", async () => {
+  await mount(SETUP);
+  const box = within(stepItem(1)).getByLabelText("Stop if this step fails");
+  expect(box).toBeChecked();
+  expect(box).toBeDisabled();
+  expect(box.closest("label")).toHaveAttribute("title", "A step that keeps values always stops if it fails.");
+});
+
+test("Keep from the result opens the keep dialog with no field, and is absent on a loop step", async () => {
+  await mount(SETUP);
+  expect(within(stepItem(2)).queryByRole("button", { name: "Keep from the result…" })).not.toBeInTheDocument();
+  await userEvent.click(within(stepItem(1)).getByRole("button", { name: "Keep from the result…" }));
+  expect(useRunbook.getState().keepRequest).toEqual({ step: 0 });
+});
+
+test("a step needing attention shows its note", async () => {
+  await mount(SETUP);
+  act(() => {
+    useRunbook.getState().setStepStatus(0, "attention");
+    useRunbook.getState().setStepNote(0, "Expected one name, found 3.");
+  });
+  expect(within(stepItem(1)).getByText("Needs attention")).toBeInTheDocument();
+  const note = within(stepItem(1)).getByText("Expected one name, found 3.");
+  expect(note).toHaveClass("text-warn");
+  expect(note).toHaveAttribute("aria-live", "polite");
+});
+
+test("a loop step's template preview shows the list placeholder", async () => {
+  await mount(SETUP);
+  act(() => useRunbook.getState().setValue("members", MEMBERS3));
+  expect(within(stepItem(2)).getByText("Runs once for each item in ${members} (3 items)")).toBeInTheDocument();
+  const preview = within(stepItem(2)).getByLabelText("Command preview");
+  expect(preview).toHaveTextContent("--user '${members}'");
+  expect(preview).not.toHaveTextContent("avery");
+});
+
+test("a loop step shows its failures and copies them", async () => {
+  const user = userEvent.setup();
+  await mount(SETUP);
+  act(() => {
+    useRunbook.getState().setValue("members", MEMBERS3);
+    useRunbook.getState().setValue("env", "e1");
+    useRunbook.getState().setLoop(1, { items: MEMBERS3.split("\n"), results: ["done", "failed", "done"], note: null });
+  });
+  const step = stepItem(2);
+  expect(within(step).getByText("1 of 3 failed")).toBeInTheDocument();
+  const failed = within(step).getByRole("list", { name: "Failed items" });
+  expect(within(failed).getByText("casey@fail.example")).toBeInTheDocument();
+  await user.click(within(step).getByRole("button", { name: "Copy failed items" }));
+  expect(await navigator.clipboard.readText()).toBe("casey@fail.example");
+  // Expanded: one line per item with its own preview and result.
+  const lines = within(within(step).getByRole("list", { name: "Items" })).getAllByRole("listitem");
+  expect(lines).toHaveLength(3);
+  expect(lines[1]).toHaveTextContent("--user 'casey@fail.example'");
+  expect(lines[1]).toHaveTextContent("Failed");
+});
+
+test("a finished loop with no failures says all done; a running loop can be stopped", async () => {
+  await mount(SETUP);
+  act(() => {
+    useRunbook.getState().setValue("members", "a@x\nb@x");
+    useRunbook.getState().setLoop(1, { items: ["a@x", "b@x"], results: ["done", "done"], note: null });
+  });
+  expect(within(stepItem(2)).getByText("All 2 done")).toBeInTheDocument();
+  expect(within(stepItem(2)).queryByRole("button", { name: "Stop after this item" })).not.toBeInTheDocument();
+  act(() => {
+    useRunbook.getState().setLoop(1, { items: ["a@x", "b@x"], results: ["running", "waiting"], note: null });
+    useRunbook.getState().setStepStatus(1, "running");
+  });
+  await userEvent.click(within(stepItem(2)).getByRole("button", { name: "Stop after this item" }));
+  expect(useRunbook.getState().loopStop).toBe(true);
+  expect(within(stepItem(2)).getByRole("button", { name: "Stopping after this item" })).toBeDisabled();
+});
+
+test("a value can become a list", async () => {
+  await mount(LITERAL);
+  await userEvent.click(screen.getByRole("button", { name: "Make kv a variable" }));
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.click(within(dialog).getByLabelText("A list: run this step once for each item"));
+  expect(within(dialog).queryByLabelText("Use it in every step with this value")).not.toBeInTheDocument();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(m.save).toHaveBeenCalledTimes(1));
+  const rb = parse(lastSaved()) as RunbookFile;
+  expect(rb.steps[0]?.forEach).toBe("vault_name");
+  expect(rb.variables.vault_name?.list).toBe(true);
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(useRunbook.getState().values.vault_name).toBe("kv");
+});
+
+test("a value can use an existing variable", async () => {
+  await mount(
+    'name: Use\nvariables:\n  vault:\n    label: Vault\n    default: kv0\nsteps:\n  - title: Show\n    argv: [ "az", "keyvault", "show", "--vault-name", "kv", "--name", "x" ]\n',
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Make kv a variable" }));
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.selectOptions(within(dialog).getByLabelText("Or use an existing variable"), "vault");
+  expect(within(dialog).queryByLabelText("Name")).not.toBeInTheDocument();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Use variable" }));
+  await waitFor(() => expect(m.save).toHaveBeenCalledTimes(1));
+  expect((parse(lastSaved()) as RunbookFile).steps[0]?.argv[4]).toBe("${vault}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});

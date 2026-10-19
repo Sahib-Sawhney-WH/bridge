@@ -8,7 +8,7 @@ import type { LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { flagBase, isValidName, ownVariable, RESERVED } from "./placeholders";
 import { errorText, useRunbook } from "./store";
-import { literalText, makeVariable, NAME_RESERVED, NAME_RULE, nameTaken } from "./yamlEdit";
+import { literalText, makeVariable, NAME_RESERVED, NAME_RULE, nameTaken, useVariable as swapInVariable } from "./yamlEdit";
 
 /** The value chip that was clicked: a step and the index of a literal value in its argv. */
 export type MakeTarget = { step: number; element: number };
@@ -90,6 +90,10 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
   const [name, setName] = useState(() => suggestName(flag, rb));
   const [label, setLabel] = useState(() => friendlyLabel(flag));
   const [everywhere, setEverywhere] = useState(true);
+  const [asList, setAsList] = useState(false);
+  // Empty means a new variable; otherwise the name of the existing one this value becomes.
+  const [existing, setExisting] = useState("");
+  const others = Object.entries(rb.variables);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -102,16 +106,18 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
   });
   const resolver = command.data?.params.find((p) => p.name === flag || p.aliases.includes(flag))?.resolver;
 
-  const problem = nameProblem(name, rb);
-  const disabled = busy || problem !== null || command.isLoading;
+  const reuse = existing !== "";
+  const problem = reuse ? null : nameProblem(name, rb);
+  const disabled = busy || problem !== null || (!reuse && command.isLoading);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (disabled) return;
-    const def = { name, label: label.trim() || name, everywhere, ...(resolver ? { resolver } : {}) };
+    const def = { name, label: label.trim() || name, everywhere, ...(asList ? { list: true } : {}), ...(resolver ? { resolver } : {}) };
+    const change = (text: string) => (reuse ? swapInVariable(text, target.step, target.element, existing) : makeVariable(text, target.step, target.element, def));
     // Checked here first, so a refusal shows in the dialog instead of dropping the edit queue.
     try {
-      makeVariable(loaded.text, target.step, target.element, def);
+      change(loaded.text);
     } catch (err) {
       setError(errorText(err, "Couldn't make this a variable."));
       return;
@@ -120,19 +126,23 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
     setError(null);
     const { applyEdit, clearSaveError, setValue } = useRunbook.getState();
     clearSaveError();
-    await applyEdit((text) => makeVariable(text, target.step, target.element, def));
+    await applyEdit(change);
     const after = useRunbook.getState();
     setBusy(false);
     if (after.saveError) {
       setError(after.saveError);
       return;
     }
-    // Success only when the same runbook is still open and now declares the variable.
-    if (after.open?.slug !== loaded.slug || !ownVariable(after.open.runbook, name)) {
+    // Success only when the same runbook is still open and the step now uses the variable.
+    const used = reuse ? existing : name;
+    const now = after.open;
+    const saved = now?.slug === loaded.slug && ownVariable(now.runbook, used) !== undefined && now.runbook.steps[target.step]?.argv[target.element] === `\${${used}}`;
+    if (!saved) {
       setError("The variable wasn't saved, because the runbook changed. Close this and try again.");
       return;
     }
-    setValue(name, value);
+    // A new variable starts with the value that was on the step (a list: its first item).
+    if (!reuse) setValue(name, value);
     onCreated();
   };
 
@@ -146,11 +156,32 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
           Make this a variable
         </Dialog.Title>
         <p className="mt-1 text-[12px] text-muted">
-          <code className="font-mono text-fg">{flag} {value}</code> becomes <code className="font-mono text-fg">{`\${${name || "name"}}`}</code>, with{" "}
-          <code className="font-mono text-fg">{value}</code> as its default.
+          <code className="font-mono text-fg">{flag} {value}</code> becomes <code className="font-mono text-fg">{`\${${reuse ? existing : name || "name"}}`}</code>
+          {reuse ? "." : asList ? <>, with <code className="font-mono text-fg">{value}</code> as its first item.</> : <>, with <code className="font-mono text-fg">{value}</code> as its default.</>}
         </p>
       </div>
       <div className="grid gap-4 p-4">
+        {others.length > 0 && (
+          <div className="grid gap-1.5">
+            <label htmlFor={`${ids}-existing`} className="text-fg">Or use an existing variable</label>
+            <select
+              id={`${ids}-existing`}
+              value={existing}
+              onChange={(e) => {
+                setExisting(e.target.value);
+                setError(null);
+              }}
+              className="rounded-ctl border border-line-strong bg-bg px-2.5 py-1.5 text-fg"
+            >
+              <option value="">Make a new variable</option>
+              {others.map(([n, def]) => (
+                <option key={n} value={n}>{`${def.label || n} (\${${n}})`}</option>
+              ))}
+            </select>
+          </div>
+        )}
+        {!reuse && (
+        <>
         <div className="grid gap-1.5">
           <label htmlFor={`${ids}-name`} className="text-fg">Name</label>
           <input
@@ -186,9 +217,17 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
           />
         </div>
         <label className="flex items-center gap-2 text-fg">
-          <input type="checkbox" checked={everywhere} onChange={(e) => setEverywhere(e.target.checked)} className="accent-accent" />
-          Use it in every step with this value
+          <input type="checkbox" checked={asList} onChange={(e) => setAsList(e.target.checked)} className="accent-accent" />
+          A list: run this step once for each item
         </label>
+        {!asList && (
+          <label className="flex items-center gap-2 text-fg">
+            <input type="checkbox" checked={everywhere} onChange={(e) => setEverywhere(e.target.checked)} className="accent-accent" />
+            Use it in every step with this value
+          </label>
+        )}
+        </>
+        )}
         {error && (
           <p role="alert" className="text-[12px] text-danger">
             {error}
@@ -203,7 +242,7 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
             disabled={disabled}
             className="rounded-ctl bg-accent px-3.5 py-1.5 font-medium text-on-accent disabled:cursor-not-allowed disabled:opacity-45"
           >
-            Create
+            {reuse ? "Use variable" : "Create"}
           </button>
         </div>
       </div>

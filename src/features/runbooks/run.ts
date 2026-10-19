@@ -149,7 +149,7 @@ export async function runStep(i: number): Promise<GateOutcome | "confirmLoop" | 
   if (!open) return { error: "This runbook is closed." };
   // A single run makes an old run-all message out of date.
   // Between two items no command is running, so the terminal's own check can't hold this back.
-  if (loopActive) return { error: LOOP_RUNNING };
+  if (loopActive || loopGating) return { error: LOOP_RUNNING };
   if (!isRunAllActive()) useRunbook.getState().setRunAllState(null);
   const forEach = open.runbook.steps[i]?.forEach;
   if (forEach) return runLoopStep(open, i, forEach);
@@ -165,6 +165,8 @@ export async function runStep(i: number): Promise<GateOutcome | "confirmLoop" | 
 
 /** True from a loop's first item to its end. One loop at a time, and no other step runs in between its items. */
 let loopActive = false;
+/** True while a loop step's Run button is checking its items' gates, before runLoop takes over (no double run). */
+let loopGating = false;
 export const LOOP_RUNNING = "A loop is running. Wait for it to finish, or stop it.";
 
 const items = (k: number) => `${k} ${k === 1 ? "item" : "items"}`;
@@ -214,6 +216,15 @@ async function loopReady(open: LoadedRunbook, i: number, forEach: string): Promi
 
 /** A "for each" step's Run button: one gate for the whole loop, and one confirmation when it is high risk. */
 async function runLoopStep(open: LoadedRunbook, i: number, forEach: string): Promise<GateOutcome | "confirmLoop" | { error: string }> {
+  loopGating = true;
+  try {
+    return await gateLoopStep(open, i, forEach);
+  } finally {
+    loopGating = false;
+  }
+}
+
+async function gateLoopStep(open: LoadedRunbook, i: number, forEach: string): Promise<GateOutcome | "confirmLoop" | { error: string }> {
   // The context the user is looking at now: the loop's confirmation covers this one only.
   const contextId = useBridge.getState().activeContext?.id ?? null;
   const ready = await loopReady(open, i, forEach);
@@ -374,7 +385,7 @@ export async function runAll(): Promise<void> {
     if (live() && s.runAllState) s.setRunAllState({ ...s.runAllState, ...patch });
   };
 
-  if (loopActive) return update({ message: before(1, lowerFirst(LOOP_RUNNING)) });
+  if (loopActive || loopGating) return update({ message: before(1, lowerFirst(LOOP_RUNNING)) });
 
   /** The first reason step `n` can't start, or null when all checks pass. */
   const blocked = () => blockedReason(open, contextId);
@@ -397,12 +408,14 @@ export async function runAll(): Promise<void> {
       if (ready.gate.kind !== "none") return update({ message: before(n, "this step needs confirmation. Run it on its own.") });
       const sum = await runLoop(open, i, ready, { covered: { level: "none", contextId }, extraCheck: sameContext });
       if (!live()) return;
+      const text = `${sum.failed.length} of ${items(sum.total)} failed.`;
+      // A stop that also had failed items says so.
+      const failures = sum.failed.length > 0 ? ` Step ${n}: ${text}` : "";
       if (sum.interrupted) {
-        return update({ message: `Run all stopped in step ${n} before item ${sum.interrupted.before}: ${sentence(sum.interrupted.reason)}` });
+        return update({ message: `Run all stopped in step ${n} before item ${sum.interrupted.before}: ${sentence(sum.interrupted.reason)}${failures}` });
       }
-      if (sum.stoppedAfter !== null) return update({ message: `Run all stopped in step ${n} after item ${sum.stoppedAfter} of ${sum.total}.` });
+      if (sum.stoppedAfter !== null) return update({ message: `Run all stopped in step ${n} after item ${sum.stoppedAfter} of ${sum.total}.${failures}` });
       if (sum.failed.length > 0) {
-        const text = `${sum.failed.length} of ${items(sum.total)} failed.`;
         if (open.runbook.steps[i]?.stopOnFailure !== false) return update({ message: `Run all stopped after step ${n}: ${text}` });
         loopFailures += ` Step ${n}: ${text}`;
       }
