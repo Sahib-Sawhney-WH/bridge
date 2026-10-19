@@ -82,11 +82,16 @@ pub fn path_is_clean(argv: &[String], known: impl Fn(&str) -> bool) -> bool {
 /// for the command `argv` itself names, and the verb heuristic on `argv`. A caller can't lower it
 /// by sending a low-risk id with a high-risk argv.
 pub fn effective_risk(command_id: Option<&str>, argv: &[String], catalog_risk: impl Fn(&str) -> Option<Risk>) -> Risk {
-    [command_id.and_then(&catalog_risk), catalog_risk(&id_from_argv(argv)), Some(risk_for_argv(argv))]
-        .into_iter()
-        .flatten()
-        .max()
-        .unwrap_or(Risk::Low)
+    let catalog = [command_id.and_then(&catalog_risk), catalog_risk(&id_from_argv(argv))];
+    // With no catalog entry, a flag before the path can hide the verb from the last-token reading,
+    // so every word counts. Known commands keep the last-token reading.
+    let verb = if catalog.iter().any(Option::is_some) { risk_for_argv(argv) } else { risk_for_any_word(argv) };
+    catalog.into_iter().flatten().chain(Some(verb)).max().unwrap_or(Risk::Low)
+}
+
+/// The highest verb-heuristic risk of any non-flag word after the program.
+fn risk_for_any_word(argv: &[String]) -> Risk {
+    argv.iter().skip(1).filter(|a| !a.starts_with('-')).map(|a| risk_for_verb(a)).max().unwrap_or(Risk::Low)
 }
 
 #[cfg(test)]
@@ -180,6 +185,21 @@ mod tests {
         assert_eq!(risk_for_argv(&v(&["az", "group", "delete", "-n", "x"])), Risk::High);
         assert_eq!(risk_for_argv(&v(&["az", "group", "list"])), Risk::Low);
         assert_eq!(risk_for_argv(&v(&["pac"])), Risk::Low);
+    }
+
+    #[test]
+    fn an_unknown_command_reads_every_word_for_risk() {
+        // A global flag before the path hides `delete` from the last-token reading; the catalog knows nothing here.
+        let argv = v(&["az", "group", "--only-show-errors", "delete", "-n", "x"]);
+        let risk = effective_risk(None, &argv, |_| None);
+        assert_eq!(risk, Risk::High);
+        assert_eq!(gate(risk, true, &argv, "C"), Gate::TypeName { expected: "x".into(), hint: "-n".into() });
+    }
+
+    #[test]
+    fn the_path_check_alone_accepts_a_flag_before_the_path_when_nothing_is_known() {
+        // Documents the fallback: path_is_clean does not catch this; effective_risk must.
+        assert!(path_is_clean(&v(&["az", "group", "--only-show-errors", "delete"]), |_| false));
     }
 
     #[test]
