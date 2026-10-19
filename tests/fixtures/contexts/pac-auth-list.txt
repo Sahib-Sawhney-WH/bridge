@@ -1,0 +1,3 @@
+Index Active Kind      Name        User                                Cloud  Type Environment            Environment Url
+[1]          UNIVERSAL dev         ines.okafor@northwindtraders.com    Public User Northwind Dev          https://northwind-dev.crm.dynamics.com/
+[2]   *      UNIVERSAL prod        ines.okafor@northwindtraders.com    Public User Northwind (default)    https://northwind.crm.dynamics.com/

@@ -174,7 +174,8 @@ impl CatalogService {
     }
 
     pub fn launcher(&self, cli: Cli) -> Option<Launcher> {
-        self.entries.read().ok()?.get(&cli)?.launcher.clone()
+        let cached = self.entries.read().ok()?.get(&cli)?.launcher.clone();
+        cached.or_else(|| self.adapters.iter().find(|a| a.cli() == cli)?.locate())
     }
 }
 

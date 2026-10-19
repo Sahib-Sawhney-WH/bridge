@@ -12,6 +12,7 @@ use crate::runner::Runner;
 pub struct AppState {
     pub catalog: Arc<CatalogService>,
     pub runner: Arc<Runner>,
+    pub contexts: Arc<crate::contexts::Contexts>,
 }
 
 #[tauri::command]
@@ -125,4 +126,58 @@ pub fn shell_write(state: State<'_, AppState>, data: String) -> AppResult<()> {
 #[tauri::command]
 pub fn shell_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> AppResult<()> {
     state.runner.shell_resize(cols, rows)
+}
+
+use crate::contexts::{self, AppContext, PacProfile, Subscription};
+
+fn launcher_for(state: &AppState, cli: Cli) -> AppResult<crate::catalog::adapter::Launcher> {
+    state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| AppError::Process(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn get_context(state: State<'_, AppState>) -> AppResult<AppContext> {
+    let az = state.catalog.launcher(Cli::Az);
+    let pac = state.catalog.launcher(Cli::Pac);
+    let az_task = tauri::async_runtime::spawn_blocking(move || contexts::az::state(az.as_ref()));
+    let pac_task = tauri::async_runtime::spawn_blocking(move || contexts::pac::state(pac.as_ref()));
+    let ctx = AppContext {
+        az: az_task.await.map_err(|e| AppError::Process(e.to_string()))?,
+        pac: pac_task.await.map_err(|e| AppError::Process(e.to_string()))?,
+    };
+    state.contexts.remember(&ctx);
+    Ok(ctx)
+}
+
+#[tauri::command]
+pub async fn list_subscriptions(state: State<'_, AppState>) -> AppResult<Vec<Subscription>> {
+    let l = launcher_for(&state, Cli::Az)?;
+    blocking(move || contexts::az::list(&l)).await
+}
+
+#[tauri::command]
+pub async fn set_subscription(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let l = launcher_for(&state, Cli::Az)?;
+    blocking(move || contexts::az::set(&l, &id)).await
+}
+
+#[tauri::command]
+pub async fn list_pac_profiles(state: State<'_, AppState>) -> AppResult<Vec<PacProfile>> {
+    let l = launcher_for(&state, Cli::Pac)?;
+    blocking(move || contexts::pac::profiles(&l)).await
+}
+
+#[tauri::command]
+pub async fn select_pac_profile(state: State<'_, AppState>, index: u32) -> AppResult<()> {
+    let l = launcher_for(&state, Cli::Pac)?;
+    blocking(move || contexts::pac::select_profile(&l, index)).await
+}
+
+#[tauri::command]
+pub async fn select_environment(state: State<'_, AppState>, environment: String) -> AppResult<()> {
+    let l = launcher_for(&state, Cli::Pac)?;
+    blocking(move || contexts::pac::select_environment(&l, &environment)).await
 }

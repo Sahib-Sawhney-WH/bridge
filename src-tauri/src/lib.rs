@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod contexts;
 pub mod error;
 pub mod ipc;
 pub mod paths;
@@ -71,7 +72,8 @@ pub fn run() {
                 });
             });
             let runner = Arc::new(runner::Runner::new());
-            app.manage(ipc::AppState { catalog, runner });
+            let contexts = Arc::new(contexts::Contexts::new());
+            app.manage(ipc::AppState { catalog, runner, contexts });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -85,6 +87,12 @@ pub fn run() {
             ipc::shell_start,
             ipc::shell_write,
             ipc::shell_resize,
+            ipc::get_context,
+            ipc::list_subscriptions,
+            ipc::set_subscription,
+            ipc::list_pac_profiles,
+            ipc::select_pac_profile,
+            ipc::select_environment,
         ])
         .run(tauri::generate_context!());
     if let Err(err) = result {
