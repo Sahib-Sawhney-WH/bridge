@@ -113,7 +113,17 @@ export function ExportDialog({ slug, name, modified, open, onClose }: Props) {
             )}
             {ci && !refusal && (
               <p className="text-[12px] text-muted">
-                Values reach the script only through environment variables named RB_ plus the variable name in capitals. For a secret, add {target === "gitHubActions" ? "a repository secret" : "a secret pipeline variable"} with that name, for example RB_VALUE for a variable called value.
+                Values reach the script only through environment variables named RB_ plus the variable name in capitals. For a secret, add {target === "gitHubActions" ? "a repository secret" : "a secret pipeline variable"} with that name, for example RB_VALUE for a variable called value. A step that needs a missing secret stops before it runs.
+              </p>
+            )}
+            {target === "bash" && !refusal && (
+              <p className="text-[12px] text-muted">
+                The script reads each variable from an environment variable named RB_ plus the variable name in capitals, for example RB_VALUE for a variable called value.
+              </p>
+            )}
+            {target === "powerShell" && !refusal && (
+              <p className="text-[12px] text-muted">
+                The script takes variables as parameters. A secret comes from an environment variable named RB_ plus the variable name in capitals, for example RB_VALUE for a variable called value. If that isn't set, the script asks for it.
               </p>
             )}
             <p aria-live="polite" className="text-[12px] text-fg empty:hidden">

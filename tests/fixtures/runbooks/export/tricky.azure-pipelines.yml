@@ -30,6 +30,7 @@ steps:
     continueOnError: true
   - bash: |
       set -euo pipefail
+      [ -n "${RB_PW:-}" ] && [ "${RB_PW}" != '$''(RB_PW)' ] || { echo 'Add a secret pipeline variable named RB_PW (Admin password). The step stopped before running its command.' >&2; exit 1; }
       az vm user update --password "${RB_PW}"
     displayName: 'Set the admin''s password'
     env:

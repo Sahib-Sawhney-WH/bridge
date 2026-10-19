@@ -59,14 +59,14 @@ A runbook is a list of commands you run again and again, saved as a YAML file in
 - **Run step by step.** Open a runbook from the palette's Runbooks tab (Ctrl+K, then Tab twice). Fill in the variables, then press **Run** on a step. Each run goes through the same guardrails and history as a run from the form. **Run all** asks once, stops at the first failure (unless a step says otherwise), and is blocked while any step is high risk.
 - **Export.** **Export…** writes the runbook as a PowerShell script, a bash script, a GitHub Actions workflow or an Azure DevOps pipeline. You see the script before you save it. Secrets are never written to a file: scripts read them from environment variables, ask for them with `Read-Host -AsSecureString`, or take them from CI secrets.
 - **Import.** The palette's Runbooks tab has **Import…** (Ctrl+O). Bridge copies the file into your folder and warns about commands or flags it doesn't know. Warnings never block an import.
-- **Hand-written comments.** Bridge edits the YAML in place, so comments, key order and quoting survive an update from the app, and line endings are kept. Only two things change: the spacing inside flow brackets becomes `[ "az" ]`, and a comment at the very end of the file gets a blank line before it.
+- **Hand-written comments.** Bridge edits the YAML in place, so comments, key order and quoting survive an update from the app, and line endings are kept. Apart from the parts you changed, only two things change: the spacing inside flow brackets becomes `[ "az" ]`, and a comment at the very end of the file gets a blank line before it.
 
 ### Known limitations
 
 - **PowerShell exports and cmd.** On Windows, PowerShell runs `az` through `az.cmd` (and an MSI-installed `pac` through `pac.cmd`), so a value containing `&`, `|`, `<`, `>`, `^` or `%` can be split or changed. The export preview warns about each affected value. Values you type when you run a step can hit the same problem. The bash export (Git Bash) and the CI exports (Linux runners) are not affected.
 - **PowerShell versions.** The PowerShell export adds `#Requires -Version 7.3` only when a value contains `"`, is empty, or ends in `\` after a space or a variable. Otherwise it runs on Windows PowerShell 5.1. Values you type at run time can still hit 5.1's dropped empty arguments and stripped quotes.
-- **CI exports.** The GitHub Actions and Azure DevOps exports read variables through environment variables and secrets named `RB_` plus the variable name in capitals, for example `RB_VAULT`. They don't sign in for you, so add an `azure/login` step (or `pac auth`) yourself.
-- **Updating a runbook from the app rewrites only the parts you changed.**
+- **Environment variable names.** Exports read environment variables only under names that start with `RB_`: the variable name in capitals with `RB_` in front, for example `RB_VAULT` for a variable called `vault`. The bash export reads every variable this way. The PowerShell export takes variables as parameters (`-vault`), and reads a secret from `$env:RB_VAULT` before it asks for it. The GitHub Actions and Azure DevOps exports pass inputs, parameters and secrets to each step this way, so name the secret `RB_VAULT`. The prefix means a variable that is already set on the machine, such as `HOSTNAME`, `NAME` or `USERNAME`, can never stand in for a runbook value.
+- **CI exports.** A CI step that needs a secret stops before its command when the secret is missing. The CI exports don't sign in for you, so add an `azure/login` step (or `pac auth`) yourself.
 
 ## Principles
 

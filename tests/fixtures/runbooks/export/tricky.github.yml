@@ -36,4 +36,5 @@ jobs:
         env:
           RB_PW: ${{ secrets.RB_PW }}
         run: |
+          [ -n "${RB_PW:-}" ] || { echo 'Add a repository secret named RB_PW (Admin password). The step stopped before running its command.' >&2; exit 1; }
           az vm user update --password "${RB_PW}"

@@ -9,7 +9,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandArgumentPassing = 'Standard'
-$pw = $env:PW
+$pw = $env:RB_PW
 if (-not $pw) { $pw = [System.Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'Admin password')).Password }
 
 # Step 1: Spaces, quotes and dollars

@@ -97,6 +97,15 @@ test("CI targets explain RB_ names, worded for each target", async () => {
   expect(note).not.toHaveTextContent("repository secret");
 });
 
+test("bash and PowerShell explain the RB_ names they read", async () => {
+  const dialog = await openExport();
+  await userEvent.click(within(dialog).getByRole("radio", { name: "PowerShell (.ps1)" }));
+  expect(await within(dialog).findByText(/A secret comes from an environment variable named RB_/)).toBeInTheDocument();
+  await userEvent.click(within(dialog).getByRole("radio", { name: "bash (.sh)" }));
+  expect(await within(dialog).findByText(/reads each variable from an environment variable named RB_/)).toBeInTheDocument();
+  expect(within(dialog).queryByText(/A secret comes from/)).not.toBeInTheDocument();
+});
+
 test("the GitHub note says repository secret", async () => {
   m.exportRunbook.mockImplementation(() => Promise.resolve({ text: "# ok", warnings: [] }));
   const dialog = await openExport();

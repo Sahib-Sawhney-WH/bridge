@@ -61,16 +61,15 @@ const PS_COMMON: &[&str] = &[
     "outbuffer", "ob", "pipelinevariable", "pv", "progressaction", "proga",
 ];
 
+/// The prefix for every env and secret name an export reads. Writing: a runbook variable such as
+/// `bash_env`, `ld_preload` or `github_token` must never become a name the runner, bash or a tool reads
+/// (`BASH_ENV` runs code). Reading: an ambient `HOSTNAME`, `NAME` or `USERNAME` must never stand in for
+/// a runbook variable. A denylist can't cover either direction, so every target uses the prefix.
+const ENV_PREFIX: &str = "RB_";
+
+/// `vault` becomes `RB_VAULT`.
 fn env_name(var: &str) -> String {
-    var.to_ascii_uppercase()
-}
-
-/// The prefix for CI env and secret names. A runbook variable such as `bash_env`, `ld_preload` or
-/// `github_token` must never become a name the runner, bash or a tool reads (`BASH_ENV` runs code).
-const CI_PREFIX: &str = "RB_";
-
-fn ci_env_name(var: &str) -> String {
-    format!("{CI_PREFIX}{}", env_name(var))
+    format!("{ENV_PREFIX}{}", var.to_ascii_uppercase())
 }
 
 /// `^[A-Za-z0-9_@%+=:,./-]+$`
@@ -86,17 +85,13 @@ fn bash_quote(s: &str) -> String {
     }
 }
 
-/// One shell word for bash. Literals are bare when safe, otherwise single-quoted; variables are `"${X}"`.
+/// One shell word for bash. Literals are bare when safe, otherwise single-quoted; variables are `"${RB_X}"`.
 pub fn bash_word(parts: &[Part]) -> String {
-    bash_word_as(parts, env_name)
-}
-
-fn bash_word_as(parts: &[Part], name: fn(&str) -> String) -> String {
     parts
         .iter()
         .map(|p| match p {
             Part::Lit(l) => bash_quote(l),
-            Part::Var(v) => format!("\"${{{}}}\"", name(v)),
+            Part::Var(v) => format!("\"${{{}}}\"", env_name(v)),
         })
         .collect()
 }
@@ -325,17 +320,20 @@ pub fn cmd_warnings(rb: &RunbookFile) -> Vec<String> {
     out
 }
 
-fn bash_line(p: &[Vec<Part>], name: fn(&str) -> String) -> String {
-    p.iter().map(|w| bash_word_as(w, name)).collect::<Vec<_>>().join(" ")
+fn bash_line(p: &[Vec<Part>]) -> String {
+    p.iter().map(|w| bash_word(w)).collect::<Vec<_>>().join(" ")
 }
 
 fn bash(rb: &RunbookFile) -> Result<String, String> {
     let mut out = vec!["#!/usr/bin/env bash".to_string()];
     header(rb, &mut out);
     out.push("set -euo pipefail".to_string());
-    if !rb.variables.is_empty() {
+    if let Some(first) = rb.variables.keys().next() {
         out.push(String::new());
-        out.push("# Variables. Set them in the environment to override the defaults.".to_string());
+        out.push(format!(
+            "# Variables. Set each one as RB_ plus its name in capitals, for example {}.",
+            env_name(first)
+        ));
     }
     for (name, var) in &rb.variables {
         let x = env_name(name);
@@ -356,7 +354,7 @@ fn bash(rb: &RunbookFile) -> Result<String, String> {
         let n = i + 1;
         out.push(String::new());
         out.push(comment(&format!("Step {n}: {}", step.title)));
-        let line = bash_line(&parsed(step, n)?, env_name);
+        let line = bash_line(&parsed(step, n)?);
         out.push(if step.stop_on_failure { line } else { format!("{line} || true") });
     }
     Ok(out.join("\n") + "\n")
@@ -424,6 +422,36 @@ fn block(text: &str, indent: usize) -> String {
     text.split('\n').map(|l| format!("{pad}{l}")).collect::<Vec<_>>().join("\n")
 }
 
+/// One line per secret the step uses, run before its command. When the CI service didn't supply the
+/// secret, the step stops with a message that names it, and never prints the value. GitHub passes a
+/// missing secret as an empty string. Azure DevOps leaves an undefined macro as its own text, so the
+/// value `$(RB_X)` is refused too. Azure DevOps also expands `$(RB_X)` in script text, so the guard
+/// writes it split, as `'$''(RB_X)'`: a defined secret is never inlined into the script.
+fn secret_guards(rb: &RunbookFile, p: &[Vec<Part>], target: Target) -> Vec<String> {
+    rb.variables
+        .iter()
+        .filter(|(name, v)| v.secret && uses(p, name))
+        .map(|(name, _)| {
+            let x = env_name(name);
+            let (test, kind) = match target {
+                Target::AzureDevOps => {
+                    (format!("[ -n \"${{{x}:-}}\" ] && [ \"${{{x}}}\" != '$''({x})' ]"), "a secret pipeline variable")
+                }
+                _ => (format!("[ -n \"${{{x}:-}}\" ]"), "a repository secret"),
+            };
+            let msg = format!("Add {kind} named {x} ({}). The step stopped before running its command.", label(rb, name));
+            format!("{test} || {{ echo {} >&2; exit 1; }}", bash_quote(&msg))
+        })
+        .collect()
+}
+
+/// A CI step's script: its secret guards, then its command.
+fn ci_script(rb: &RunbookFile, p: &[Vec<Part>], target: Target) -> String {
+    let mut lines = secret_guards(rb, p, target);
+    lines.push(bash_line(p));
+    lines.join("\n")
+}
+
 fn github(rb: &RunbookFile) -> Result<String, String> {
     let mut out = Vec::new();
     header(rb, &mut out);
@@ -457,7 +485,7 @@ fn github(rb: &RunbookFile) -> Result<String, String> {
             .iter()
             .filter(|(name, _)| uses(&p, name))
             .map(|(name, v)| {
-                let x = ci_env_name(name);
+                let x = env_name(name);
                 if v.secret {
                     format!("          {x}: ${{{{ secrets.{x} }}}}")
                 } else {
@@ -473,7 +501,7 @@ fn github(rb: &RunbookFile) -> Result<String, String> {
             out.push("        continue-on-error: true".to_string());
         }
         out.push("        run: |".to_string());
-        out.push(block(&bash_line(&p, ci_env_name), 10));
+        out.push(block(&ci_script(rb, &p, Target::GitHubActions), 10));
     }
     Ok(out.join("\n") + "\n")
 }
@@ -500,14 +528,14 @@ fn azure_devops(rb: &RunbookFile) -> Result<String, String> {
     for (i, step) in rb.steps.iter().enumerate() {
         let p = parsed(step, i + 1)?;
         out.push("  - bash: |".to_string());
-        out.push(block(&format!("set -euo pipefail\n{}", bash_line(&p, ci_env_name)), 6));
+        out.push(block(&format!("set -euo pipefail\n{}", ci_script(rb, &p, Target::AzureDevOps)), 6));
         out.push(format!("    displayName: {}", yaml_str(&step.title)));
         let env: Vec<String> = rb
             .variables
             .iter()
             .filter(|(name, _)| uses(&p, name))
             .map(|(name, v)| {
-                let x = ci_env_name(name);
+                let x = env_name(name);
                 if v.secret {
                     format!("      {x}: $({x})")
                 } else {
@@ -701,7 +729,7 @@ mod tests {
         assert_eq!(bash_word(&[Lit("it's".into())]), r"'it'\''s'");
         assert_eq!(bash_word(&[Lit("$HOME".into())]), "'$HOME'");
         assert_eq!(bash_word(&[Lit(String::new())]), "''");
-        assert_eq!(bash_word(&[Lit("--tags=env=".into()), Var("env".into())]), r#"--tags=env="${ENV}""#);
+        assert_eq!(bash_word(&[Lit("--tags=env=".into()), Var("env".into())]), r#"--tags=env="${RB_ENV}""#);
     }
 
     #[test]
@@ -879,8 +907,64 @@ mod tests {
         for text in [&gh, &ado] {
             assert!(!text.contains(" BASH_ENV") && !text.contains("secrets.GITHUB_TOKEN"), "{text}");
         }
-        // bash and PowerShell keep the plain names.
-        assert!(export(&rb, Target::Bash).unwrap().text.contains("BASH_ENV=${BASH_ENV:-"));
+        // bash reads the prefixed names too (I1).
+        let sh = export(&rb, Target::Bash).unwrap().text;
+        assert!(sh.contains("RB_BASH_ENV=${RB_BASH_ENV:-"), "{sh}");
+        assert!(!sh.contains(" BASH_ENV") && !sh.contains("
+BASH_ENV"), "{sh}");
+    }
+
+    #[test]
+    fn an_ambient_environment_variable_never_fills_a_runbook_variable() {
+        // I1: bash always sets HOSTNAME, WSL sets NAME. Neither may stand in for `hostname` or `name`.
+        let rb = parse_yaml(concat!(
+            "name: A
+variables:
+  hostname: { default: \"d1\" }
+  name: {}
+steps:
+",
+            "  - title: T
+    argv: [ \"az\", \"group\", \"delete\", \"--name\", \"${name}\", \"--x\", \"${hostname}\" ]
+",
+        ))
+        .unwrap();
+        let script = export(&rb, Target::Bash).unwrap().text;
+        let ambient = [("HOSTNAME", Some("machine")), ("NAME", Some("x"))];
+        let Some(out) = bash_output(&script, &[&ambient[..], &[("RB_NAME", None), ("RB_HOSTNAME", None)]].concat()) else {
+            println!("skipped: no bash");
+            return;
+        };
+        assert!(!out.status.success(), "NAME=x must not satisfy the required variable name");
+        assert!(out.stdout.is_empty(), "no step may run");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "Set RB_NAME (name).
+");
+        let got = run_bash(&script, &[&ambient[..], &[("RB_NAME", Some("rg1")), ("RB_HOSTNAME", None)]].concat()).unwrap();
+        assert_eq!(got, vec![vec!["az", "group", "delete", "--name", "rg1", "--x", "d1"]]);
+    }
+
+    #[test]
+    fn a_powershell_secret_reads_only_its_prefixed_env_name() {
+        // I1: `$env:USERNAME` is always set on Windows; a secret called `username` must not take it.
+        let rb = parse_yaml(concat!(
+            "name: U
+variables:
+  username: { secret: true }
+steps:
+",
+            "  - title: T
+    argv: [ \"az\", \"vm\", \"user\", \"update\", \"--password\", \"${username}\" ]
+",
+        ))
+        .unwrap();
+        let script = export(&rb, Target::PowerShell).unwrap().text;
+        assert!(script.contains("$username = $env:RB_USERNAME
+"), "{script}");
+        let Some(got) = run_ps(&script, "", &[("USERNAME", "machine"), ("RB_USERNAME", "good")], false) else {
+            println!("skipped: no PowerShell");
+            return;
+        };
+        assert_eq!(got, vec![vec!["az", "vm", "user", "update", "--password", "good"]]);
     }
 
     #[test]
@@ -907,7 +991,16 @@ mod tests {
     fn bash_export_round_trips_every_argv() {
         let rb = tricky();
         let script = export(&rb, Target::Bash).unwrap().text;
-        let Some(got) = run_bash(&script, &[("RG", None), ("ENV", Some("prod")), ("PW", Some("p@ss 'x'"))]) else {
+        // The unprefixed names hold wrong values: the script must read only the RB_ ones.
+        let env = [
+            ("RB_RG", None),
+            ("RB_ENV", Some("prod")),
+            ("RB_PW", Some("p@ss 'x'")),
+            ("RG", Some("wrong")),
+            ("ENV", Some("wrong")),
+            ("PW", Some("wrong")),
+        ];
+        let Some(got) = run_bash(&script, &env) else {
             println!("skipped: no bash");
             return;
         };
@@ -918,20 +1011,20 @@ mod tests {
     fn bash_export_stops_on_a_missing_variable_without_running_its_label() {
         let rb = tricky();
         let script = export(&rb, Target::Bash).unwrap().text;
-        let Some(out) = bash_output(&script, &[("RG", None), ("ENV", None), ("PW", Some("x"))]) else {
+        let Some(out) = bash_output(&script, &[("RB_RG", None), ("RB_ENV", None), ("ENV", Some("prod")), ("RB_PW", Some("x"))]) else {
             println!("skipped: no bash");
             return;
         };
         assert!(!out.status.success());
         assert!(out.stdout.is_empty(), "no step may run");
-        assert_eq!(String::from_utf8_lossy(&out.stderr), "Set ENV (Environment `whoami` $HOME }).\n");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "Set RB_ENV (Environment `whoami` $HOME }).\n");
     }
 
     #[test]
     fn powershell_export_round_trips_every_argv() {
         let rb = tricky();
         let script = export(&rb, Target::PowerShell).unwrap().text;
-        let Some(got) = run_ps(&script, "-env prod", &[("PW", "p@ss 'x'")], false) else {
+        let Some(got) = run_ps(&script, "-env prod", &[("RB_PW", "p@ss 'x'"), ("PW", "wrong")], false) else {
             println!("skipped: no PowerShell");
             return;
         };
@@ -953,7 +1046,7 @@ mod tests {
         assert!(!script.contains("#Requires") && !script.contains("PSNativeCommandArgumentPassing"), "{script}");
         // The stub `az` is a PowerShell function, so this can't catch 5.1's native-argument-passing bugs
         // (stripped quotes, dropped empty arguments). It proves only that the script parses and runs on 5.1.
-        let got = run_ps(&script, "-env prod", &[("PW", "p@ss 'x'")], true).unwrap();
+        let got = run_ps(&script, "-env prod", &[("RB_PW", "p@ss 'x'")], true).unwrap();
         assert_eq!(got, expected(&rb));
     }
 
@@ -1041,5 +1134,57 @@ mod tests {
         };
         assert_eq!(gh_calls, expected(&rb), "GitHub Actions");
         assert_eq!(ado_calls, expected(&rb), "Azure DevOps");
+    }
+
+    /// The tricky fixture's third step (the password) in each CI export.
+    fn ci_secret_step(target: Target) -> String {
+        let doc: serde_yaml::Value = serde_yaml::from_str(&export(&tricky(), target).unwrap().text).unwrap();
+        match target {
+            Target::GitHubActions => doc["jobs"]["run"]["steps"][2]["run"].as_str().unwrap().to_string(),
+            _ => doc["steps"][2]["bash"].as_str().unwrap().to_string(),
+        }
+    }
+
+    #[test]
+    fn ci_steps_stop_before_the_command_when_a_secret_is_missing() {
+        // I2: GitHub passes a missing secret as "", Azure DevOps as the macro's own text `$(RB_PW)`.
+        let gh = ci_secret_step(Target::GitHubActions);
+        let ado = ci_secret_step(Target::AzureDevOps);
+        // Azure DevOps would expand `$(RB_PW)` in the script text, inlining a defined secret.
+        assert!(!ado.contains("$("), "{ado}");
+        let gh_msg = "Add a repository secret named RB_PW (Admin password). The step stopped before running its command.\n";
+        let ado_msg = "Add a secret pipeline variable named RB_PW (Admin password). The step stopped before running its command.\n";
+        let cases: [(&str, &str, Option<&str>); 5] = [
+            (&gh, gh_msg, None),
+            (&gh, gh_msg, Some("")),
+            (&ado, ado_msg, None),
+            (&ado, ado_msg, Some("")),
+            (&ado, ado_msg, Some("$(RB_PW)")),
+        ];
+        for (script, msg, value) in cases {
+            let Some(out) = bash_output(script, &[("RB_PW", value), ("PW", Some("ambient"))]) else {
+                println!("skipped: no bash");
+                return;
+            };
+            assert!(!out.status.success(), "{value:?}: {script}");
+            assert!(out.stdout.is_empty(), "{value:?}: the command must not run");
+            // The message names the secret and never prints its value.
+            assert_eq!(String::from_utf8_lossy(&out.stderr), msg, "{value:?}");
+        }
+        // A supplied secret passes the guard, including one that only starts like a macro.
+        for script in [&gh, &ado] {
+            for value in ["p@ss 'x'", "$(other)", "$"] {
+                let got = run_bash(script, &[("RB_PW", Some(value))]).unwrap();
+                assert_eq!(got, vec![vec!["az", "vm", "user", "update", "--password", value]]);
+            }
+        }
+    }
+
+    #[test]
+    fn ci_steps_without_secrets_have_no_guard() {
+        for t in [Target::GitHubActions, Target::AzureDevOps] {
+            let text = export(&tricky(), t).unwrap().text;
+            assert_eq!(text.matches("exit 1").count(), 1, "only the password step is guarded: {text}");
+        }
     }
 }
