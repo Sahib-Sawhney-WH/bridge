@@ -6,7 +6,7 @@ Find an `az` or `pac` command by describing what you want to do, fill in a form 
 
 - Azure CLI: `winget install Microsoft.AzureCLI`
 - Power Platform CLI: `winget install Microsoft.PowerAppsCLI`
-- For development: Rust (rustup), Visual Studio Build Tools with C++, Node 20 or later, pnpm
+- For development: Rust (rustup), Visual Studio Build Tools with C++, Node 24 or later, pnpm
 
 ## Develop
 
@@ -14,10 +14,11 @@ Find an `az` or `pac` command by describing what you want to do, fill in a form 
 pnpm install
 pnpm tauri dev                                    # run the app
 pnpm test                                         # UI tests (Vitest)
-cargo test --manifest-path src-tauri/Cargo.toml   # Rust tests
+cargo test --manifest-path src-tauri/Cargo.toml --features dev-bins   # Rust tests
 pnpm e2e                                          # builds the debug app, then runs Playwright against it
 pnpm catalog:build                                # refresh the bundled command snapshot from your installed CLIs
 pnpm lint; pnpm typecheck
+pnpm release                                      # release build: MSI and MSIX (see Installing and updating)
 ```
 
 `pnpm e2e` needs `cargo` on your PATH. Its screenshots of every UI state land in `test-results/screens/`.
@@ -72,6 +73,45 @@ A runbook is a list of commands you run again and again, saved as a YAML file in
 - **PowerShell versions.** The PowerShell export adds `#Requires -Version 7.3` only when a value contains `"`, is empty, or ends in `\` after a space or a variable. Otherwise it runs on Windows PowerShell 5.1. Values you type at run time can still hit 5.1's dropped empty arguments and stripped quotes.
 - **Environment variable names.** Exports read environment variables only under names that start with `RB_`: the variable name in capitals with `RB_` in front, for example `RB_VAULT` for a variable called `vault`. The bash export reads every variable this way. The PowerShell export takes variables as parameters (`-vault`), and reads a secret from `$env:RB_VAULT` before it asks for it. The GitHub Actions and Azure DevOps exports pass inputs, parameters and secrets to each step this way, so name the secret `RB_VAULT`. The prefix means a variable that is already set on the machine, such as `HOSTNAME`, `NAME` or `USERNAME`, can never stand in for a runbook value.
 - **CI exports.** A CI step that needs a secret stops before its command when the secret is missing. The CI exports don't sign in for you, so add an `azure/login` step (or `pac auth`) yourself.
+
+## Settings and themes
+
+- Press **Ctrl+,** or pick **Settings** in the palette to open Settings. **Esc** closes it.
+- **Theme:** System, Light or Dark. System follows Windows and changes while Bridge is open. A change applies at once, with no restart. The terminal follows the theme.
+- Settings are stored in `~/.bridge/settings.json`. If the file is damaged, Bridge starts with defaults and leaves the file alone until you change a setting.
+
+## Installing and updating
+
+`pnpm release` (Node 24, Rust, WiX and the Windows SDK) builds two installers under `src-tauri/target/release/bundle/`:
+
+- `msi/`: a per-machine MSI. It bundles WebView2 offline, so each MSI is about 210 MB, and it installs on air-gapped machines. It suits Intune.
+- `msix/`: an MSIX, built from the same release build by `scripts/package-msix.ps1`.
+
+Unsigned builds work and print one warning: `Unsigned build: set BRIDGE_SIGN_MODE to sign it.`
+
+### Signing
+
+Set these environment variables before `pnpm release`. Never commit certificates or secrets. In CI, use secret stores (see `.github/workflows/build.yml`).
+
+| Variable | Meaning |
+|---|---|
+| `BRIDGE_SIGN_MODE` | `signtool` (a certificate in your store) or `trusted-signing` (Azure Trusted Signing). Empty means unsigned. |
+| `BRIDGE_CERT_THUMBPRINT` | `signtool` mode: the certificate's 40-character thumbprint. |
+| `BRIDGE_TIMESTAMP_URL` | `signtool` mode: optional RFC 3161 timestamp server. Defaults to `http://timestamp.digicert.com`. |
+| `BRIDGE_TS_ENDPOINT`, `BRIDGE_TS_ACCOUNT`, `BRIDGE_TS_PROFILE` | `trusted-signing` mode: the endpoint, account and certificate profile. Needs `artifact-signing-cli` (`cargo install artifact-signing-cli --version 0.11.0 --locked`) and `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` in the environment. |
+| `BRIDGE_MSIX_PUBLISHER` | Required when signing. It must match the signing certificate's subject exactly, or the MSIX won't install. |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The updater signing key (below). With it set, the build also makes the signed update files. |
+| `BRIDGE_UPDATER_PUBKEY` | The updater public key. Set it at build time, or the app can never install an update. |
+
+### Updates
+
+- **Off by default.** With no update address, Bridge makes no network calls of its own.
+- Turn them on by typing an address in **Settings, Check for updates from** (it must start with `https://`). Bridge then checks at startup and every 24 hours, and shows **Update available** in the bar at the top. Nothing installs until you click **Install and restart**, and never during a run.
+- **Policy:** an administrator can set `HKLM\Software\Policies\Bridge\UpdateUrl` (REG_SZ). The policy wins and locks the field. An empty policy value turns updates off.
+- **Keys:** generate them with `pnpm tauri signer generate -w ~/.tauri/bridge.key`. Keep the private key out of the repo. Set `BRIDGE_UPDATER_PUBKEY` to the content of the `.pub` file when you build.
+- **Update server:** serve Tauri's static JSON over https: `version`, then `platforms.windows-x86_64.url` and `.signature`.
+- **Per-machine MSI:** updating needs admin rights, so Windows shows a UAC prompt. Intune-managed fleets should leave the update address empty and push updates through Intune.
+- **MSIX:** installs never update themselves. Updates come from App Installer or Intune.
 
 ## Principles
 

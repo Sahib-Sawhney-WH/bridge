@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { type Browser, chromium, type Page, test } from "@playwright/test";
@@ -22,6 +22,8 @@ export function launchApp(): (() => Page) & { home: string } {
   let page: Page | undefined;
 
   test.beforeAll(async () => {
+    // The default theme is System, which follows the machine. Pin dark so screenshots are the same everywhere.
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ theme: "dark" }));
     app = spawn(EXE, [], {
       env: {
         ...process.env,

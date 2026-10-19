@@ -1,0 +1,74 @@
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # Not secrets: the signing mode only chooses which steps run. Set it as a repository variable.
+      BRIDGE_SIGN_MODE: ${{ vars.BRIDGE_SIGN_MODE }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.28.0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      # fake-cli's unit tests only build with dev-bins.
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --features dev-bins
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features dev-bins -- -D warnings
+      # e2e drives the app's own WebView2 over CDP, so no browser download is needed.
+      - run: pnpm e2e
+      # Signing secrets are passed only to the two steps below that need them.
+      - name: Import the signing certificate
+        if: env.BRIDGE_SIGN_MODE == 'signtool'
+        shell: pwsh
+        env:
+          CERT_PFX_BASE64: ${{ secrets.BRIDGE_CERT_PFX_BASE64 }}
+          CERT_PFX_PASSWORD: ${{ secrets.BRIDGE_CERT_PFX_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP cert.pfx
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
+          Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:CERT_PFX_PASSWORD -AsPlainText -Force) | Out-Null
+          Remove-Item $pfx
+      - name: Install artifact-signing-cli
+        if: env.BRIDGE_SIGN_MODE == 'trusted-signing'
+        run: cargo install artifact-signing-cli --version 0.11.0 --locked
+      - name: Build the installers
+        run: pnpm release
+        env:
+          BRIDGE_CERT_THUMBPRINT: ${{ secrets.BRIDGE_CERT_THUMBPRINT }}
+          BRIDGE_TS_ENDPOINT: ${{ secrets.BRIDGE_TS_ENDPOINT }}
+          BRIDGE_TS_ACCOUNT: ${{ secrets.BRIDGE_TS_ACCOUNT }}
+          BRIDGE_TS_PROFILE: ${{ secrets.BRIDGE_TS_PROFILE }}
+          BRIDGE_MSIX_PUBLISHER: ${{ secrets.BRIDGE_MSIX_PUBLISHER }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # The updater public key is not secret, so it is a repository variable.
+          BRIDGE_UPDATER_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-windows
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.sig
+            src-tauri/target/release/bundle/msix/*.msix
+          if-no-files-found: error
