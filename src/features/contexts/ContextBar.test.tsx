@@ -8,16 +8,15 @@ const run = vi.fn((..._args: unknown[]) => Promise.resolve());
 vi.mock("../terminal/runInTerminal", () => ({ runInTerminal: (...a: unknown[]) => run(...a) }));
 
 let context: AppContext;
+const listSubscriptions = vi.fn();
+const listPacProfiles = vi.fn();
 const setSubscription = vi.fn((_id: string) => Promise.resolve());
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     getContext: () => Promise.resolve(context),
-    listSubscriptions: () => Promise.resolve([
-      { id: "s1", name: "Northwind-Prod-01", tenantId: "t", isDefault: true },
-      { id: "s2", name: "Northwind-Dev", tenantId: "t", isDefault: false },
-    ]),
+    listSubscriptions: () => listSubscriptions(),
     setSubscription: (id: string) => setSubscription(id),
-    listPacProfiles: () => Promise.resolve([]),
+    listPacProfiles: () => listPacProfiles(),
     selectPacProfile: () => Promise.resolve(),
     selectEnvironment: () => Promise.resolve(),
   },
@@ -29,13 +28,18 @@ const signedIn: AppContext = {
 };
 
 function renderBar() {
-  return render(<QueryClientProvider client={new QueryClient()}><ContextBar /></QueryClientProvider>);
+  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ContextBar /></QueryClientProvider>);
 }
 
 beforeEach(() => {
   run.mockClear();
   setSubscription.mockClear();
   context = signedIn;
+  listSubscriptions.mockReset().mockResolvedValue([
+    { id: "s1", name: "Northwind-Prod-01", tenantId: "t", isDefault: true },
+    { id: "s2", name: "Northwind-Dev", tenantId: "t", isDefault: false },
+  ]);
+  listPacProfiles.mockReset().mockResolvedValue([]);
 });
 
 test("signed in shows tenant, subscription and environment", async () => {
@@ -67,4 +71,19 @@ test("missing CLI shows the shared install command", async () => {
   await userEvent.click(await screen.findByRole("button", { name: /Azure: Azure CLI not found/ }));
   expect(screen.getByText("winget install Microsoft.AzureCLI")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+});
+
+test("shows an error when subscriptions fail to load", async () => {
+  listSubscriptions.mockRejectedValue(new Error("az exploded"));
+  renderBar();
+  await userEvent.click(await screen.findByRole("button", { name: /Azure: Northwind-Prod-01/ }));
+  expect(await screen.findByText(/Couldn't load your subscriptions: .*az exploded/)).toBeInTheDocument();
+});
+
+test("shows an error, not the empty state, when profiles fail to load", async () => {
+  listPacProfiles.mockRejectedValue(new Error("pac exploded"));
+  renderBar();
+  await userEvent.click(await screen.findByRole("button", { name: /Power Platform: Northwind \(default\)/ }));
+  expect(await screen.findByText(/Couldn't load your profiles: .*pac exploded/)).toBeInTheDocument();
+  expect(screen.queryByText(/No profiles yet/)).not.toBeInTheDocument();
 });

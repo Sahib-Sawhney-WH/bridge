@@ -70,7 +70,10 @@ export function PacSegment({ pac }: { pac: PacState }) {
             <>
               <div className="p-1">
                 <p className="px-2.5 pt-2 pb-1 text-[12px] text-faint">Profiles</p>
-                {(profiles.data ?? []).length === 0 && !profiles.isLoading && (
+                {profiles.isError && (
+                  <p className="px-2.5 py-1.5 text-[12px] text-danger">Couldn't load your profiles: {String(profiles.error)}</p>
+                )}
+                {(profiles.data ?? []).length === 0 && !profiles.isLoading && !profiles.isError && (
                   <p className="px-2.5 py-1.5 text-muted">No profiles yet. Sign in to create one.</p>
                 )}
                 {(profiles.data ?? []).map((p) => (
