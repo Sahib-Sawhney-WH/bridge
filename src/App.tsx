@@ -47,6 +47,11 @@ export function App() {
         queryClient.setQueryData(["catalogStatus"], statuses);
         void queryClient.invalidateQueries({ queryKey: ["index"] });
       }),
+      // Also fires when deleting the active context falls back to Default.
+      events.onContextSwitched(() => {
+        void queryClient.invalidateQueries({ queryKey: ["context"] });
+        void queryClient.invalidateQueries({ queryKey: ["activeContext"] });
+      }),
     ];
     return () => subs.forEach((p) => void p.then((off) => off()));
   }, [queryClient]);

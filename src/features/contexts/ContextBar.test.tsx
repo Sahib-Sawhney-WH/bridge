@@ -1,19 +1,24 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { AppContext } from "../../lib/schema";
+import type { AppContext, Context } from "../../lib/schema";
 import { ContextBar } from "./ContextBar";
 
 const run = vi.fn((..._args: unknown[]) => Promise.resolve());
 vi.mock("../terminal/runInTerminal", () => ({ runInTerminal: (...a: unknown[]) => run(...a) }));
 
 let context: AppContext;
+const defaultContext: Context = {
+  id: "default", name: "Default", production: false, azConfigDir: null, pacProfile: null, pacEnvironment: null, createdAt: 0,
+};
 const listSubscriptions = vi.fn();
 const listPacProfiles = vi.fn();
 const setSubscription = vi.fn((_id: string) => Promise.resolve());
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     getContext: () => Promise.resolve(context),
+    listContexts: () => Promise.resolve([defaultContext]),
+    activeContext: () => Promise.resolve(defaultContext),
     listSubscriptions: () => listSubscriptions(),
     setSubscription: (id: string) => setSubscription(id),
     listPacProfiles: () => listPacProfiles(),

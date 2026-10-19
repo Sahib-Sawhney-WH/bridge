@@ -15,6 +15,8 @@ vi.mock("./lib/ipc", () => ({
     catalogStatus: () => Promise.resolve([]),
     listHistory: () => Promise.resolve([]),
     getContext: () => new Promise(() => {}),
+    listContexts: () => new Promise(() => {}),
+    activeContext: () => new Promise(() => {}),
     getCommand: () => Promise.reject(new Error("unused")),
   },
   events: {
@@ -23,6 +25,7 @@ vi.mock("./lib/ipc", () => ({
       return Promise.resolve(() => {});
     },
     onCatalogUpdated: () => Promise.resolve(() => {}),
+    onContextSwitched: () => Promise.resolve(() => {}),
   },
 }));
 
