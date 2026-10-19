@@ -31,7 +31,8 @@ test("a high-risk command in a PROD context needs the typed name", async () => {
   await page.keyboard.press("Control+Enter");
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("PROD · Contoso PROD");
-  const input = dialog.getByRole("textbox");
+  await expect(dialog).toContainText("rg-x");
+  const input = dialog.getByRole("textbox", { name: /Type rg-x/ });
   await input.fill("rg-X");
   await expect(dialog.getByRole("button", { name: "Run" })).toBeDisabled();
   await input.fill("rg-x");
@@ -39,4 +40,10 @@ test("a high-risk command in a PROD context needs the typed name", async () => {
 
   await expect(page.getByRole("status")).toContainText("Done in", { timeout: 15_000 });
   await expect(page.locator(".xterm-rows")).toContainText("fake-run group delete --resource-group rg-x");
+
+  // History shows the context the run happened in.
+  await page.keyboard.press("Control+K");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("option").first()).toContainText("Contoso PROD");
+  await page.keyboard.press("Escape");
 });

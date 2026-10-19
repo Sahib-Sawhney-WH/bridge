@@ -183,6 +183,7 @@ export function Palette() {
                   ) : (
                     <>
                       <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-fg">{item.entry.argv.join(" ")}</span>
+                      <HistoryContext context={item.entry.context} />
                       <span className={`shrink-0 text-[12px] ${item.entry.exitCode === 0 ? "text-faint" : "text-danger"}`}>
                         {item.entry.exitCode === 0 ? when(item.entry.ts) : `exit ${item.entry.exitCode ?? "?"}`}
                       </span>
@@ -211,5 +212,19 @@ export function Palette() {
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+/** The context a run happened in. Older rows have none, so everything is narrowed. */
+function HistoryContext({ context }: { context: Record<string, unknown> }) {
+  const name = typeof context.contextName === "string" && context.contextName ? context.contextName : null;
+  if (!name) return null;
+  return (
+    <>
+      <span className="max-w-[10rem] shrink-0 truncate text-[12px] text-faint">{name}</span>
+      {context.production === true && (
+        <span className="rounded-ctl bg-danger px-1.5 text-[11px] font-semibold tracking-wide text-on-danger">PROD</span>
+      )}
+    </>
   );
 }
