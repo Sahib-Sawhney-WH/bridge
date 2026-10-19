@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useQueryClient } from "@tanstack/react-query";
 import { Palette } from "./features/palette/Palette";
+import { runCurrentCommand } from "./features/form/CommandForm";
 import { FormPane } from "./features/form/FormPane";
 import { events } from "./lib/ipc";
 import { useBridge } from "./lib/store";
@@ -22,6 +23,10 @@ export function App() {
       } else if (e.key === "`") {
         e.preventDefault();
         terminalBus.focus();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        runCurrentCommand();
       }
     };
     window.addEventListener("keydown", onKey, { capture: true });
