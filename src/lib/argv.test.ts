@@ -1,0 +1,89 @@
+import fixture from "../../tests/fixtures/catalog/keyvault-secret-set.json";
+import type { CommandSchema } from "./schema";
+import {
+  argvToValues, buildCommand, displayTokens, exampleToValues, formatForDisplay,
+  quotePowerShell, SECRET_MASK, tokenize,
+} from "./argv";
+
+const schema = fixture as CommandSchema;
+const boolSchema: CommandSchema = {
+  ...schema,
+  params: [{ name: "--async", aliases: [], type: "bool", required: false, help: "" }],
+};
+
+describe("buildCommand", () => {
+  test("starts with program and path, skips empty values", () => {
+    const b = buildCommand(schema, { "--name": "sql-conn", "--vault-name": "", "--expires": "  " });
+    expect(b.argv).toEqual(["az", "keyvault", "secret", "set", "--name", "sql-conn"]);
+    expect(b.kinds).toEqual(["program", "path", "path", "path", "flag", "value"]);
+  });
+
+  test("keeps param order from the schema, not from input order", () => {
+    const b = buildCommand(schema, { "--vault-name": "kv1", "--name": "s1" });
+    expect(b.argv.slice(4)).toEqual(["--name", "s1", "--vault-name", "kv1"]);
+  });
+
+  test("marks secret values", () => {
+    const b = buildCommand(schema, { "--name": "s", "--value": "p@ss word" });
+    expect(b.argv.at(-1)).toBe("p@ss word");
+    expect(b.kinds.at(-1)).toBe("secret");
+  });
+
+  test("bool true emits only the flag, false emits nothing", () => {
+    expect(buildCommand(boolSchema, { "--async": true }).argv).toEqual(["az", "keyvault", "secret", "set", "--async"]);
+    expect(buildCommand(boolSchema, { "--async": false }).argv).toHaveLength(4);
+  });
+
+  test("list values split on whitespace into separate argv items", () => {
+    const b = buildCommand(schema, { "--tags": "env=prod  team=ops" });
+    expect(b.argv.slice(4)).toEqual(["--tags", "env=prod", "team=ops"]);
+    expect(b.kinds.slice(4)).toEqual(["flag", "value", "value"]);
+  });
+
+  test("never trims or splits a secret or string value", () => {
+    const b = buildCommand(schema, { "--name": " a b " });
+    expect(b.argv.at(-1)).toBe(" a b ");
+  });
+});
+
+describe("display", () => {
+  test("masks secrets and quotes unsafe values for PowerShell", () => {
+    const b = buildCommand(schema, { "--name": "my secret", "--value": "x" });
+    expect(formatForDisplay(b)).toBe(`az keyvault secret set --name 'my secret' --value ${SECRET_MASK}`);
+    expect(formatForDisplay(b, "'<secret>'")).toContain("--value '<secret>'");
+    expect(displayTokens(b).map((t) => t.kind)).toEqual(["program", "path", "path", "path", "flag", "value", "flag", "secret"]);
+  });
+
+  test("quotePowerShell", () => {
+    expect(quotePowerShell("kv-prod.01")).toBe("kv-prod.01");
+    expect(quotePowerShell("it's")).toBe("'it''s'");
+    expect(quotePowerShell("a,b")).toBe("'a,b'");
+    expect(quotePowerShell("$env:X")).toBe("'$env:X'");
+    expect(quotePowerShell("@splat")).toBe("'@splat'");
+    expect(quotePowerShell("")).toBe("''");
+  });
+});
+
+describe("parsing back", () => {
+  test("tokenize handles quotes", () => {
+    expect(tokenize(`az x --a "hello world" --b 'it' --c plain`)).toEqual(["az", "x", "--a", "hello world", "--b", "it", "--c", "plain"]);
+  });
+
+  test("argvToValues inverts buildCommand, resolving aliases", () => {
+    const values = { "--name": "s1", "--vault-name": "kv1", "--tags": "a=1 b=2" };
+    const b = buildCommand(schema, values);
+    expect(argvToValues(schema, b.argv)).toEqual(values);
+    expect(argvToValues(schema, ["az", "keyvault", "secret", "set", "-n", "s2"])).toEqual({ "--name": "s2" });
+  });
+
+  test("argvToValues drops redacted secrets", () => {
+    expect(argvToValues(schema, ["az", "keyvault", "secret", "set", "--value", "***"])).toEqual({});
+  });
+
+  test("exampleToValues fills from an example and rejects other commands", () => {
+    expect(exampleToValues(schema, schema.examples[0]!.command)).toEqual({
+      "--vault-name": "Contoso", "--name": "SecretName", "--value": "hVFkk965BuUv",
+    });
+    expect(exampleToValues(schema, "az group list")).toBeNull();
+  });
+});
