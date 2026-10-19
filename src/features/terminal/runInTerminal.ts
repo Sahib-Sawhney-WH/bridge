@@ -1,23 +1,24 @@
 import { ipc } from "../../lib/ipc";
+import type { RunbookTag } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { discardCapture, startCapture } from "../results/capture";
 import { terminalBus } from "./terminalBus";
 
-const afterExit = new Map<string, () => void>();
+const afterExit = new Map<string, (code: number | null) => void>();
 const DIM = "\x1b[2m";
 // ANSI palette slots, so the terminal theme (built from tokens) decides the colour.
 const ACCENT = "\x1b[32m";
 const RED = "\x1b[31m";
 const RESET = "\x1b[0m";
 
-/** Runs an argv (never a string) in the terminal pane. `display` is what the user saw in the preview. */
+/** Runs an argv (never a string) in the terminal pane. `display` is what the user saw in the preview. Resolves true when the run started. */
 export async function runInTerminal(
   argv: string[],
   display: string,
-  opts: { commandId?: string | null; afterExit?: () => void; confirmation?: string | null } = {},
-): Promise<void> {
+  opts: { commandId?: string | null; afterExit?: (code: number | null) => void; confirmation?: string | null; runbook?: RunbookTag } = {},
+): Promise<boolean> {
   const state = useBridge.getState();
-  if (state.run?.status === "running") return;
+  if (state.run?.status === "running") return false;
   const runId = crypto.randomUUID();
   if (opts.afterExit) afterExit.set(runId, opts.afterExit);
   state.startRun({ runId, display, commandId: opts.commandId ?? null, startedAt: Date.now(), status: "running" });
@@ -26,13 +27,15 @@ export async function runInTerminal(
   // Before the IPC call: output events can arrive before runCommand resolves.
   startCapture(runId, argv, cols, opts.commandId != null);
   try {
-    await ipc.runCommand(runId, opts.commandId ?? null, argv, cols, rows, opts.confirmation ?? null);
+    await ipc.runCommand(runId, opts.commandId ?? null, argv, cols, rows, opts.confirmation ?? null, opts.runbook ?? null);
+    return true;
   } catch (err) {
     afterExit.delete(runId);
     discardCapture(runId);
     const message = String(err);
     useBridge.getState().failRun(runId, message);
     terminalBus.write(`${RED}${message}${RESET}\r\n`);
+    return false;
   }
 }
 
@@ -40,6 +43,6 @@ export function handleRunExit(runId: string, code: number | null, durationMs: nu
   useBridge.getState().finishRun(runId, code, durationMs);
   // Local echo only. Never write to the shell here: sending Enter could execute a half-typed line.
   terminalBus.write(`${DIM}exit ${code ?? "?"}${RESET}\r\n\r\n`);
-  afterExit.get(runId)?.();
+  afterExit.get(runId)?.(code);
   afterExit.delete(runId);
 }

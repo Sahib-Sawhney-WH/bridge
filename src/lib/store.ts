@@ -1,10 +1,20 @@
 import { create } from "zustand";
-import type { FormValue, FormValues } from "./argv";
-import type { CommandSchema, Context, ParamSchema } from "./schema";
+import type { BuiltCommand, FormValue, FormValues } from "./argv";
+import type { CommandSchema, Context, ParamSchema, RunbookTag } from "./schema";
 
 export type Confirm =
-  | { kind: "repeat"; argv: string[]; until: number }
-  | { kind: "typeName"; argv: string[]; display: string; commandId: string | null; expected: string; hint: string };
+  | { kind: "repeat"; argv: string[]; until: number; runbook?: RunbookTag }
+  | {
+      kind: "typeName";
+      argv: string[];
+      display: string;
+      /** The exact command the dialog previews, so it never depends on what the form holds. */
+      built: BuiltCommand;
+      commandId: string | null;
+      expected: string;
+      hint: string;
+      runbook?: RunbookTag;
+    };
 
 export type RunState = {
   runId: string;

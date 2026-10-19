@@ -3,18 +3,16 @@ import * as Collapsible from "@radix-ui/react-collapsible";
 import { create } from "zustand";
 import { CaretRight, Play, X } from "@phosphor-icons/react";
 import { buildCommand, canShowTable, exampleToValues, formatForDisplay } from "../../lib/argv";
-import { ipc } from "../../lib/ipc";
-import type { Gate, ParamSchema } from "../../lib/schema";
+import type { ParamSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { firstError, validate } from "../../lib/validate";
 import { whatIfArgv, whatIfFor } from "../../lib/whatif";
+import { gateAndRun } from "../guardrails/gateAndRun";
 import { RiskTag } from "../guardrails/RiskTag";
 import { runInTerminal } from "../terminal/runInTerminal";
 import { Field } from "./Field";
 import { Preview } from "./Preview";
 import { AUTOFOCUS_FLAG } from "./ResolverInput";
-
-const REPEAT_MS = 5000;
 
 /** What the footer shows in red: a failed gate check, or which failed run the user has already moved past. */
 const useFormStatus = create<{ gateError: string | null; dismissedRunId: string | null }>(() => ({
@@ -30,7 +28,7 @@ function dismissErrors() {
 
 /** Only called from an explicit Run press or Ctrl+Enter. Never from selection or history. */
 export async function runCurrentCommand(): Promise<void> {
-  const { command, values, asTable, run, paletteOpen, modalOpen, confirm, setConfirm } = useBridge.getState();
+  const { command, values, asTable, run, paletteOpen, modalOpen, confirm } = useBridge.getState();
   // While the palette or a context menu or dialog is open, the form's preview is behind it; never run unseen.
   if (!command || paletteOpen || modalOpen || run?.status === "running") return;
   // The PROD dialog is open: only its own Run button may start this run.
@@ -38,32 +36,17 @@ export async function runCurrentCommand(): Promise<void> {
   if (Object.keys(validate(command, values)).length) return;
   dismissErrors();
   const built = buildCommand(command, values, { asTable });
-  const display = formatForDisplay(built);
-  const same = (a: string[]) => a.length === built.argv.length && a.every((x, i) => x === built.argv[i]);
-  if (confirm?.kind === "repeat" && same(confirm.argv) && Date.now() < confirm.until) {
-    setConfirm(null);
-    void runInTerminal(built.argv, display, { commandId: command.id });
-    return;
-  }
-  let gate: Gate;
-  try {
-    gate = await ipc.runGate(command.id, built.argv);
-  } catch (err) {
-    useFormStatus.setState({ gateError: err instanceof Error ? err.message : String(err) });
-    return;
-  }
-  // The check is async: never run something the preview no longer shows.
-  const now = useBridge.getState();
-  if (now.paletteOpen || now.modalOpen || now.command?.id !== command.id || !same(buildCommand(now.command, now.values, { asTable: now.asTable }).argv)) return;
-  if (gate.kind === "repeat") {
-    setConfirm({ kind: "repeat", argv: built.argv, until: Date.now() + REPEAT_MS });
-    return;
-  }
-  if (gate.kind === "typeName") {
-    setConfirm({ kind: "typeName", argv: built.argv, display, commandId: command.id, expected: gate.expected, hint: gate.hint });
-    return;
-  }
-  void runInTerminal(built.argv, display, { commandId: command.id });
+  const outcome = await gateAndRun({
+    built,
+    commandId: command.id,
+    isCurrent: () => {
+      const now = useBridge.getState();
+      if (now.command?.id !== command.id) return false;
+      const argv = buildCommand(now.command, now.values, { asTable: now.asTable }).argv;
+      return argv.length === built.argv.length && argv.every((x, i) => x === built.argv[i]);
+    },
+  });
+  if (typeof outcome === "object") useFormStatus.setState({ gateError: outcome.error });
 }
 
 function groupOptional(params: ParamSchema[]): [string, ParamSchema[]][] {

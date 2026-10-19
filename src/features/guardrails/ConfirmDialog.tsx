@@ -1,6 +1,5 @@
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { buildCommand } from "../../lib/argv";
 import { type Confirm, useBridge } from "../../lib/store";
 import { Preview } from "../form/Preview";
 import { runInTerminal } from "../terminal/runInTerminal";
@@ -28,21 +27,16 @@ export function ConfirmDialog() {
 }
 
 function ConfirmBody({ confirm }: { confirm: TypeName }) {
-  const command = useBridge((s) => s.command);
-  const values = useBridge((s) => s.values);
-  const asTable = useBridge((s) => s.asTable);
   const contextName = useBridge((s) => s.activeContext?.name);
   const setConfirm = useBridge((s) => s.setConfirm);
   const [typed, setTyped] = useState("");
-  // Same build as the form, so secrets are masked identically.
-  const built = useMemo(() => (command ? buildCommand(command, values, { asTable }) : null), [command, values, asTable]);
   const matches = typed === confirm.expected;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!matches) return;
     setConfirm(null);
-    void runInTerminal(confirm.argv, confirm.display, { commandId: confirm.commandId, confirmation: typed });
+    void runInTerminal(confirm.argv, confirm.display, { commandId: confirm.commandId, confirmation: typed, runbook: confirm.runbook });
   };
 
   return (
@@ -54,7 +48,7 @@ function ConfirmBody({ confirm }: { confirm: TypeName }) {
         </Dialog.Title>
       </div>
       <div className="grid gap-3 p-4">
-        {built && <Preview built={built} />}
+        <Preview built={confirm.built} />
         <label className="grid gap-1 text-[12px] text-muted">
           <span>
             Type <strong className="font-mono text-fg">{confirm.expected}</strong>{" "}
