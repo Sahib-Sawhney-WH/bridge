@@ -34,11 +34,12 @@ let chain: Promise<void> = Promise.resolve();
 /** Bumped when a failure drops the queue, so edits queued before it are skipped. */
 let epoch = 0;
 
-function messageOf(e: unknown): string {
+/** Plain text for an error that may be a string, an Error or a Tauri error object. */
+export function errorText(e: unknown, fallback: string): string {
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;
   if (e && typeof e === "object" && "message" in e && typeof e.message === "string") return e.message;
-  return "Couldn't save the runbook.";
+  return fallback;
 }
 
 export const useRunbook = create<RunbookState>((set, get) => ({
@@ -77,15 +78,19 @@ export const useRunbook = create<RunbookState>((set, get) => ({
       if (mine !== epoch) return; // an earlier edit failed and dropped the queue
       const current = get().open;
       if (!current) return;
+      // A save that finishes after the runbook was closed or swapped must not touch the new state.
+      const stillOpen = () => get().open?.slug === current.slug;
       try {
         const next = change(current.text);
         if (next === current.text) return;
         const saved = await ipc.saveRunbook(current.slug, next, current.modified);
+        if (!stillOpen()) return;
         set({ open: saved, saveError: null });
         get().onSaved?.();
       } catch (e) {
+        if (!stillOpen()) return;
         epoch++;
-        set({ saveError: messageOf(e) });
+        set({ saveError: errorText(e, "Couldn't save the runbook.") });
       }
     };
     chain = chain.then(run, run);

@@ -61,7 +61,7 @@ test("picking a runbook appends the step and confirms", async () => {
   m.save.mockImplementation((_s: string, text: string) => Promise.resolve(loaded(text, 11, file("R", 2))));
   const spy = mount();
   act(() => useRunbook.getState().startCapture(capture));
-  await userEvent.click(await screen.findByRole("option", { name: /R/ }));
+  await userEvent.click(await screen.findByRole("button", { name: /^R/ }));
   const expected = addStep(l.text, planCapture(l.runbook, capture));
   await waitFor(() => expect(m.save).toHaveBeenCalledWith("r", expected, 10));
   expect(expected).toContain("# keep me");
@@ -91,14 +91,16 @@ test("the open runbook is edited through the store so its view stays current", a
   const l = loaded(TEXT, 10);
   useRunbook.setState({ open: l });
   m.save.mockImplementation((_s: string, text: string) => Promise.resolve(loaded(text, 11, file("R", 2))));
-  const spy = mount();
+  const saved = vi.fn();
+  useRunbook.getState().setOnSaved(saved);
+  mount();
   act(() => useRunbook.getState().startCapture(capture));
-  await userEvent.click(await screen.findByRole("option", { name: /R/ }));
+  await userEvent.click(await screen.findByRole("button", { name: /^R/ }));
   expect(await screen.findByText("Added to R as step 2.")).toBeInTheDocument();
   expect(m.get).not.toHaveBeenCalled();
   expect(m.save).toHaveBeenCalledWith("r", addStep(l.text, planCapture(l.runbook, capture)), 10);
   expect(useRunbook.getState().open?.modified).toBe(11);
-  expect(spy).toHaveBeenCalledWith({ queryKey: ["runbooks"] });
+  expect(saved).toHaveBeenCalledTimes(1);
 });
 
 test("a stale save shows its message and keeps the dialog open", async () => {
@@ -106,7 +108,7 @@ test("a stale save shows its message and keeps the dialog open", async () => {
   m.save.mockRejectedValue("This runbook changed on disk. Reopen it to see the changes.");
   mount();
   act(() => useRunbook.getState().startCapture(capture));
-  await userEvent.click(await screen.findByRole("option", { name: /R/ }));
+  await userEvent.click(await screen.findByRole("button", { name: /^R/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("This runbook changed on disk. Reopen it to see the changes.");
   expect(useRunbook.getState().pending).not.toBeNull();
 });
@@ -116,7 +118,7 @@ test("a stale save on the open runbook shows its message too", async () => {
   m.save.mockRejectedValue("This runbook changed on disk. Reopen it to see the changes.");
   mount();
   act(() => useRunbook.getState().startCapture(capture));
-  await userEvent.click(await screen.findByRole("option", { name: /R/ }));
+  await userEvent.click(await screen.findByRole("button", { name: /^R/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("This runbook changed on disk.");
   expect(m.save).toHaveBeenCalledTimes(1);
 });

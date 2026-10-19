@@ -8,7 +8,7 @@ import { useBridge } from "../../lib/store";
 import { Preview } from "../form/Preview";
 import { type Capture, planCapture } from "./capture";
 import { stepBuilt } from "./placeholders";
-import { useRunbook } from "./store";
+import { errorText, useRunbook } from "./store";
 import { addStep } from "./yamlEdit";
 
 /** The TanStack Query key for `ipc.listRunbooks()`. The palette's Runbooks tab reuses it. */
@@ -16,26 +16,12 @@ export const RUNBOOKS_KEY = ["runbooks"] as const;
 
 type Added = { slug: string; name: string; step: number };
 
-function messageOf(e: unknown): string {
-  if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
-  if (e && typeof e === "object" && "message" in e && typeof e.message === "string") return e.message;
-  return "Something went wrong. Try again.";
-}
-
 /** Adds the captured step to a runbook the user picked, or to one they just created. Mounted once in App. */
 export function AddToRunbookDialog() {
   const pending = useRunbook((s) => s.pending);
   const cancel = useRunbook((s) => s.cancelCapture);
   const setModalOpen = useBridge((s) => s.setModalOpen);
-  const queryClient = useQueryClient();
   const open = pending !== null;
-
-  // Saves made through the store (applyEdit) refresh the runbook list too.
-  useEffect(() => {
-    useRunbook.getState().setOnSaved(() => void queryClient.invalidateQueries({ queryKey: RUNBOOKS_KEY }));
-    return () => useRunbook.getState().setOnSaved(null);
-  }, [queryClient]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,13 +84,12 @@ function Body({ capture }: { capture: Capture }) {
         });
         const { saveError, open } = useRunbook.getState();
         if (saveError || !open) throw new Error(saveError ?? "The runbook was closed.");
-        refresh();
         setAdded({ slug, name: open.runbook.name, step: open.runbook.steps.length });
       } else {
         setAdded(await addDirect(await ipc.getRunbook(slug)));
       }
     } catch (e) {
-      setError(messageOf(e));
+      setError(errorText(e, "Something went wrong. Try again."));
     } finally {
       setBusy(false);
     }
@@ -120,7 +105,7 @@ function Body({ capture }: { capture: Capture }) {
       refresh();
       setAdded(await addDirect(made));
     } catch (err) {
-      setError(messageOf(err));
+      setError(errorText(err, "Something went wrong. Try again."));
     } finally {
       setBusy(false);
     }
@@ -132,7 +117,7 @@ function Body({ capture }: { capture: Capture }) {
       await useRunbook.getState().openRunbook(added.slug);
       cancel();
     } catch (e) {
-      setError(messageOf(e));
+      setError(errorText(e, "Something went wrong. Try again."));
     }
   };
 
@@ -149,11 +134,11 @@ function Body({ capture }: { capture: Capture }) {
       </div>
       <div className="grid gap-3 p-4">
         <Preview built={preview} />
+        <p aria-live="polite" className="text-fg empty:hidden">
+          {added ? `Added to ${added.name} as step ${added.step}.` : ""}
+        </p>
         {added ? (
           <>
-            <p aria-live="polite" className="text-fg">
-              Added to {added.name} as step {added.step}.
-            </p>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => void openIt()} className="rounded-ctl border border-line-strong px-3 py-1.5 text-muted hover:text-fg">
                 Open runbook
@@ -168,26 +153,19 @@ function Body({ capture }: { capture: Capture }) {
             <p id="pick-runbook" className="text-[12px] text-muted">
               Pick a runbook to add this step to.
             </p>
-            <ul role="listbox" aria-labelledby="pick-runbook" className="grid max-h-[30vh] gap-0.5 overflow-y-auto">
+            <ul aria-labelledby="pick-runbook" className="grid max-h-[30vh] gap-0.5 overflow-y-auto">
               {list.isError && <li className="px-2 py-2 text-danger">Couldn't load your runbooks.</li>}
               {(list.data?.runbooks ?? []).map((r) => (
-                <li
-                  key={r.slug}
-                  role="option"
-                  aria-selected={false}
-                  aria-disabled={busy}
-                  tabIndex={0}
-                  onClick={() => !busy && void addTo(r.slug)}
-                  onKeyDown={(e) => {
-                    if ((e.key === "Enter" || e.key === " ") && !busy) {
-                      e.preventDefault();
-                      void addTo(r.slug);
-                    }
-                  }}
-                  className="flex cursor-default items-baseline gap-3 rounded-ctl px-3 py-2 hover:bg-bg focus:bg-bg"
-                >
-                  <span className="min-w-0 flex-1 truncate text-fg">{r.name}</span>
-                  <span className="shrink-0 text-[12px] text-faint">{r.stepCount === 1 ? "1 step" : `${r.stepCount} steps`}</span>
+                <li key={r.slug}>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void addTo(r.slug)}
+                    className="flex w-full items-baseline gap-3 rounded-ctl px-3 py-2 text-left hover:bg-bg focus:bg-bg disabled:opacity-45"
+                  >
+                    <span className="min-w-0 flex-1 truncate text-fg">{r.name}</span>
+                    <span className="shrink-0 text-[12px] text-faint">{r.stepCount === 1 ? "1 step" : `${r.stepCount} steps`}</span>
+                  </button>
                 </li>
               ))}
               {list.data && list.data.runbooks.length === 0 && <li className="px-3 py-2 text-muted">You have no runbooks yet.</li>}

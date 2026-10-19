@@ -3,7 +3,8 @@ import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useQueryClient } from "@tanstack/react-query";
 import { ContextBar } from "./features/contexts/ContextBar";
 import { ConfirmDialog } from "./features/guardrails/ConfirmDialog";
-import { AddToRunbookDialog } from "./features/runbooks/AddToRunbookDialog";
+import { RUNBOOKS_KEY, AddToRunbookDialog } from "./features/runbooks/AddToRunbookDialog";
+import { useRunbook } from "./features/runbooks/store";
 import { Palette } from "./features/palette/Palette";
 import { runCurrentCommand } from "./features/form/CommandForm";
 import { FormPane } from "./features/form/FormPane";
@@ -39,6 +40,12 @@ export function App() {
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, []);
+
+  // Any saved runbook refreshes the list, wherever the save came from.
+  useEffect(() => {
+    useRunbook.getState().setOnSaved(() => void queryClient.invalidateQueries({ queryKey: RUNBOOKS_KEY }));
+    return () => useRunbook.getState().setOnSaved(null);
+  }, [queryClient]);
 
   useEffect(() => {
     const subs = [

@@ -60,3 +60,40 @@ test("a failed save drops the edits queued behind it", async () => {
   await Promise.all([a, b]);
   expect(save).toHaveBeenCalledTimes(1);
 });
+
+test("a save that finishes after the runbook was closed changes nothing", async () => {
+  let finish: (v: LoadedRunbook) => void = () => {};
+  save.mockImplementation(() => new Promise<LoadedRunbook>((r) => (finish = r)));
+  const p = useRunbook.getState().applyEdit((t) => t + "!");
+  await new Promise((r) => setTimeout(r, 0)); // the save is now in flight
+  useRunbook.getState().closeRunbook();
+  finish(loaded("a b!", 2));
+  await p;
+  expect(useRunbook.getState().open).toBeNull();
+  expect(useRunbook.getState().saveError).toBeNull();
+});
+
+test("a save error after the runbook was swapped is discarded", async () => {
+  let fail: (e: string) => void = () => {};
+  save.mockImplementation(() => new Promise<LoadedRunbook>((_r, rej) => (fail = rej)));
+  const p = useRunbook.getState().applyEdit((t) => t + "!");
+  await new Promise((r) => setTimeout(r, 0)); // the save is now in flight
+  useRunbook.setState({ open: { ...loaded("other", 7), slug: "other" } });
+  fail("This runbook changed on disk. Reopen it to see the changes.");
+  await p;
+  expect(useRunbook.getState().open?.slug).toBe("other");
+  expect(useRunbook.getState().saveError).toBeNull();
+});
+
+test("onSaved fires on a successful save only", async () => {
+  const saved = vi.fn();
+  useRunbook.getState().setOnSaved(saved);
+  save.mockResolvedValueOnce(loaded("a b!", 2));
+  await useRunbook.getState().applyEdit((t) => t + "!");
+  expect(saved).toHaveBeenCalledTimes(1);
+  save.mockRejectedValueOnce("nope");
+  await useRunbook.getState().applyEdit((t) => t + "?");
+  await useRunbook.getState().applyEdit((t) => t);
+  expect(saved).toHaveBeenCalledTimes(1);
+  useRunbook.getState().setOnSaved(null);
+});
