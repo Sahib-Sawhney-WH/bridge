@@ -2,21 +2,44 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as Collapsible from "@radix-ui/react-collapsible";
 import { CaretRight, Play, X } from "@phosphor-icons/react";
 import { buildCommand, exampleToValues, formatForDisplay } from "../../lib/argv";
+import { ipc } from "../../lib/ipc";
 import type { ParamSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { firstError, validate } from "../../lib/validate";
+import { whatIfArgv, whatIfFor } from "../../lib/whatif";
+import { RiskTag } from "../guardrails/RiskTag";
 import { runInTerminal } from "../terminal/runInTerminal";
 import { Field } from "./Field";
 import { Preview } from "./Preview";
 
-/** Only called from an explicit Run click or Ctrl+Enter. Never from selection or history. */
-export function runCurrentCommand(): void {
-  const { command, values, run, paletteOpen } = useBridge.getState();
+const REPEAT_MS = 5000;
+
+/** Only called from an explicit Run press or Ctrl+Enter. Never from selection or history. */
+export async function runCurrentCommand(): Promise<void> {
+  const { command, values, run, paletteOpen, confirm, setConfirm } = useBridge.getState();
   // While the palette is open the form's preview is hidden behind the modal; never run unseen.
   if (!command || paletteOpen || run?.status === "running") return;
+  // The PROD dialog is open: only its own Run button may start this run.
+  if (confirm?.kind === "typeName") return;
   if (Object.keys(validate(command, values)).length) return;
   const built = buildCommand(command, values);
-  void runInTerminal(built.argv, formatForDisplay(built), { commandId: command.id });
+  const display = formatForDisplay(built);
+  const same = (a: string[]) => a.length === built.argv.length && a.every((x, i) => x === built.argv[i]);
+  if (confirm?.kind === "repeat" && same(confirm.argv) && Date.now() < confirm.until) {
+    setConfirm(null);
+    void runInTerminal(built.argv, display, { commandId: command.id });
+    return;
+  }
+  const gate = await ipc.runGate(command.id, built.argv);
+  if (gate.kind === "repeat") {
+    setConfirm({ kind: "repeat", argv: built.argv, until: Date.now() + REPEAT_MS });
+    return;
+  }
+  if (gate.kind === "typeName") {
+    setConfirm({ kind: "typeName", argv: built.argv, display, commandId: command.id, expected: gate.expected, hint: gate.hint });
+    return;
+  }
+  void runInTerminal(built.argv, display, { commandId: command.id });
 }
 
 function groupOptional(params: ParamSchema[]): [string, ParamSchema[]][] {
@@ -38,6 +61,8 @@ export function CommandForm() {
   const selectCommand = useBridge((s) => s.selectCommand);
   const clearCommand = useBridge((s) => s.clearCommand);
   const running = useBridge((s) => s.run?.status === "running");
+  const repeatUntil = useBridge((s) => (s.confirm?.kind === "repeat" ? s.confirm.until : null));
+  const arming = repeatUntil !== null;
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState(false);
   const fieldsRef = useRef<HTMLDivElement>(null);
@@ -54,6 +79,22 @@ export function CommandForm() {
     return () => window.clearTimeout(t);
   }, [commandId]);
 
+  // Changing any value cancels a pending "Run again to confirm".
+  useEffect(() => {
+    const { confirm, setConfirm } = useBridge.getState();
+    if (confirm?.kind === "repeat") setConfirm(null);
+  }, [values]);
+
+  // The repeat window closes on its own after 5 seconds.
+  useEffect(() => {
+    if (repeatUntil === null) return;
+    const t = window.setTimeout(() => {
+      const { confirm, setConfirm } = useBridge.getState();
+      if (confirm?.kind === "repeat" && confirm.until === repeatUntil) setConfirm(null);
+    }, Math.max(0, repeatUntil - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [repeatUntil]);
+
   const built = useMemo(() => (command ? buildCommand(command, values) : null), [command, values]);
   const errors = useMemo(() => (command ? validate(command, values) : {}), [command, values]);
   if (!command || !built) return null;
@@ -62,6 +103,7 @@ export function CommandForm() {
   const optional = command.params.filter((p) => !p.required);
   const optionalSet = optional.filter((p) => values[p.name] !== undefined && values[p.name] !== "" && values[p.name] !== false).length;
   const blocked = firstError(command, errors);
+  const whatIfId = whatIfFor(command.id);
   const field = (p: ParamSchema) => (
     <Field
       key={p.name}
@@ -85,6 +127,9 @@ export function CommandForm() {
               {command.id}
               {command.status === "preview" && <span className="ml-2 font-sans text-warn">Preview</span>}
               {command.status === "deprecated" && <span className="ml-2 font-sans text-warn">Deprecated</span>}
+              <span className="ml-2">
+                <RiskTag risk={command.risk} />
+              </span>
             </p>
           </div>
           <button type="button" onClick={clearCommand} aria-label="Close command" className="rounded-ctl p-1 text-faint hover:bg-raised hover:text-muted">
@@ -157,16 +202,36 @@ export function CommandForm() {
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={runCurrentCommand}
+            onClick={() => void runCurrentCommand()}
             disabled={!!blocked || running}
-            className="flex items-center gap-2 rounded-ctl bg-accent px-3.5 py-1.5 font-medium text-on-accent disabled:cursor-not-allowed disabled:opacity-45"
+            className={`flex items-center gap-2 rounded-ctl px-3.5 py-1.5 font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+              arming ? "bg-danger text-on-danger" : "bg-accent text-on-accent"
+            }`}
           >
             <Play size={14} weight="regular" />
-            Run
-            <kbd className="rounded-ctl bg-on-accent/15 px-1 font-mono text-[12px]">Ctrl ↵</kbd>
+            {arming ? "Run again to confirm" : "Run"}
+            <kbd className={`rounded-ctl px-1 font-mono text-[12px] ${arming ? "bg-on-danger/15" : "bg-on-accent/15"}`}>Ctrl ↵</kbd>
           </button>
+          {whatIfId && (
+            <button
+              type="button"
+              disabled={!!blocked || running}
+              onClick={() => {
+                const argv = whatIfArgv(built.argv);
+                // Same kinds as `built`, so secret values stay masked in the echoed command.
+                void runInTerminal(argv, formatForDisplay({ ...built, argv }), { commandId: whatIfId });
+              }}
+              className="rounded-ctl border border-line-strong px-3 py-1.5 text-muted hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Preview changes <code className="ml-1 font-mono text-[12px] text-faint">what-if</code>
+            </button>
+          )}
           <span className="min-w-0 truncate text-[12px] text-muted">
-            {running ? "A command is running. Stop it in the terminal to run another." : blocked}
+            {running
+              ? "A command is running. Stop it in the terminal to run another."
+              : arming
+                ? "This is a high-risk command. Press Run again within 5 seconds to run it."
+                : blocked}
           </span>
         </div>
       </footer>

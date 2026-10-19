@@ -1,18 +1,30 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
-import type { CommandSchema } from "../../lib/schema";
+import type { CommandSchema, Gate } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { CommandForm, runCurrentCommand } from "./CommandForm";
 
 const run = vi.fn((..._args: unknown[]) => Promise.resolve());
 vi.mock("../terminal/runInTerminal", () => ({ runInTerminal: (...a: unknown[]) => run(...a) }));
 
+let gate: Gate = { kind: "none" };
+const runGate = vi.fn((_id: string | null, _argv: string[]) => Promise.resolve(gate));
+vi.mock("../../lib/ipc", () => ({ ipc: { runGate: (id: string | null, argv: string[]) => runGate(id, argv) } }));
+
 const schema = fixture as CommandSchema;
+const filled = { "--name": "s", "--vault-name": "kv" };
+const argv = ["az", "keyvault", "secret", "set", "--name", "s", "--vault-name", "kv"];
 
 beforeEach(() => {
   run.mockClear();
-  useBridge.setState({ command: schema, values: {}, run: null });
+  runGate.mockClear();
+  gate = { kind: "none" };
+  useBridge.setState({ command: schema, values: {}, run: null, confirm: null, paletteOpen: false });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 test("shows plain-English labels next to flag names", () => {
@@ -48,6 +60,7 @@ test("Run is blocked with a reason until required fields are filled", async () =
   await userEvent.type(screen.getByLabelText("Vault name"), "kv");
   expect(runButton).toBeEnabled();
   await userEvent.click(runButton);
+  await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
   expect(run).toHaveBeenCalledWith(
     ["az", "keyvault", "secret", "set", "--name", "s", "--vault-name", "kv"],
     "az keyvault secret set --name s --vault-name kv",
@@ -86,13 +99,108 @@ test("selecting a command focuses its first field", async () => {
   expect(run).not.toHaveBeenCalled();
 });
 
-test("runCurrentCommand does nothing while the palette is open", () => {
+test("runCurrentCommand does nothing while the palette is open", async () => {
   act(() => {
-    useBridge.setState({ values: { "--name": "s", "--vault-name": "kv" }, paletteOpen: true });
+    useBridge.setState({ values: filled, paletteOpen: true });
   });
-  runCurrentCommand();
+  await runCurrentCommand();
   expect(run).not.toHaveBeenCalled();
+  expect(runGate).not.toHaveBeenCalled();
   act(() => useBridge.setState({ paletteOpen: false }));
-  runCurrentCommand();
+  await runCurrentCommand();
   expect(run).toHaveBeenCalledTimes(1);
+});
+
+test("a none gate runs at once", async () => {
+  useBridge.setState({ values: filled });
+  render(<CommandForm />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Run/ })));
+  expect(runGate).toHaveBeenCalledWith("az keyvault secret set", argv);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(run).toHaveBeenCalledWith(argv, "az keyvault secret set --name s --vault-name kv", { commandId: "az keyvault secret set" });
+});
+
+test("a repeat gate needs a second Run within 5 seconds", async () => {
+  vi.useFakeTimers();
+  gate = { kind: "repeat" };
+  useBridge.setState({ values: filled });
+  render(<CommandForm />);
+  const button = screen.getByRole("button", { name: /^Run/ });
+  await act(async () => fireEvent.click(button));
+  expect(run).not.toHaveBeenCalled();
+  expect(button).toHaveTextContent("Run again to confirm");
+  expect(screen.getByText("This is a high-risk command. Press Run again within 5 seconds to run it.")).toBeInTheDocument();
+  // Same element: focus is not lost by a remount.
+  expect(screen.getByRole("button", { name: /Run again to confirm/ })).toBe(button);
+
+  await act(async () => fireEvent.click(button));
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(run).toHaveBeenCalledWith(argv, "az keyvault secret set --name s --vault-name kv", { commandId: "az keyvault secret set" });
+  expect(runGate).toHaveBeenCalledTimes(1);
+  expect(button).not.toHaveTextContent("Run again to confirm");
+});
+
+test("a repeat gate expires after 5 seconds and asks the gate again", async () => {
+  vi.useFakeTimers();
+  gate = { kind: "repeat" };
+  useBridge.setState({ values: filled });
+  render(<CommandForm />);
+  const button = screen.getByRole("button", { name: /^Run/ });
+  await act(async () => fireEvent.click(button));
+  expect(button).toHaveTextContent("Run again to confirm");
+  act(() => vi.advanceTimersByTime(5001));
+  expect(button).not.toHaveTextContent("Run again to confirm");
+  expect(button).toHaveTextContent(/^Run/);
+  await act(async () => fireEvent.click(button));
+  expect(runGate).toHaveBeenCalledTimes(2);
+  expect(run).not.toHaveBeenCalled();
+  expect(button).toHaveTextContent("Run again to confirm");
+});
+
+test("changing a value cancels a pending repeat", async () => {
+  gate = { kind: "repeat" };
+  useBridge.setState({ values: filled });
+  render(<CommandForm />);
+  const button = screen.getByRole("button", { name: /^Run/ });
+  await act(async () => fireEvent.click(button));
+  expect(button).toHaveTextContent("Run again to confirm");
+  act(() => useBridge.getState().setValue("--name", "t"));
+  expect(useBridge.getState().confirm).toBeNull();
+  expect(button).not.toHaveTextContent("Run again to confirm");
+  await act(async () => fireEvent.click(button));
+  expect(run).not.toHaveBeenCalled();
+  expect(runGate).toHaveBeenCalledTimes(2);
+});
+
+const deployment: CommandSchema = {
+  id: "az deployment group create",
+  cli: "az",
+  path: ["deployment", "group", "create"],
+  summary: "Start a deployment at resource group.",
+  examples: [],
+  risk: "medium",
+  supportsJsonOutput: true,
+  params: [
+    { name: "--resource-group", aliases: ["-g"], type: "string", required: true, help: "" },
+    { name: "--template-file", aliases: ["-f"], type: "string", required: false, help: "" },
+  ],
+  source: { generatedFrom: "knack", cliVersion: "2.81.0" },
+};
+
+test("Preview changes appears only for deployments and runs what-if", async () => {
+  useBridge.setState({ values: filled });
+  const { unmount } = render(<CommandForm />);
+  expect(screen.queryByRole("button", { name: /Preview changes/ })).not.toBeInTheDocument();
+  unmount();
+
+  useBridge.setState({ command: deployment, values: { "--resource-group": "rg-x", "--template-file": "main.bicep" } });
+  render(<CommandForm />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /Preview changes/ })));
+  expect(runGate).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(run).toHaveBeenCalledWith(
+    ["az", "deployment", "group", "what-if", "--resource-group", "rg-x", "--template-file", "main.bicep"],
+    "az deployment group what-if --resource-group rg-x --template-file main.bicep",
+    { commandId: "az deployment group what-if" },
+  );
 });

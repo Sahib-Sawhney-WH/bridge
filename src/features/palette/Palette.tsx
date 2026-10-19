@@ -7,6 +7,7 @@ import { ipc } from "../../lib/ipc";
 import type { CatalogStatus, HistoryEntry, IndexEntry } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { CopyButton, INSTALL_COMMAND } from "../contexts/install";
+import { RiskTag } from "../guardrails/RiskTag";
 import { openCommand } from "./openCommand";
 import { groupByCli, prepareTargets, recentCommands, search } from "./search";
 
@@ -176,6 +177,7 @@ export function Palette() {
                     <>
                       <span className="min-w-0 flex-1 truncate text-fg">{item.entry.summary}</span>
                       {item.entry.status === "preview" && <span className="text-[12px] text-warn">Preview</span>}
+                      <RiskTag risk={item.entry.risk} />
                       <span className="shrink-0 font-mono text-[12px] text-faint">{item.entry.id}</span>
                     </>
                   ) : (
