@@ -16,10 +16,19 @@ const RESET = "\x1b[0m";
 export async function runInTerminal(
   argv: string[],
   display: string,
-  opts: { commandId?: string | null; afterExit?: (code: number | null, runId: string) => void; confirmation?: string | null; runbook?: RunbookTag; source?: RunSource } = {},
+  opts: {
+    commandId?: string | null;
+    afterExit?: (code: number | null, runId: string) => void;
+    confirmation?: string | null;
+    runbook?: RunbookTag;
+    source?: RunSource;
+    /** Called once the run is going ahead, before the capture starts and before any exit can arrive. */
+    onStart?: () => void;
+  } = {},
 ): Promise<boolean> {
   const state = useBridge.getState();
   if (state.run?.status === "running") return false;
+  opts.onStart?.();
   const runId = crypto.randomUUID();
   if (opts.afterExit) afterExit.set(runId, opts.afterExit);
   state.startRun({ runId, display, commandId: opts.commandId ?? null, startedAt: Date.now(), status: "running" });

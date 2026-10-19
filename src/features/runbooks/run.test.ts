@@ -4,9 +4,9 @@ import sp from "../../../tests/fixtures/runbooks/outputs/az-ad-sp-create-for-rba
 import type { Gate, LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { appendOutput, finishCapture } from "../results/capture";
-import { handleRunExit } from "../terminal/runInTerminal";
+import { handleRunExit, runInTerminal } from "../terminal/runInTerminal";
 import { runAllBlocked } from "./RunAllDialog";
-import { lowerFirst, runAll, runStep, stopRunAll } from "./run";
+import { CHANGED_DURING_RUN, lowerFirst, runAll, runStep, stopRunAll } from "./run";
 import { useRunbook } from "./store";
 
 let gates: Gate[] = [];
@@ -309,6 +309,7 @@ test("an ambiguous keep marks the step and run all stops there", async () => {
   expect(m.runCommand).toHaveBeenCalledTimes(1);
 });
 
+// Defensive: the loader refuses a keeping step with stopOnFailure: false (decision 4), but run.ts must not rely on it.
 test("a keep that needs attention stops run all even when the step continues past failures", async () => {
   const rb: RunbookFile = {
     name: "Groups",
@@ -417,4 +418,66 @@ test("a loop step's run is not keepable", async () => {
 test("lowerFirst lowercases only the first letter", () => {
   expect(lowerFirst("Expected one EnvironmentId, found 3.")).toBe("expected one EnvironmentId, found 3.");
   expect(lowerFirst("")).toBe("");
+});
+
+test("a note that begins with the field path keeps its case in run all's message", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  const done = runAll();
+  await exitWith(1, 0, { EnvironmentId: { nested: 1 } });
+  await done;
+  expect(useRunbook.getState().stepNote[0]).toBe("EnvironmentId is not a single value.");
+  expect(message()).toBe("Run all stopped after step 1: EnvironmentId is not a single value.");
+});
+
+test("a cancelled PROD confirm keeps the step's old kept values", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: "old" }, stepNote: { 0: "n" } });
+  gates = [{ kind: "typeName", expected: "x", hint: "--name" }];
+  expect(await runStep(0)).toBe("typeName");
+  useBridge.getState().setConfirm(null); // Cancel
+  expect(values().env).toBe("old");
+  expect(useRunbook.getState().stepNote[0]).toBe("n");
+  expect(m.runCommand).not.toHaveBeenCalled();
+});
+
+test("a confirmed PROD run clears the old kept values as it starts, then keeps the new ones", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: "old" } });
+  gates = [{ kind: "typeName", expected: "x", hint: "--name" }];
+  await runStep(0);
+  const c = useBridge.getState().confirm;
+  if (c?.kind !== "typeName") throw new Error("no confirm");
+  const ran = runInTerminal(c.argv, c.display, { runbook: c.runbook, afterExit: c.afterExit, source: c.source, onStart: c.onStart, confirmation: "x" });
+  expect(values().env).toBe("");
+  await ran;
+  await exitWith(1, 0, create);
+  expect(values().env).toBe(ENV_ID);
+});
+
+test("a stale run keeps the step's old kept values", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: "old" } });
+  m.runGate.mockImplementation(() => {
+    useRunbook.getState().setValue("name", "y");
+    return Promise.resolve({ kind: "none" });
+  });
+  expect(await runStep(0)).toBe("stale");
+  expect(values().env).toBe("old");
+});
+
+test("run all stopped for a confirmation keeps the step's old kept values", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: "old" } });
+  gates = [{ kind: "repeat" }];
+  await runAll();
+  expect(message()).toBe("Run all stopped before step 1: this step needs confirmation. Run it on its own.");
+  expect(values().env).toBe("old");
+});
+
+test("a keep never applies to a file that changed while the step ran", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  await runStep(0);
+  await vi.waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(1));
+  useRunbook.getState().closeRunbook();
+  useRunbook.getState().showLoaded({ ...loadedAs(SETUP), modified: 2 });
+  await exitWith(1, 0, create);
+  expect(values().env).toBeUndefined();
+  expect(useRunbook.getState().stepStatus[0]).toBe("attention");
+  expect(useRunbook.getState().stepNote[0]).toBe(CHANGED_DURING_RUN);
 });

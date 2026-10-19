@@ -49,11 +49,12 @@ test("notes and keep requests are per step and go on close and on open", async (
   expect(s().keepRequest).toBeNull();
 });
 
-test("a move or delete clears the notes, because they are keyed by index", async () => {
-  useRunbook.setState({ stepNote: { 0: "Expected one name, found 3." } });
+test("a move or delete clears the notes and the keep request, because they are keyed by index", async () => {
+  useRunbook.setState({ stepNote: { 0: "Expected one name, found 3." }, keepRequest: { step: 0 } });
   save.mockResolvedValueOnce(loaded("b a", 2));
   await useRunbook.getState().applyEdit((t) => t.split(" ").reverse().join(" "), { structural: true });
   expect(useRunbook.getState().stepNote).toEqual({});
+  expect(useRunbook.getState().keepRequest).toBeNull();
 });
 
 test("save errors keep the old runbook and show the message", async () => {

@@ -18,20 +18,22 @@ export type GateRequest = {
   afterExit?: (code: number | null, runId: string) => void;
   /** Set for a runbook step: carried into the results capture. */
   source?: RunSource;
+  /** Called only when the process is about to start (now, or later from the PROD confirm). */
+  onStart?: () => void;
   /** Default true. False returns `repeat`/`typeName` to the caller without opening a confirm. */
   armConfirm?: boolean;
 };
 
 /** The shared run gate: ask the backend what confirmation this argv needs, then run it or arm the confirm. */
 export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
-  const { built, commandId, runbook, isCurrent, afterExit, source, armConfirm = true } = req;
+  const { built, commandId, runbook, isCurrent, afterExit, source, onStart, armConfirm = true } = req;
   const display = formatForDisplay(built);
   const same = (a: string[]) => a.length === built.argv.length && a.every((x, i) => x === built.argv[i]);
   const live = useBridge.getState().confirm;
   // Run-all (armConfirm false) always asks the gate and never touches confirm.
   if (armConfirm && live?.kind === "repeat" && same(live.argv) && Date.now() < live.until) {
     useBridge.getState().setConfirm(null);
-    return start(built.argv, display, commandId, afterExit, runbook, source);
+    return start(built.argv, display, commandId, afterExit, runbook, source, onStart);
   }
   let gate: Gate;
   try {
@@ -48,11 +50,11 @@ export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
   }
   if (gate.kind === "typeName") {
     if (armConfirm) {
-      now.setConfirm({ kind: "typeName", argv: built.argv, display, built, commandId, expected: gate.expected, hint: gate.hint, runbook, afterExit, source });
+      now.setConfirm({ kind: "typeName", argv: built.argv, display, built, commandId, expected: gate.expected, hint: gate.hint, runbook, afterExit, source, onStart });
     }
     return "typeName";
   }
-  return start(built.argv, display, commandId, afterExit, runbook, source);
+  return start(built.argv, display, commandId, afterExit, runbook, source, onStart);
 }
 
 async function start(
@@ -62,7 +64,8 @@ async function start(
   afterExit: GateRequest["afterExit"],
   runbook: RunbookTag | undefined,
   source: RunSource | undefined,
+  onStart: (() => void) | undefined,
 ): Promise<GateOutcome> {
-  const ok = await runInTerminal(argv, display, { commandId, afterExit, runbook, source });
+  const ok = await runInTerminal(argv, display, { commandId, afterExit, runbook, source, onStart });
   return ok ? "started" : "notStarted";
 }

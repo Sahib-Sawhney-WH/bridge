@@ -40,7 +40,13 @@ export function lowerFirst(s: string): string {
   return s.charAt(0).toLowerCase() + s.slice(1);
 }
 
-type KeepResult = { values: Record<string, string> } | { error: string };
+/** A note as the end of a run-all message: lowercased, unless it begins with the field path (whose case matters). */
+export function noteInSentence(note: string, field: string | undefined): string {
+  return field !== undefined && note.startsWith(`${field} `) ? note : lowerFirst(note);
+}
+
+/** On failure, `field` is the field path the message is about (absent when the message names none first). */
+type KeepResult = { values: Record<string, string> } | { error: string; field?: string };
 
 /**
  * Every value a finished step keeps, or the first failure (decision 6: all or nothing).
@@ -54,23 +60,29 @@ function keepValues(rb: RunbookFile, keep: Record<string, string>, runId: string
   for (const [name, field] of Object.entries(keep)) {
     if (ownVariable(rb, name)?.list === true) {
       const r = extractList(rows, field, why);
-      if ("error" in r) return r;
+      if ("error" in r) return { error: r.error, field };
       values[name] = r.items.join("\n");
     } else {
       const r = extractOne(rows, field, why);
-      if ("error" in r) return r;
+      if ("error" in r) return { error: r.error, field };
       values[name] = r.value;
     }
   }
   return { values };
 }
 
-/** A run is starting: the step's old kept values and its note go, so no later step uses a stale value. */
-function clearKept(i: number, keep: Record<string, string> | undefined) {
+/**
+ * The process is starting (never earlier: a cancelled confirm or a refused run keeps the old values).
+ * The step's old kept values and its note go, so no later step uses a stale value.
+ */
+function clearKept(open: LoadedRunbook, i: number, keep: Record<string, string>) {
   const s = useRunbook.getState();
-  for (const name of Object.keys(keep ?? {})) s.setValue(name, "");
+  if (s.open?.slug !== open.slug) return;
+  for (const name of Object.keys(keep)) s.setValue(name, "");
   s.setStepNote(i, null);
 }
+
+export const CHANGED_DURING_RUN = "The runbook changed while this step ran. Run it again to keep its values.";
 
 /** Records a step's exit and fills in its kept values, but only on the runbook it ran from. */
 function onExit(slug: string, i: number, code: number | null, kept: KeepResult | null) {
@@ -85,8 +97,8 @@ function onExit(slug: string, i: number, code: number | null, kept: KeepResult |
   s.setStepStatus(i, "done");
 }
 
-/** How a started run ended. `note` is set when the step exited 0 but its keep needs attention. */
-type Exit = { code: number | null; note: string | null };
+/** How a started run ended. `stop` (the run-all reason) is set when the step exited 0 but its keep needs attention. */
+type Exit = { code: number | null; stop: string | null };
 type Started = { outcome: GateOutcome; exit: Promise<Exit> };
 
 /** Gates and runs step `i`. `exit` resolves once a started run ends. */
@@ -96,7 +108,6 @@ async function start(open: LoadedRunbook, i: number, p: Prepared, armConfirm: bo
   const exit = new Promise<Exit>((r) => (resolveExit = r));
   const keep = open.runbook.steps[i]?.keep ?? {};
   const keeps = Object.keys(keep).length > 0;
-  clearKept(i, keep);
   const outcome = await gateAndRun({
     built: p.built,
     commandId: p.commandId,
@@ -104,12 +115,15 @@ async function start(open: LoadedRunbook, i: number, p: Prepared, armConfirm: bo
     isCurrent: () => p.isCurrent() && (extraCheck?.() ?? true),
     armConfirm,
     source: p.source,
+    onStart: () => clearKept(open, i, keep),
     afterExit: (code, runId) => {
       exited = true;
       // First, before any await: the parsed rows last only until the next run starts.
-      const kept = keeps && code === 0 ? keepValues(open.runbook, keep, runId) : null;
+      let kept = keeps && code === 0 ? keepValues(open.runbook, keep, runId) : null;
+      // Kept values go only to the version of the file the step ran from: an edit, or a close and reopen, may change the keep map.
+      if (kept && useRunbook.getState().open?.modified !== open.modified) kept = { error: CHANGED_DURING_RUN };
       onExit(open.slug, i, code, kept);
-      resolveExit({ code, note: kept && "error" in kept ? kept.error : null });
+      resolveExit({ code, stop: kept && "error" in kept ? noteInSentence(kept.error, kept.field) : null });
     },
   });
   // The exit event can arrive before run_command resolves; never overwrite its status.
@@ -187,10 +201,10 @@ export async function runAll(): Promise<void> {
     if (outcome === "notStarted") return update({ message: before(n, "it didn't start") });
     if (typeof outcome === "object") return update({ message: before(n, outcome.error) });
 
-    const { code, note } = await exit;
+    const { code, stop } = await exit;
     if (!live()) return;
     // Later steps would lack the value, so this stops run all whatever stopOnFailure says.
-    if (note !== null) return update({ message: `Run all stopped after step ${n}: ${lowerFirst(note)}` });
+    if (stop !== null) return update({ message: `Run all stopped after step ${n}: ${stop}` });
     if (code !== 0 && open.runbook.steps[i]?.stopOnFailure !== false) {
       return update({ message: `Run all stopped after step ${n}: it failed.` });
     }

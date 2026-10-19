@@ -124,9 +124,10 @@ export const useRunbook = create<RunbookState>((set, get) => ({
         const saved = await ipc.saveRunbook(current.slug, next, current.modified);
         if (!stillOpen()) return;
         if (opts?.structural) {
-          // A running step keeps its label: its run clears or replaces it when it ends. Notes go with the labels.
+          // A running step keeps its label: its run clears or replaces it when it ends. Notes and a keep request
+          // (both keyed by index) go with the labels.
           const running = Object.entries(get().stepStatus).filter(([, st]) => st === "running");
-          set({ open: saved, saveError: null, stepStatus: Object.fromEntries(running), stepNote: {} });
+          set({ open: saved, saveError: null, stepStatus: Object.fromEntries(running), stepNote: {}, keepRequest: null });
         } else {
           set({ open: saved, saveError: null });
         }

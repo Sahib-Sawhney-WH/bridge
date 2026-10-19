@@ -19,6 +19,8 @@ export type Confirm =
       afterExit?: (code: number | null, runId: string) => void;
       /** Carried into the results capture when the confirmed run starts. */
       source?: RunSource;
+      /** Called once the confirmed run is about to start (never when it is cancelled). */
+      onStart?: () => void;
     };
 
 export type RunState = {
