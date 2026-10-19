@@ -1,0 +1,13 @@
+# Curated corrections on top of generated pac data. Never required for a command to work.
+commands:
+  "pac auth create":
+    summary: Sign in to Power Platform and save the sign-in as a profile.
+    params:
+      "--deviceCode": { type: bool }
+      "--managedIdentity": { type: bool }
+      "--password": { secret: true }
+      "--certificatePassword": { secret: true }
+  "pac env select":
+    summary: Choose the default environment for the active profile.
+  "pac env who":
+    summary: Show which environment you're connected to.

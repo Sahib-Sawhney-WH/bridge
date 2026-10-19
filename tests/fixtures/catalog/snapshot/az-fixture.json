@@ -1,0 +1,35 @@
+{
+  "cli": "az",
+  "version": "fixture",
+  "generatedAt": 1792300000000,
+  "skipped": [],
+  "commands": [
+    {
+      "id": "az keyvault secret set", "cli": "az", "path": ["keyvault", "secret", "set"],
+      "summary": "Save a secret to a key vault, or add a new version if it exists.",
+      "examples": [{ "title": "Create or update a secret", "command": "az keyvault secret set --vault-name Contoso --name SecretName --value hVFkk965BuUv" }],
+      "risk": "medium", "status": "ga", "supportsJsonOutput": true,
+      "params": [
+        { "name": "--name", "aliases": ["-n"], "type": "string", "required": true, "help": "Name of the secret." },
+        { "name": "--vault-name", "aliases": [], "type": "string", "required": true, "help": "Name of the Key Vault." },
+        { "name": "--value", "aliases": [], "type": "string", "required": false, "help": "Plain text secret value.", "secret": true }
+      ],
+      "source": { "generatedFrom": "knack", "cliVersion": "fixture" }
+    },
+    {
+      "id": "az group list", "cli": "az", "path": ["group", "list"],
+      "summary": "List resource groups.", "examples": [], "risk": "low", "status": "ga", "supportsJsonOutput": true,
+      "params": [{ "name": "--tag", "aliases": [], "type": "string", "required": false, "help": "A single tag in 'key[=value]' format." }],
+      "source": { "generatedFrom": "knack", "cliVersion": "fixture" }
+    },
+    {
+      "id": "az group delete", "cli": "az", "path": ["group", "delete"],
+      "summary": "Delete a resource group.", "examples": [], "risk": "high", "status": "ga", "supportsJsonOutput": true,
+      "params": [
+        { "name": "--resource-group", "aliases": ["-g", "--name", "-n"], "type": "string", "required": true, "help": "Name of resource group." },
+        { "name": "--yes", "aliases": ["-y"], "type": "bool", "required": false, "help": "Do not prompt for confirmation." }
+      ],
+      "source": { "generatedFrom": "knack", "cliVersion": "fixture" }
+    }
+  ]
+}

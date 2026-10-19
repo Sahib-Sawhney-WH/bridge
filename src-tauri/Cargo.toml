@@ -2,6 +2,7 @@
 name = "bridge"
 version = "0.1.0"
 edition = "2021"
+default-run = "bridge"
 
 [lib]
 name = "bridge_lib"
@@ -10,6 +11,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [[bin]]
 name = "bridge"
 path = "src/main.rs"
+
+[[bin]]
+name = "fake-cli"
+path = "src/bin/fake_cli.rs"
+
+[[bin]]
+name = "catalog-build"
+path = "src/bin/catalog_build.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
