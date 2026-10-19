@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useQueryClient } from "@tanstack/react-query";
+import { Palette } from "./features/palette/Palette";
 import { FormPane } from "./features/form/FormPane";
 import { events } from "./lib/ipc";
 import { useBridge } from "./lib/store";
@@ -53,6 +54,7 @@ export function App() {
           <section aria-label="Terminal" className="h-full" />
         </Panel>
       </PanelGroup>
+      <Palette />
     </div>
   );
 }

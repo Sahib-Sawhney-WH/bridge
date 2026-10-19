@@ -4,7 +4,12 @@ import { App } from "./App";
 import { useBridge } from "./lib/store";
 
 vi.mock("./lib/ipc", () => ({
-  ipc: {},
+  ipc: {
+    searchIndex: () => Promise.resolve([]),
+    catalogStatus: () => Promise.resolve([]),
+    listHistory: () => Promise.resolve([]),
+    getCommand: () => Promise.reject(new Error("unused")),
+  },
   events: {
     onRunExit: () => Promise.resolve(() => {}),
     onCatalogUpdated: () => Promise.resolve(() => {}),
