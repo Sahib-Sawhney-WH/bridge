@@ -43,13 +43,6 @@ export const ipc = {
   /** Options for a resolver-backed field. `fresh` skips the 5-minute cache (refresh and retry). */
   resolve: (resolverId: string, commandId: string | null, fresh = false) =>
     invoke<ResolveResult>("resolve", { resolverId, commandId, fresh }),
-};
-
-export type RunOutput = { runId: string; data: string };
-export type RunExit = { runId: string; code: number | null; durationMs: number };
-
-export const events = {
-  onRunOutput: (cb: (p: RunOutput) => void): Promise<Unlisten> => listen<RunOutput>("runner://output", (e) => cb(e.payload)),
   listRunbooks: () => invoke<RunbookList>("list_runbooks"),
   getRunbook: (slug: string) => invoke<LoadedRunbook>("get_runbook", { slug }),
   createRunbook: (name: string) => invoke<LoadedRunbook>("create_runbook", { name }),
@@ -61,7 +54,13 @@ export const events = {
   saveExport: (slug: string, target: ExportTarget) => invoke<string | null>("save_export", { slug, target }),
   /** Opens a native file picker. Resolves to the imported runbook, or null if the user cancelled. */
   importRunbook: () => invoke<LoadedRunbook | null>("import_runbook"),
+};
 
+export type RunOutput = { runId: string; data: string };
+export type RunExit = { runId: string; code: number | null; durationMs: number };
+
+export const events = {
+  onRunOutput: (cb: (p: RunOutput) => void): Promise<Unlisten> => listen<RunOutput>("runner://output", (e) => cb(e.payload)),
   onRunExit: (cb: (p: RunExit) => void): Promise<Unlisten> => listen<RunExit>("runner://exit", (e) => cb(e.payload)),
   onShellOutput: (cb: (p: { data: string }) => void): Promise<Unlisten> =>
     listen<{ data: string }>("shell://output", (e) => cb(e.payload)),
