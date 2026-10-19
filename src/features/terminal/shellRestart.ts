@@ -12,6 +12,7 @@ type Options = { start: () => void; write: (text: string) => void; now?: () => n
 export function createShellRestarter({ start, write, now = Date.now }: Options) {
   let restarts: number[] = [];
   let stopped = false;
+  let expected = false;
 
   const restart = () => {
     restarts.push(now());
@@ -21,6 +22,12 @@ export function createShellRestarter({ start, write, now = Date.now }: Options) 
 
   return {
     onExit() {
+      if (expected) {
+        // Bridge stopped it on purpose (a context switch): restart quietly, without counting.
+        expected = false;
+        start();
+        return;
+      }
       const t = now();
       restarts = restarts.filter((r) => t - r < WINDOW_MS);
       if (restarts.length < MAX_RESTARTS) {
@@ -29,6 +36,15 @@ export function createShellRestarter({ start, write, now = Date.now }: Options) 
       }
       stopped = true;
       write(`\r\n\x1b[2m${RESTART_NOTICE}\x1b[0m\r\n`);
+    },
+    /** The backend is about to stop PowerShell for a context switch. If it isn't running, start it now. */
+    expectExit() {
+      if (stopped) {
+        stopped = false;
+        start();
+        return;
+      }
+      expected = true;
     },
     /** True when the keystroke was handled here because PowerShell isn't running. */
     onInput(data: string): boolean {
