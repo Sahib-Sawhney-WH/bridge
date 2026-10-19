@@ -44,6 +44,19 @@ describe("buildCommand", () => {
     const b = buildCommand(schema, { "--name": " a b " });
     expect(b.argv.at(-1)).toBe(" a b ");
   });
+
+  test("secret list items are marked secret and masked for display", () => {
+    const secretListSchema: CommandSchema = {
+      ...schema,
+      params: [{ name: "--tokens", aliases: [], type: "list", required: false, help: "", secret: true }],
+    };
+    const b = buildCommand(secretListSchema, { "--tokens": "tok1 tok2" });
+    expect(b.argv.slice(4)).toEqual(["--tokens", "tok1", "tok2"]);
+    expect(b.kinds.slice(4)).toEqual(["flag", "secret", "secret"]);
+    expect(displayTokens(b).slice(4).map((t) => t.text)).toEqual(["--tokens", SECRET_MASK, SECRET_MASK]);
+    expect(formatForDisplay(b)).not.toContain("tok1");
+    expect(formatForDisplay(b)).not.toContain("tok2");
+  });
 });
 
 describe("display", () => {

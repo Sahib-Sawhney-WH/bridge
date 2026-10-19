@@ -28,7 +28,7 @@ export function buildCommand(schema: CommandSchema, values: FormValues): BuiltCo
     if (raw.trim() === "") continue;
     push(p.name, "flag");
     if (p.type === "list") {
-      for (const item of raw.trim().split(/\s+/)) push(item, "value");
+      for (const item of raw.trim().split(/\s+/)) push(item, p.secret ? "secret" : "value");
     } else {
       push(raw, p.secret ? "secret" : "value");
     }
