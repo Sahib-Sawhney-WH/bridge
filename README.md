@@ -29,6 +29,19 @@ pnpm lint; pnpm typecheck
 - High-risk commands ask you to press Run twice. In a production context they ask you to type the resource name instead.
 - Limit: commands you type yourself in the PowerShell pane are not checked. That pane is the raw terminal.
 
+## Live dropdowns
+
+Some fields (resource group, location, subscription, key vault, Power Platform environment) offer a
+list of real values from the active context.
+- **When it loads:** only when you open the field or press its refresh button. Picking a command
+  never runs anything.
+- **What runs:** the list comes from a read-only command such as `az group list -o json`. Results are
+  kept in memory for 5 minutes per context, and switching context clears them.
+- **Free typing:** you can always type any value, including offline or when the list can't load.
+- **Defining lists:** they live in `resolvers/*.yaml`. A resolver must be a low-risk (listing)
+  command, or Bridge refuses it at load.
+- **Privacy:** resolver output is never logged or written to history.
+
 ## Principles
 
 - Never hide the command. Every form shows the exact command it will run.
