@@ -119,7 +119,8 @@ fn bash_stub(replies: &[Reply]) -> String {
         "  if [ \"$stdin\" = 1 ]; then cat >/dev/null; fi\n",
         "  for a in \"$@\"; do case \"$a\" in *@fail.example) echo 'simulated failure' >&2; return 1;; esac; done\n",
         "  if [ \"$hit\" = 1 ]; then printf '%s' \"$out\"; fi\n",
-        "  if [ \"$dump\" = 1 ]; then ( env ); fi\n",
+        // The harness's own variables (replies, the log path) are left out: a reply may hold a fake secret.
+        "  if [ \"$dump\" = 1 ]; then ( unset \"${!BRIDGE_REPLY_@}\" BRIDGE_STUB_LOG; env ); fi\n",
         "  return 0\n",
         "}\n",
         "az() { rb_stub az \"$@\"; }\n",
