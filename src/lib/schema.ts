@@ -69,3 +69,12 @@ export type PacProfile = {
   index: number; active: boolean; name: string | null; user: string; cloud: string | null;
   environmentName: string | null; environmentUrl: string | null;
 };
+
+// Mirror of src-tauri/src/contexts/store.rs and guardrails.rs.
+export type Context = {
+  id: string; name: string; production: boolean; azConfigDir: string | null;
+  pacProfile: string | null; pacEnvironment: string | null; createdAt: number;
+};
+export type ContextPatch = { name?: string; production?: boolean; pacProfile?: string; pacEnvironment?: string };
+export type Gate = { kind: "none" } | { kind: "repeat" } | { kind: "typeName"; expected: string; hint: string };
+export type EnvironmentType = "production" | "sandbox" | "developer" | "trial" | "default";

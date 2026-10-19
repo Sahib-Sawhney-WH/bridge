@@ -13,7 +13,7 @@ const RESET = "\x1b[0m";
 export async function runInTerminal(
   argv: string[],
   display: string,
-  opts: { commandId?: string | null; afterExit?: () => void } = {},
+  opts: { commandId?: string | null; afterExit?: () => void; confirmation?: string | null } = {},
 ): Promise<void> {
   const state = useBridge.getState();
   if (state.run?.status === "running") return;
@@ -23,7 +23,7 @@ export async function runInTerminal(
   terminalBus.write(`\r\n${ACCENT}›${RESET} ${display}\r\n`);
   const { cols, rows } = terminalBus.size();
   try {
-    await ipc.runCommand(runId, opts.commandId ?? null, argv, cols, rows);
+    await ipc.runCommand(runId, opts.commandId ?? null, argv, cols, rows, opts.confirmation ?? null);
   } catch (err) {
     afterExit.delete(runId);
     const message = String(err);

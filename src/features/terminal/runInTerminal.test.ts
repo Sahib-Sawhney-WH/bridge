@@ -1,12 +1,19 @@
 import { useBridge } from "../../lib/store";
-import { handleRunExit } from "./runInTerminal";
+import { handleRunExit, runInTerminal } from "./runInTerminal";
 import { terminalBus } from "./terminalBus";
 
 const shellWrite = vi.fn();
-vi.mock("../../lib/ipc", () => ({ ipc: { shellWrite: (d: string) => shellWrite(d) } }));
+const runCommand = vi.fn();
+vi.mock("../../lib/ipc", () => ({
+  ipc: {
+    shellWrite: (d: string) => shellWrite(d),
+    runCommand: (...a: unknown[]) => runCommand(...a),
+  },
+}));
 
 beforeEach(() => {
   shellWrite.mockClear();
+  runCommand.mockReset();
   useBridge.setState(useBridge.getInitialState());
 });
 
@@ -18,4 +25,18 @@ test("run exit writes locally and never sends input to the shell", () => {
   expect(write).toHaveBeenCalledWith(expect.stringContaining("exit 0"));
   expect(write.mock.calls[0]![0]).toMatch(/\r\n\r\n$/);
   expect(useBridge.getState().run?.status).toBe("done");
+});
+
+test("run passes a null confirmation by default", async () => {
+  vi.spyOn(terminalBus, "write").mockImplementation(() => {});
+  vi.spyOn(terminalBus, "size").mockReturnValue({ cols: 80, rows: 24 });
+  await runInTerminal(["az", "group", "list"], "az group list", { commandId: "az group list" });
+  expect(runCommand).toHaveBeenCalledWith(expect.any(String), "az group list", ["az", "group", "list"], 80, 24, null);
+});
+
+test("a passed confirmation reaches ipc.runCommand", async () => {
+  vi.spyOn(terminalBus, "write").mockImplementation(() => {});
+  vi.spyOn(terminalBus, "size").mockReturnValue({ cols: 80, rows: 24 });
+  await runInTerminal(["az", "group", "delete"], "az group delete", { commandId: "az group delete", confirmation: "my-rg" });
+  expect(runCommand).toHaveBeenCalledWith(expect.any(String), "az group delete", ["az", "group", "delete"], 80, 24, "my-rg");
 });

@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import type { FormValue, FormValues } from "./argv";
-import type { CommandSchema, ParamSchema } from "./schema";
+import type { CommandSchema, Context, ParamSchema } from "./schema";
+
+export type Confirm =
+  | { kind: "repeat"; argv: string[]; until: number }
+  | { kind: "typeName"; argv: string[]; display: string; commandId: string | null; expected: string; hint: string };
 
 export type RunState = {
   runId: string;
@@ -18,6 +22,10 @@ type BridgeState = {
   values: FormValues;
   run: RunState | null;
   paletteOpen: boolean;
+  activeContext: Context | null;
+  confirm: Confirm | null;
+  setActiveContext: (c: Context | null) => void;
+  setConfirm: (c: Confirm | null) => void;
   selectCommand: (command: CommandSchema, values?: FormValues) => void;
   clearCommand: () => void;
   setValue: (name: string, value: FormValue) => void;
@@ -48,14 +56,25 @@ function defaults(command: CommandSchema): FormValues {
   return out;
 }
 
+/** A pac command's --environment starts as the context's environment: visible and editable, never hidden. */
+function withContext(values: FormValues, command: CommandSchema, ctx: Context | null): FormValues {
+  const env = ctx?.pacEnvironment;
+  if (command.cli !== "pac" || !env || !command.params.some((p) => p.name === "--environment")) return values;
+  return { ...values, "--environment": env };
+}
+
 export const useBridge = create<BridgeState>()((set) => ({
   command: null,
   values: {},
   run: null,
   paletteOpen: false,
+  activeContext: null,
+  confirm: null,
+  setActiveContext: (activeContext) => set({ activeContext }),
+  setConfirm: (confirm) => set({ confirm }),
   selectCommand: (command, values) =>
-    set({ command, values: values ?? defaults(command), paletteOpen: false }),
-  clearCommand: () => set({ command: null, values: {} }),
+    set((s) => ({ command, values: values ?? withContext(defaults(command), command, s.activeContext), paletteOpen: false, confirm: null })),
+  clearCommand: () => set({ command: null, values: {}, confirm: null }),
   setValue: (name, value) => set((s) => ({ values: { ...s.values, [name]: value } })),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   startRun: (run) => set({ run }),
