@@ -65,6 +65,47 @@ test("starting a run clears the previous table (latest run only)", () => {
   expect(useResults.getState().result).toBeNull();
 });
 
+const PAC_ARGV = ["pac", "env", "list"];
+const PAC_OUT =
+  "Connected as a@contoso.com\r\nActive Display Name        Environment ID\r\n" +
+  "*      Contoso Sales       00000000-0000-0000-0000-000000000012\r\n" +
+  "       Northwind Dev       00000000-0000-0000-0000-000000000013\r\n";
+
+test("a pac text table that exits 0 shows as a table without switching to it", () => {
+  startCapture("r1", PAC_ARGV, 120, true);
+  appendOutput("r1", PAC_OUT);
+  finishCapture("r1", 0);
+  const { result, tab } = useResults.getState();
+  expect(result?.columns).toEqual(["Active", "Display Name", "Environment ID"]);
+  expect(result?.rows).toHaveLength(2);
+  expect(tab).toBe("terminal");
+});
+
+test("pac JSON still wins over a text table printed before it", () => {
+  startCapture("r1", [...PAC_ARGV, "--json"], 120, true);
+  appendOutput("r1", PAC_OUT + '[{"name": "contoso"}]\r\n');
+  finishCapture("r1", 0);
+  expect(useResults.getState().result?.columns).toEqual(["name"]);
+});
+
+test("text tables are for pac only, and need exit 0 and no overflow", () => {
+  startCapture("r1", ["az", "group", "list", "-o", "table"], 120, true);
+  appendOutput("r1", PAC_OUT);
+  finishCapture("r1", 0);
+  expect(useResults.getState().result).toBeNull();
+
+  startCapture("r2", PAC_ARGV, 120, true);
+  appendOutput("r2", PAC_OUT);
+  finishCapture("r2", 1);
+  expect(useResults.getState().result).toBeNull();
+
+  startCapture("r3", PAC_ARGV, 120, true);
+  appendOutput("r3", " ".repeat(MAX_CAPTURE_CHARS));
+  appendOutput("r3", PAC_OUT);
+  finishCapture("r3", 0);
+  expect(useResults.getState().result).toBeNull();
+});
+
 test("a run that failed to start is discarded", () => {
   startCapture("r1", ARGV_JSON, 120, true);
   discardCapture("r1");
