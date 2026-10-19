@@ -12,13 +12,13 @@ const titles = (text: string) => (parse(text) as RunbookFile).steps.map((s) => s
 const lf = commented.replace(/\r\n/g, "\n");
 
 test("an unchanged document round-trips byte for byte", () => {
-  expect(moveStep(lf, 0, 0)).toBe(lf);
   expect(renameStep(lf, 0, "Set the new version")).toBe(lf);
+  expect(setStopOnFailure(lf, 1, false)).toBe(lf); // already false: a real rewrite that changes nothing
 });
 
 test("a CRLF file stays CRLF", () => {
   const crlf = lf.replace(/\n/g, "\r\n");
-  expect(renameStep(crlf, 0, "Set the new version")).toBe(crlf);
+  expect(setStopOnFailure(crlf, 1, false)).toBe(crlf);
   expect(renameStep(crlf, 1, "Renamed")).not.toMatch(/[^\r]\n/);
 });
 
@@ -103,4 +103,11 @@ test("making a variable in one step leaves the other steps alone", () => {
 test("only literal values after a flag are candidates", () => {
   const rb = parse(lf) as RunbookFile;
   expect(variableCandidates(rb, 0)).toEqual([7]); // "app-key"; not path tokens, flags or ${...}
+});
+
+test("makeVariable refuses a taken, malformed or reserved name", () => {
+  const def = (name: string) => ({ name, label: "L", everywhere: true });
+  expect(() => makeVariable(lf, 0, 7, def("vault"))).toThrow("There is already a variable named vault.");
+  expect(() => makeVariable(lf, 0, 7, def("Bad-Name"))).toThrow(/lowercase/);
+  expect(() => makeVariable(lf, 0, 7, def("path"))).toThrow(/reserved/);
 });

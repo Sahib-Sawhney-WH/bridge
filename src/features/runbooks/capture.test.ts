@@ -77,3 +77,10 @@ test("canCapture ignores missing secret params", () => {
   expect(canCapture(required, { "--name": "s", "--vault-name": "kv" })).toBe(true);
   expect(canCapture(required, { "--vault-name": "kv" })).toBe(false);
 });
+
+test("form capture keeps a required secret the user left empty", () => {
+  const required: CommandSchema = { ...schema, params: schema.params.map((p) => (p.name === "--value" ? { ...p, required: true } : p)) };
+  const c = captureFromForm(required, { "--name": "s", "--vault-name": "kv" }, false);
+  expect(c.argv.slice(-2)).toEqual(["--value", "${value}"]);
+  expect(c.variables.value?.secret).toBe(true);
+});

@@ -1,7 +1,7 @@
 import { Document, isMap, isSeq, parse, parseDocument, Scalar, YAMLMap, YAMLSeq } from "yaml";
 import type { RunbookFile, RunbookVariable } from "../../lib/schema";
 import type { Capture } from "./capture";
-import { parts } from "./placeholders";
+import { isValidName, parts, RESERVED } from "./placeholders";
 
 const STRINGIFY = { lineWidth: 0 } as const;
 
@@ -15,7 +15,7 @@ function edit(text: string, change: (doc: Document) => void): string {
 }
 
 // yaml stores a comment above a collection's first item on the collection. Move it onto the item so it moves with it.
-function hoist(coll: YAMLSeq | YAMLMap): void {
+function hoist(coll: YAMLSeq): void {
   const first = coll.items[0] as { commentBefore?: string } | undefined;
   if (coll.commentBefore && first && !first.commentBefore) {
     first.commentBefore = coll.commentBefore;
@@ -165,6 +165,11 @@ export function makeVariable(
   def: { name: string; label: string; resolver?: string; everywhere: boolean },
 ): string {
   const rb = parse(text) as RunbookFile;
+  if (!isValidName(def.name)) {
+    throw new Error("Use lowercase letters, digits and _ for the name, starting with a letter (40 characters at most).");
+  }
+  if (RESERVED.includes(def.name)) throw new Error(`"${def.name}" is a reserved name. Pick another.`);
+  if (rb.variables && Object.hasOwn(rb.variables, def.name)) throw new Error(`There is already a variable named ${def.name}.`);
   const clicked = rb.steps[step]?.argv[element];
   if (clicked === undefined || !variableCandidates(rb, step).includes(element)) return text;
   const targets: [number, number][] = [];

@@ -65,3 +65,20 @@ test("variableNameFor derives, avoids reserved names and reuses identical defini
   expect(variableNameFor("-9", rb, {})).toBe("v_9");
   expect(variableNameFor("--constructor", rb, {})).toBe("constructor");
 });
+
+test("parts edge cases match Rust", () => {
+  expect(parts("$")).toEqual([{ lit: "$" }]);
+  expect(parts("a$$")).toEqual([{ lit: "a$$" }]);
+  expect(parts("$${")).toEqual([{ lit: "${" }]);
+  expect(parts("a$b")).toEqual([{ lit: "a$b" }]);
+  expect(() => parts("x${open")).toThrow("never closed");
+  expect(() => parts("${}")).toThrow();
+});
+
+test("a variable named constructor works", () => {
+  const rb = file({ constructor: { label: "Ctor" } });
+  const step = { title: "t", argv: ["az", "x", "--n", "${constructor}"] };
+  expect(substitute(step, rb, {})).toEqual({ error: "Fill in Ctor." });
+  expect(substitute(step, rb, { constructor: "v" })).toEqual({ argv: ["az", "x", "--n", "v"] });
+  expect(stepBuilt(step, rb, {}).argv[3]).toBe("${constructor}");
+});

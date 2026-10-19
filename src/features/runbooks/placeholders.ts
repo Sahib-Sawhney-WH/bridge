@@ -56,6 +56,8 @@ export function escapeLiteral(text: string): string {
   return text.replaceAll("${", () => "$${");
 }
 
+export const isValidName = (name: string): boolean => NAME.test(name);
+
 export function usedVariables(step: RunbookStep): string[] {
   const seen: string[] = [];
   for (const el of step.argv) {
@@ -87,7 +89,7 @@ export function substitute(
         text += p.lit;
         continue;
       }
-      const v = values[p.var] ?? "";
+      const v = Object.hasOwn(values, p.var) ? (values[p.var] ?? "") : "";
       if (v === "") return { error: `Fill in ${labelOf(rb, p.var)}.` };
       if (i === 0 && v.startsWith("-") && !NUMBER.test(v)) {
         return { error: `${labelOf(rb, p.var)} can't start with '-' here.` };
@@ -109,7 +111,7 @@ export function stepBuilt(step: RunbookStep, rb: RunbookFile, values: Record<str
     let text = "";
     for (const p of ps) {
       if ("lit" in p) text += p.lit;
-      else text += values[p.var] ? values[p.var] : `\${${p.var}}`;
+      else text += (Object.hasOwn(values, p.var) ? values[p.var] : "") || `\${${p.var}}`;
     }
     const first = ps[0];
     const startsLit = first !== undefined && "lit" in first;

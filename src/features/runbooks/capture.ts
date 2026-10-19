@@ -48,6 +48,11 @@ export function captureFromForm(command: CommandSchema, values: FormValues, asTa
     if (kind === "flag") flag = el;
     argv.push(escapeLiteral(el));
   });
+  // buildCommand skips empty values, so a secret the user left blank would vanish from the step.
+  for (const p of command.params) {
+    if (!p.secret || p.type === "bool" || built.argv.includes(p.name)) continue;
+    argv.push(p.name, secretPlaceholder(p.name, variables, p.resolver));
+  }
   return { title: titleFrom(command.summary, command.id), argv, variables };
 }
 
