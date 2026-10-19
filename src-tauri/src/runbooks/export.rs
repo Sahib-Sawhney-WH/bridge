@@ -1,7 +1,7 @@
 //! Runbook exports: PowerShell, bash, GitHub Actions and Azure DevOps.
 //! This is the only place in Bridge that quotes for a shell. Everything else passes argv arrays.
 //! Exports are deterministic (no timestamps or versions), so the goldens stay stable.
-use super::{parts, Part, RunbookFile, Step};
+use super::{parts, Part, RunbookFile, Step, Variable};
 use serde::{Deserialize, Serialize};
 
 mod flow;
@@ -493,12 +493,35 @@ fn ci_script(rb: &RunbookFile, p: &[Vec<Part>], target: Target) -> String {
     lines.join("\n")
 }
 
+/// A list input is one comma-separated string in CI, so its description says so.
+fn ci_label(rb: &RunbookFile, name: &str, v: &Variable) -> String {
+    if v.list {
+        format!("{} (comma-separated)", label(rb, name))
+    } else {
+        label(rb, name).to_string()
+    }
+}
+
+fn github_env(rb: &RunbookFile, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    flow::typed(rb)
+        .filter(|(name, _)| wanted(name))
+        .map(|(name, v)| {
+            let x = env_name(name);
+            if v.secret {
+                format!("          {x}: ${{{{ secrets.{x} }}}}")
+            } else {
+                format!("          {x}: ${{{{ inputs.{name} }}}}")
+            }
+        })
+        .collect()
+}
+
 fn github(rb: &RunbookFile) -> Result<String, String> {
     let mut out = Vec::new();
     header(rb, &mut out);
     out.push(format!("name: {}", yaml_str(&rb.name)));
     out.push("on:".to_string());
-    let inputs: Vec<_> = rb.variables.iter().filter(|(_, v)| !v.secret).collect();
+    let inputs: Vec<_> = flow::typed(rb).filter(|(_, v)| !v.secret).collect();
     if inputs.is_empty() {
         out.push("  workflow_dispatch: {}".to_string());
     } else {
@@ -506,7 +529,7 @@ fn github(rb: &RunbookFile) -> Result<String, String> {
         out.push("    inputs:".to_string());
         for (name, v) in inputs {
             out.push(format!("      {name}:"));
-            out.push(format!("        description: {}", yaml_str(label(rb, name))));
+            out.push(format!("        description: {}", yaml_str(&ci_label(rb, name, v))));
             out.push(format!("        required: {}", v.default.is_none()));
             if let Some(d) = &v.default {
                 out.push(format!("        default: {}", yaml_str(d)));
@@ -517,23 +540,27 @@ fn github(rb: &RunbookFile) -> Result<String, String> {
     out.push("  run:".to_string());
     out.push("    runs-on: ubuntu-latest".to_string());
     out.push("    steps:".to_string());
+    if flow::uses_keep(rb) {
+        // A kept value lives in a script variable, so the whole runbook is one step.
+        let script = flow::ci_one_step_script(rb, Target::GitHubActions)?;
+        out.push(format!("      - name: {}", yaml_str(&rb.name)));
+        out.push("        shell: bash".to_string());
+        let env = github_env(rb, |_| true);
+        if !env.is_empty() {
+            out.push("        env:".to_string());
+            out.extend(env);
+        }
+        out.push("        run: |".to_string());
+        out.push(block(&script, 10));
+        return Ok(out.join("
+") + "
+");
+    }
     for (i, step) in rb.steps.iter().enumerate() {
         let p = parsed(step, i + 1)?;
         out.push(format!("      - name: {}", yaml_str(&step.title)));
         out.push("        shell: bash".to_string());
-        let env: Vec<String> = rb
-            .variables
-            .iter()
-            .filter(|(name, _)| uses(&p, name))
-            .map(|(name, v)| {
-                let x = env_name(name);
-                if v.secret {
-                    format!("          {x}: ${{{{ secrets.{x} }}}}")
-                } else {
-                    format!("          {x}: ${{{{ inputs.{name} }}}}")
-                }
-            })
-            .collect();
+        let env = github_env(rb, |name| uses(&p, name));
         if !env.is_empty() {
             out.push("        env:".to_string());
             out.extend(env);
@@ -542,9 +569,31 @@ fn github(rb: &RunbookFile) -> Result<String, String> {
             out.push("        continue-on-error: true".to_string());
         }
         out.push("        run: |".to_string());
-        out.push(block(&ci_script(rb, &p, Target::GitHubActions), 10));
+        let script = if step.for_each.is_some() {
+            format!("set -euo pipefail
+{}", flow::ci_loop_script(rb, i + 1, step, &p, Target::GitHubActions))
+        } else {
+            ci_script(rb, &p, Target::GitHubActions)
+        };
+        out.push(block(&script, 10));
     }
-    Ok(out.join("\n") + "\n")
+    Ok(out.join("
+") + "
+")
+}
+
+fn ado_env(rb: &RunbookFile, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    flow::typed(rb)
+        .filter(|(name, _)| wanted(name))
+        .map(|(name, v)| {
+            let x = env_name(name);
+            if v.secret {
+                format!("      {x}: $({x})")
+            } else {
+                format!("      {x}: ${{{{ parameters.{name} }}}}")
+            }
+        })
+        .collect()
 }
 
 fn azure_devops(rb: &RunbookFile) -> Result<String, String> {
@@ -553,12 +602,12 @@ fn azure_devops(rb: &RunbookFile) -> Result<String, String> {
     out.push("trigger: none".to_string());
     out.push("pool:".to_string());
     out.push("  vmImage: ubuntu-latest".to_string());
-    let params: Vec<_> = rb.variables.iter().filter(|(_, v)| !v.secret).collect();
+    let params: Vec<_> = flow::typed(rb).filter(|(_, v)| !v.secret).collect();
     if !params.is_empty() {
         out.push("parameters:".to_string());
         for (name, v) in params {
             out.push(format!("  - name: {name}"));
-            out.push(format!("    displayName: {}", yaml_str(label(rb, name))));
+            out.push(format!("    displayName: {}", yaml_str(&ci_label(rb, name, v))));
             out.push("    type: string".to_string());
             if let Some(d) = &v.default {
                 out.push(format!("    default: {}", yaml_str(d)));
@@ -566,24 +615,32 @@ fn azure_devops(rb: &RunbookFile) -> Result<String, String> {
         }
     }
     out.push("steps:".to_string());
+    if flow::uses_keep(rb) {
+        let script = flow::ci_one_step_script(rb, Target::AzureDevOps)?;
+        out.push("  - bash: |".to_string());
+        out.push(block(&script, 6));
+        out.push(format!("    displayName: {}", yaml_str(&rb.name)));
+        let env = ado_env(rb, |_| true);
+        if !env.is_empty() {
+            out.push("    env:".to_string());
+            out.extend(env);
+        }
+        return Ok(out.join("
+") + "
+");
+    }
     for (i, step) in rb.steps.iter().enumerate() {
         let p = parsed(step, i + 1)?;
         out.push("  - bash: |".to_string());
-        out.push(block(&format!("set -euo pipefail\n{}", ci_script(rb, &p, Target::AzureDevOps)), 6));
+        let script = if step.for_each.is_some() {
+            flow::ci_loop_script(rb, i + 1, step, &p, Target::AzureDevOps)
+        } else {
+            ci_script(rb, &p, Target::AzureDevOps)
+        };
+        out.push(block(&format!("set -euo pipefail
+{script}"), 6));
         out.push(format!("    displayName: {}", yaml_str(&step.title)));
-        let env: Vec<String> = rb
-            .variables
-            .iter()
-            .filter(|(name, _)| uses(&p, name))
-            .map(|(name, v)| {
-                let x = env_name(name);
-                if v.secret {
-                    format!("      {x}: $({x})")
-                } else {
-                    format!("      {x}: ${{{{ parameters.{name} }}}}")
-                }
-            })
-            .collect();
+        let env = ado_env(rb, |name| uses(&p, name));
         if !env.is_empty() {
             out.push("    env:".to_string());
             out.extend(env);
@@ -592,7 +649,9 @@ fn azure_devops(rb: &RunbookFile) -> Result<String, String> {
             out.push("    continueOnError: true".to_string());
         }
     }
-    Ok(out.join("\n") + "\n")
+    Ok(out.join("
+") + "
+")
 }
 
 /// Exports a runbook. Only the PowerShell export carries warnings (cmd metacharacters, ruling 20).

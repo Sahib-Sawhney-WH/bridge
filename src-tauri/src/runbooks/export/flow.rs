@@ -3,7 +3,10 @@
 //! parameter, an input or an environment read, and the output of a step that keeps a secret is
 //! never printed. Kept values and loop items come from data other people control, so the scripts
 //! refuse one that would read as a flag and, in PowerShell on Windows, one that cmd would change.
-use super::{bash_quote, bash_word_in, comment, env_name, label, ps_quote, ps_word_in, Part, RunbookFile, Step};
+use super::{
+    bash_quote, bash_word_in, comment, env_name, label, parsed, ps_quote, ps_word_in, secret_guards, Part, RunbookFile, Step,
+    Target,
+};
 use crate::runbooks::flow::keeper;
 use crate::runbooks::Variable;
 
@@ -251,6 +254,53 @@ pub(super) fn ps_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]) 
         out.push(format!("${var} = Get-RbField -Lines $rb_out -At {at} -Path @({}){list}{noflag}", segs.join(", ")));
     }
     out
+}
+
+/// CI passes a list input as one comma-separated string. This turns it into the one-item-per-line text
+/// the loop reads: carriage returns are removed first, then each comma becomes a line end.
+fn ci_list_conversion(var: &str) -> String {
+    let x = env_name(var);
+    format!("{x}=$( printf '%s' \"${{{x}}}\" | tr -d '\\r' | tr ',' '\\n' )")
+}
+
+/// The script of one CI step that holds a loop in the per-step layout: its secret guards, the
+/// conversion of its list, the loop, and an exit that is non-zero when any item failed.
+pub(super) fn ci_loop_script(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>], target: Target) -> String {
+    let mut lines = vec!["rb_status=0".to_string()];
+    lines.extend(secret_guards(rb, p, target));
+    if let Some(each) = step.for_each.as_deref().filter(|e| is_list(rb, e) && keeper(rb, e).is_none()) {
+        lines.push(ci_list_conversion(each));
+    }
+    lines.extend(bash_step(rb, n, step, p));
+    lines.push("exit \"$rb_status\"".to_string());
+    lines.join("
+")
+}
+
+/// A runbook with `keep` as the script of ONE CI step (a kept value lives in a script variable, so it
+/// can't cross steps): the helpers, a guard for every typed secret any step uses, one conversion per
+/// typed list, then every step as the bash export writes it.
+pub(super) fn ci_one_step_script(rb: &RunbookFile, target: Target) -> Result<String, String> {
+    let all: Vec<Vec<Vec<Part>>> =
+        rb.steps.iter().enumerate().map(|(i, s)| parsed(s, i + 1)).collect::<Result<_, _>>()?;
+    let mut lines = vec!["set -euo pipefail".to_string(), BASH_HELPERS.to_string()];
+    if uses_loop(rb) {
+        lines.push("rb_status=0".to_string());
+    }
+    let flat: Vec<Vec<Part>> = all.iter().flatten().cloned().collect();
+    lines.extend(secret_guards(rb, &flat, target));
+    if let Some(unset) = bash_unset_kept(rb) {
+        lines.push(unset);
+    }
+    lines.extend(typed(rb).filter(|(_, v)| v.list).map(|(name, _)| ci_list_conversion(name)));
+    for ((i, step), p) in rb.steps.iter().enumerate().zip(&all) {
+        lines.extend(bash_step(rb, i + 1, step, p));
+    }
+    if uses_loop(rb) {
+        lines.push("exit \"$rb_status\"".to_string());
+    }
+    Ok(lines.join("
+"))
 }
 
 /// The bash lines for the typed variables: a default, or a check that stops when it's missing.
@@ -788,5 +838,187 @@ mod tests {
         };
         assert_eq!(run.calls, vec![show("a@fabrikam.example"), show("b@fabrikam.example"), show("c@fabrikam.example")], "{}", run.stderr);
         no_cr(&run);
+    }
+
+    // ---- CI exports (Task 5) ----
+
+    fn ci_yaml(rb: &RunbookFile, t: Target) -> serde_yaml::Value {
+        serde_yaml::from_str(&text(rb, t)).unwrap()
+    }
+
+    /// The `env:` map of a CI step as (name, value) pairs; each value is what `lookup` supplies.
+    fn ci_env(step: &serde_yaml::Value, lookup: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+        step["env"]
+            .as_mapping()
+            .map(|m| {
+                m.iter()
+                    .map(|(k, _)| {
+                        let k = k.as_str().unwrap();
+                        let v = lookup.iter().find(|(n, _)| *n == k).map(|(_, v)| v.map(str::to_string));
+                        (k.to_string(), v.unwrap_or_else(|| panic!("no value for {k}")))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn run_ci_step(step: &serde_yaml::Value, key: &str, lookup: &[(&str, Option<&str>)], replies: &[Reply]) -> Option<FlowRun> {
+        let env = ci_env(step, lookup);
+        let pairs: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
+        run_flow_bash(step[key].as_str().unwrap(), &pairs, replies)
+    }
+
+    fn keys(v: &serde_yaml::Value) -> Vec<String> {
+        v.as_mapping().unwrap().keys().map(|k| k.as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn ci_goldens_for_setup() {
+        let rb = setup();
+        for t in [Target::GitHubActions, Target::AzureDevOps] {
+            golden_check("setup", t, &text(&rb, t));
+        }
+    }
+
+    #[test]
+    fn ci_exports_of_a_keep_runbook_are_one_step() {
+        let rb = setup();
+        let gh = ci_yaml(&rb, Target::GitHubActions);
+        let steps = gh["jobs"]["run"]["steps"].as_sequence().unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["name"].as_str(), Some("Set up a team environment"));
+        assert!(steps[0].get("continue-on-error").is_none());
+        assert_eq!(keys(&steps[0]["env"]), ["RB_NAME", "RB_GROUP"]);
+        let inputs = &gh["on"]["workflow_dispatch"]["inputs"];
+        assert_eq!(keys(inputs), ["name", "group"]);
+        assert_eq!(inputs["name"]["description"].as_str(), Some("Environment name"));
+
+        let ado = ci_yaml(&rb, Target::AzureDevOps);
+        let steps = ado["steps"].as_sequence().unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["displayName"].as_str(), Some("Set up a team environment"));
+        assert!(steps[0].get("continueOnError").is_none());
+        let names: Vec<_> = ado["parameters"].as_sequence().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["name", "group"]);
+        // The kept variable is never an input, a parameter or an env entry.
+        for t in [Target::GitHubActions, Target::AzureDevOps] {
+            let out = text(&rb, t);
+            assert!(!out.contains("inputs.env") && !out.contains("parameters.env") && !out.contains("RB_ENV:") && !out.contains("RB_MEMBERS:"), "{out}");
+        }
+    }
+
+    #[test]
+    fn ci_one_step_scripts_run_end_to_end() {
+        let rb = setup();
+        let gh = ci_yaml(&rb, Target::GitHubActions);
+        let ado = ci_yaml(&rb, Target::AzureDevOps);
+        let lookup = [("RB_NAME", Some("c2-sandbox")), ("RB_GROUP", Some("team-c2"))];
+        for (shell, step, key) in [("GitHub", &gh["jobs"]["run"]["steps"][0], "run"), ("Azure DevOps", &ado["steps"][0], "bash")] {
+            let Some(run) = run_ci_step(step, key, &lookup, &[create(), members()]) else {
+                println!("skipped: bash with jq not found");
+                return;
+            };
+            check_setup_run(shell, &run);
+        }
+    }
+
+    const CI_LOOP: &str = concat!(
+        "name: Add members\nvariables:\n  members: { label: Team members, list: true }\nsteps:\n",
+        "  - title: List the groups\n    argv: [\"az\", \"group\", \"list\"]\n",
+        "  - title: Show the member\n    argv: [\"az\", \"ad\", \"user\", \"show\", \"--id\", \"${members}\"]\n",
+        "    forEach: members\n    stopOnFailure: false\n",
+    );
+
+    #[test]
+    fn ci_list_inputs_are_comma_separated() {
+        let rb = rb(CI_LOOP);
+        let gh = ci_yaml(&rb, Target::GitHubActions);
+        let ado = ci_yaml(&rb, Target::AzureDevOps);
+        // No keep: the per-step layout stays.
+        assert_eq!(gh["jobs"]["run"]["steps"].as_sequence().unwrap().len(), 2);
+        assert_eq!(ado["steps"].as_sequence().unwrap().len(), 2);
+        assert_eq!(gh["on"]["workflow_dispatch"]["inputs"]["members"]["description"].as_str(), Some("Team members (comma-separated)"));
+        assert_eq!(ado["parameters"][0]["displayName"].as_str(), Some("Team members (comma-separated)"));
+        let two = vec![show("a@fabrikam.example"), show("b@fabrikam.example")];
+        let cases = [(" a@fabrikam.example, ,b@fabrikam.example ", &two), ("a@fabrikam.example,\r\nb@fabrikam.example\r", &two)];
+        for (members, want) in cases {
+            for (shell, step, key) in [("GitHub", &gh["jobs"]["run"]["steps"][1], "run"), ("Azure DevOps", &ado["steps"][1], "bash")] {
+                let Some(run) = run_ci_step(step, key, &[("RB_MEMBERS", Some(members))], &[]) else {
+                    println!("skipped: no bash");
+                    return;
+                };
+                assert_eq!(&run.calls, want, "{shell}: {}", run.stderr);
+                assert_eq!(run.code, 0, "{shell}: {}", run.stderr);
+                no_cr(&run);
+            }
+        }
+        // F14: failed items turn the step's exit status non-zero, so the step is red.
+        for (shell, step, key) in [("GitHub", &gh["jobs"]["run"]["steps"][1], "run"), ("Azure DevOps", &ado["steps"][1], "bash")] {
+            let Some(run) = run_ci_step(step, key, &[("RB_MEMBERS", Some("a@fabrikam.example,casey@fail.example"))], &[]) else {
+                println!("skipped: no bash");
+                return;
+            };
+            assert_eq!(run.calls, vec![show("a@fabrikam.example"), show("casey@fail.example")], "{shell}");
+            assert_eq!(run.code, 1, "{shell}");
+            assert!(err(&run).ends_with("Step 2: 1 of 2 items failed:\ncasey@fail.example\n"), "{shell}: {}", run.stderr);
+        }
+    }
+
+    #[test]
+    fn ado_scripts_contain_no_macro_syntax() {
+        let macro_like = regex::Regex::new(r"\$\([A-Za-z0-9_.]").unwrap();
+        for rb in [setup(), rb(CI_LOOP), rb(CI_SECRET)] {
+            let t = text(&rb, Target::AzureDevOps);
+            let doc: serde_yaml::Value = serde_yaml::from_str(&t).unwrap();
+            for step in doc["steps"].as_sequence().unwrap() {
+                let script = step["bash"].as_str().unwrap();
+                assert!(!macro_like.is_match(script), "{script}");
+                assert!(!script.contains("${{") && !script.contains("$["), "{script}");
+            }
+            // The only `$(name)` left is a secret's own env entry.
+            let outside = t.lines().filter(|l| macro_like.is_match(l)).all(|l| l.trim_start() == "RB_PW: $(RB_PW)");
+            assert!(outside, "{t}");
+        }
+    }
+
+    const CI_SECRET: &str = concat!(
+        "name: Keep and reset\nvariables:\n  name: { label: Environment name }\n  env: { label: Environment }\n  pw: { label: Admin password, secret: true }\n",
+        "steps:\n",
+        "  - title: Create the environment\n    argv: [\"pac\", \"admin\", \"create\", \"--name\", \"${name}\", \"--json\"]\n    keep:\n      env: EnvironmentId\n",
+        "  - title: Reset the password\n    argv: [\"az\", \"vm\", \"user\", \"update\", \"--password\", \"${pw}\", \"--name\", \"${env}\"]\n",
+    );
+
+    #[test]
+    fn a_typed_secret_keeps_its_guard_in_the_one_step_layout() {
+        let rb = rb(CI_SECRET);
+        let gh = ci_yaml(&rb, Target::GitHubActions);
+        let ado = ci_yaml(&rb, Target::AzureDevOps);
+        assert_eq!(gh["jobs"]["run"]["steps"].as_sequence().unwrap().len(), 1);
+        let gh_msg = "Add a repository secret named RB_PW (Admin password). The step stopped before running its command.\n";
+        let ado_msg = "Add a secret pipeline variable named RB_PW (Admin password). The step stopped before running its command.\n";
+        for (step, key, msg, values) in [
+            (&gh["jobs"]["run"]["steps"][0], "run", gh_msg, vec![None, Some("")]),
+            (&ado["steps"][0], "bash", ado_msg, vec![None, Some(""), Some("$(RB_PW)")]),
+        ] {
+            for pw in values {
+                let lookup = [("RB_NAME", Some("c2-sandbox")), ("RB_PW", pw)];
+                let Some(run) = run_ci_step(step, key, &lookup, &[create()]) else {
+                    println!("skipped: bash with jq not found");
+                    return;
+                };
+                assert!(run.calls.is_empty(), "{pw:?}: the guard runs before any command: {:?}", run.calls);
+                assert_eq!(run.code, 1, "{pw:?}");
+                assert_eq!(run.stderr, msg, "{pw:?}");
+            }
+        }
+        // A supplied secret passes the guard and reaches the second step only as an argument.
+        let step = &gh["jobs"]["run"]["steps"][0];
+        let Some(run) = run_ci_step(step, "run", &[("RB_NAME", Some("c2-sandbox")), ("RB_PW", Some("p@ss"))], &[create()]) else {
+            println!("skipped: bash with jq not found");
+            return;
+        };
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert_eq!(run.calls[1], v(&["az", "vm", "user", "update", "--password", "p@ss", "--name", ENV_ID]));
+        assert!(!run.stdout.contains("p@ss"));
     }
 }
