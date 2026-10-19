@@ -12,8 +12,9 @@ jobs:
   windows:
     runs-on: windows-latest
     env:
-      # Not secrets: the signing mode only chooses which steps run. Set it as a repository variable.
-      BRIDGE_SIGN_MODE: ${{ vars.BRIDGE_SIGN_MODE }}
+      # Not a secret: the signing mode only chooses which steps run. Set it as a repository variable.
+      # Blank for pull requests from forks, which get no secrets, so those build unsigned.
+      BRIDGE_SIGN_MODE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.BRIDGE_SIGN_MODE || '' }}
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -43,9 +44,12 @@ jobs:
           CERT_PFX_PASSWORD: ${{ secrets.BRIDGE_CERT_PFX_PASSWORD }}
         run: |
           $pfx = Join-Path $env:RUNNER_TEMP cert.pfx
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
-          Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:CERT_PFX_PASSWORD -AsPlainText -Force) | Out-Null
-          Remove-Item $pfx
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
+            Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:CERT_PFX_PASSWORD -AsPlainText -Force) | Out-Null
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
       - name: Install artifact-signing-cli
         if: env.BRIDGE_SIGN_MODE == 'trusted-signing'
         run: cargo install artifact-signing-cli --version 0.11.0 --locked
@@ -64,9 +68,16 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # The updater public key is not secret, so it is a repository variable.
           BRIDGE_UPDATER_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY }}
+      - name: Remove the signing certificate
+        if: always() && env.BRIDGE_SIGN_MODE == 'signtool'
+        shell: pwsh
+        env:
+          BRIDGE_CERT_THUMBPRINT: ${{ secrets.BRIDGE_CERT_THUMBPRINT }}
+        run: Remove-Item "Cert:\CurrentUser\My\$env:BRIDGE_CERT_THUMBPRINT" -Force -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         with:
           name: bridge-windows
+          retention-days: 14
           path: |
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/msi/*.sig
