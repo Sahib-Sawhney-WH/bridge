@@ -56,6 +56,28 @@ pub fn id_from_argv(argv: &[String]) -> String {
     argv.iter().take(1).chain(argv.iter().skip(1).take_while(|a| !a.starts_with('-'))).cloned().collect::<Vec<_>>().join(" ")
 }
 
+/// True when no flag interrupts the command path. The path ends at the last token of the longest
+/// catalog id (`known`) made of argv's non-flag tokens. When no id is known, argv must be the
+/// program followed by a non-flag word. Otherwise `id_from_argv` (and so the risk) would read a
+/// shorter path than the CLI runs: `az --debug group delete` reads as `az`.
+pub fn path_is_clean(argv: &[String], known: impl Fn(&str) -> bool) -> bool {
+    let mut id = String::new();
+    let mut end = None;
+    for (n, (i, word)) in argv.iter().enumerate().filter(|(_, a)| !a.starts_with('-')).enumerate() {
+        if n > 0 {
+            id.push(' ');
+        }
+        id.push_str(word);
+        if known(&id) {
+            end = Some(i);
+        }
+    }
+    match end {
+        Some(end) => !argv[..end].iter().any(|a| a.starts_with('-')),
+        None => argv.get(1).is_some_and(|a| !a.starts_with('-')),
+    }
+}
+
 /// The risk a run is gated on: the highest of the catalog risk for `command_id`, the catalog risk
 /// for the command `argv` itself names, and the verb heuristic on `argv`. A caller can't lower it
 /// by sending a low-risk id with a high-risk argv.
@@ -158,5 +180,20 @@ mod tests {
         assert_eq!(risk_for_argv(&v(&["az", "group", "delete", "-n", "x"])), Risk::High);
         assert_eq!(risk_for_argv(&v(&["az", "group", "list"])), Risk::Low);
         assert_eq!(risk_for_argv(&v(&["pac"])), Risk::Low);
+    }
+
+    #[test]
+    fn path_must_come_before_flags() {
+        let known = |id: &str| matches!(id, "az group delete" | "az group list" | "pac env list");
+        assert!(path_is_clean(&v(&["az", "group", "delete", "--name", "rg"]), known));
+        // Flag values are words too; the longest known id still ends at "list".
+        assert!(path_is_clean(&v(&["az", "group", "list", "--query", "[].name"]), known));
+        assert!(!path_is_clean(&v(&["az", "--debug", "group", "delete", "--name", "rg"]), known));
+        assert!(!path_is_clean(&v(&["az", "group", "--debug", "delete"]), known));
+        assert!(path_is_clean(&v(&["pac", "env", "list"]), known));
+        // Unknown commands: a word right after the program, and no flag before it.
+        assert!(path_is_clean(&v(&["az", "widget", "frob", "--x", "1"]), known));
+        assert!(!path_is_clean(&v(&["az", "--x", "widget"]), known));
+        assert!(!path_is_clean(&v(&["az"]), known));
     }
 }

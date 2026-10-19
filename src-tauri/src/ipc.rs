@@ -73,6 +73,7 @@ pub fn run_command(
         .first()
         .and_then(|p| Cli::from_program(p))
         .ok_or_else(|| AppError::Invalid("Only az and pac commands can run from Bridge.".into()))?;
+    check_path(&state.catalog, &argv)?;
     // A refused run is not recorded in history: nothing ran.
     check_confirmation(&gate_for(&state, command_id.as_deref(), &argv), confirmation.as_deref())?;
     let launcher = launcher_for(&state, cli)?;
@@ -127,6 +128,16 @@ pub fn check_confirmation(gate: &crate::guardrails::Gate, confirmation: Option<&
             Err(AppError::ConfirmationRequired(hint.clone()))
         }
         _ => Ok(()),
+    }
+}
+
+/// Refuses argv whose command path is interrupted by a flag, so the gate and history always read
+/// the path the CLI will run. A refused run is not recorded: nothing ran.
+fn check_path(catalog: &CatalogService, argv: &[String]) -> AppResult<()> {
+    if crate::guardrails::path_is_clean(argv, |id| catalog.command(id).is_some()) {
+        Ok(())
+    } else {
+        Err(AppError::Invalid("Put the command path before any flags.".into()))
     }
 }
 
@@ -544,5 +555,17 @@ mod tests {
         let argv = v(&["az", "containerapp", "secret", "set", "--secrets", "a=1", "b=2"]);
         let entry = build_entry(1, Cli::Az, None, &argv, None, serde_json::json!({}));
         assert!(!entry.argv.iter().any(|a| a == "a=1" || a == "b=2"), "{:?}", entry.argv);
+    }
+
+    #[test]
+    fn a_flag_inside_the_command_path_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        assert!(check_path(&svc, &v(&["az", "group", "delete", "--name", "rg-x"])).is_ok());
+        let err = check_path(&svc, &v(&["az", "--only-show-errors", "group", "delete", "--name", "rg-x"])).unwrap_err();
+        assert_eq!(err.to_string(), "Put the command path before any flags.");
+        assert!(check_path(&svc, &v(&["az", "group", "--debug", "delete"])).is_err());
+        assert!(check_path(&svc, &v(&["az", "--x", "unknown"])).is_err());
+        assert!(check_path(&svc, &v(&["az", "unknown", "thing", "--x"])).is_ok());
     }
 }
