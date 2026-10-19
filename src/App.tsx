@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useQueryClient } from "@tanstack/react-query";
+import { ContextBar } from "./features/contexts/ContextBar";
 import { Palette } from "./features/palette/Palette";
 import { runCurrentCommand } from "./features/form/CommandForm";
 import { FormPane } from "./features/form/FormPane";
@@ -50,7 +51,7 @@ export function App() {
 
   return (
     <div className="flex h-dvh flex-col bg-bg font-sans text-[13px] text-fg">
-      <header className="h-10 shrink-0 border-b border-line bg-chrome" aria-label="Context" />
+      <ContextBar />
       <PanelGroup direction="horizontal" autoSaveId="bridge.split" className="min-h-0 flex-1">
         <Panel defaultSize={50} minSize={28} className="min-w-[360px]">
           <FormPane />

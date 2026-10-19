@@ -11,6 +11,7 @@ vi.mock("./lib/ipc", () => ({
     searchIndex: () => Promise.resolve([]),
     catalogStatus: () => Promise.resolve([]),
     listHistory: () => Promise.resolve([]),
+    getContext: () => new Promise(() => {}),
     getCommand: () => Promise.reject(new Error("unused")),
   },
   events: {

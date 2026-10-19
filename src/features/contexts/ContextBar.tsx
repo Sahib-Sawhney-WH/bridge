@@ -1,0 +1,36 @@
+import { useQuery } from "@tanstack/react-query";
+import { ipc } from "../../lib/ipc";
+import { useBridge } from "../../lib/store";
+import { AzSegment } from "./AzSegment";
+import { PacSegment } from "./PacSegment";
+
+export function ContextBar() {
+  const context = useQuery({ queryKey: ["context"], queryFn: ipc.getContext, staleTime: 60_000 });
+  const setPaletteOpen = useBridge((s) => s.setPaletteOpen);
+  return (
+    <header aria-label="Context" className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-chrome px-2">
+      {context.isLoading && (
+        <div className="flex gap-3 px-2" aria-label="Loading sign-in state">
+          <div className="h-3.5 w-44 rounded bg-raised" />
+          <div className="h-3.5 w-32 rounded bg-raised" />
+        </div>
+      )}
+      {context.isError && <span className="px-2 text-[12px] text-danger">Couldn't read sign-in state: {String(context.error)}</span>}
+      {context.data && (
+        <>
+          <AzSegment az={context.data.az} />
+          <span className="h-4 w-px bg-line" aria-hidden />
+          <PacSegment pac={context.data.pac} />
+        </>
+      )}
+      <button
+        type="button"
+        onClick={() => setPaletteOpen(true)}
+        className="ml-auto flex h-7 items-center gap-2 rounded-ctl px-2 text-[12px] text-faint hover:bg-raised hover:text-muted"
+      >
+        Search commands
+        <kbd className="rounded border border-line px-1.5 font-mono text-[11px]">Ctrl K</kbd>
+      </button>
+    </header>
+  );
+}
