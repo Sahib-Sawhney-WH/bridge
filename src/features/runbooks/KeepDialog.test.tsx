@@ -208,6 +208,16 @@ test("an argv edit while the dialog is open refuses outright and saves nothing",
   expect(useRunbook.getState().values.environment_id).toBeUndefined();
 });
 
+test("without a run, an argv edit saved while the dialog is open refuses and leaves the file alone", async () => {
+  await mount(JSON_TEXT, create, { step: 0, field: "EnvironmentId" });
+  await act(() => useRunbook.getState().applyEdit((t) => t.replace('"x"', '"y"')));
+  expect(m.save).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The value wasn't saved, because the runbook changed. Close this and try again.");
+  expect(m.save).toHaveBeenCalledTimes(1);
+  expect(useRunbook.getState().open?.runbook.steps[0]?.keep).toBeUndefined();
+});
+
 test("a move queued ahead of Keep leaves the file unchanged", async () => {
   ran("r1", { EnvironmentId: ENV_ID });
   await mount(TWO_STEPS, create, { step: 0, field: "EnvironmentId", rows: 1, runId: "r1" });

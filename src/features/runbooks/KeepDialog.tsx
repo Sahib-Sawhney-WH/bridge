@@ -79,7 +79,9 @@ type BodyProps = { loaded: LoadedRunbook; target: KeepTarget; onClose: () => voi
 
 function Body({ loaded, target, onClose }: BodyProps) {
   const rb = loaded.runbook;
-  const step = rb.steps[target.step]!;
+  const step = rb.steps[target.step];
+  // The argv this dialog was opened against, captured once. `loaded` is the live runbook, so it can't serve.
+  const [openedArgv] = useState(() => (step ? [...step.argv] : null));
   const commandId = loaded.steps[target.step]?.commandId;
   const ids = useId();
 
@@ -115,7 +117,7 @@ function Body({ loaded, target, onClose }: BodyProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const needsJson = !requestsJson(step.argv);
+  const needsJson = step ? !requestsJson(step.argv) : false;
   // A raw key like "@odata.context" would be split into a path that doesn't exist.
   const rawDotKey =
     target.runId !== undefined && field.includes(".") && (parsedFor(target.runId) ?? []).some((row) => walksDotKey(row, field));
@@ -147,7 +149,11 @@ function Body({ loaded, target, onClose }: BodyProps) {
     e.preventDefault();
     if (disabled) return;
     // The step must still be the one this dialog was opened against, now and when the save runs.
-    let expected = loaded.runbook.steps[target.step]!.argv;
+    if (openedArgv === null) {
+      setError(CHANGED);
+      return;
+    }
+    let expected = openedArgv;
     if (target.runId !== undefined) {
       const shown = useResults.getState().result;
       if (shown?.runId !== target.runId || !shown.source) {
@@ -175,7 +181,12 @@ function Body({ loaded, target, onClose }: BodyProps) {
     clearSaveError();
     await applyEdit((text) => {
       // A move or edit queued ahead may have changed which step sits here: write nothing then.
-      const argv = (parse(text) as RunbookFile).steps?.[target.step]?.argv;
+      let argv: string[] | undefined;
+      try {
+        argv = (parse(text) as RunbookFile).steps?.[target.step]?.argv;
+      } catch {
+        return text;
+      }
       return argvEqual(argv, expected) ? addKeep(text, target.step, def) : text;
     });
     const after = useRunbook.getState();
