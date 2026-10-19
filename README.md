@@ -22,6 +22,13 @@ pnpm lint; pnpm typecheck
 
 `pnpm e2e` needs `cargo` on your PATH. Its screenshots of every UI state land in `test-results/screens/`.
 
+## Contexts and guardrails
+
+- Each context has its own Azure sign-in folder (`AZURE_CONFIG_DIR`), so you can stay signed in to several tenants at once. The Default context uses your normal `~/.azure`.
+- pac profiles are machine-wide, so a context only remembers which profile and environment to select.
+- High-risk commands ask you to press Run twice. In a production context they ask you to type the resource name instead.
+- Limit: commands you type yourself in the PowerShell pane are not checked. That pane is the raw terminal.
+
 ## Principles
 
 - Never hide the command. Every form shows the exact command it will run.
