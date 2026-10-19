@@ -15,6 +15,10 @@ pub const RESERVED: &[&str] = &[
     "myinvocation", "executioncontext", "foreach", "sender", "event", "ofs", "azure_config_dir", "uid", "euid",
     "ppid", "shellopts", "bashopts", "bash_versinfo", "groups", "random", "seconds", "lineno", "pshome",
     "psculture", "psuiculture", "psversiontable", "psedition", "consolefilename", "nestedpromptlevel",
+    "verbose", "debug", "erroraction", "warningaction", "informationaction", "progressaction", "errorvariable",
+    "warningvariable", "informationvariable", "outvariable", "outbuffer", "pipelinevariable", "whatif", "confirm",
+    "erroractionpreference", "psnativecommandargumentpassing", "verbosepreference", "confirmpreference",
+    "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest",
 ];
 
 const MAX_LINE: usize = 200;

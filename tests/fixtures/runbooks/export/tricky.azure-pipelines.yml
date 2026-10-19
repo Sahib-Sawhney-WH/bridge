@@ -16,21 +16,21 @@ parameters:
 steps:
   - bash: |
       set -euo pipefail
-      az group show --name "${RG}" --query '[?name=='\''it'\'''\''s'\'']."id"' --tags '$HOME' '`whoami`' 100%
+      az group show --name "${RB_RG}" --query '[?name=='\''it'\'''\''s'\'']."id"' --tags '$HOME' '`whoami`' 100%
     displayName: 'Spaces, quotes and dollars'
     env:
-      RG: ${{ parameters.rg }}
+      RB_RG: ${{ parameters.rg }}
   - bash: |
       set -euo pipefail
       az tag create --tag-name 'line1
-      line2' --value '‘smart’ “dq”' --x -leading --tags=env="${ENV}" --empty ''
+      line2' --value '‘smart’ “dq”' --x -leading --tags=env="${RB_ENV}" --empty ''
     displayName: 'Newline, smart quotes and a leading dash'
     env:
-      ENV: ${{ parameters.env }}
+      RB_ENV: ${{ parameters.env }}
     continueOnError: true
   - bash: |
       set -euo pipefail
-      az vm user update --password "${PW}"
+      az vm user update --password "${RB_PW}"
     displayName: 'Set the admin''s password'
     env:
-      PW: $(PW)
+      RB_PW: $(RB_PW)
