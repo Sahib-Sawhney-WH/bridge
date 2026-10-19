@@ -53,6 +53,9 @@ jobs:
       - name: Install artifact-signing-cli
         if: env.BRIDGE_SIGN_MODE == 'trusted-signing'
         run: cargo install artifact-signing-cli --version 0.11.0 --locked
+      # Known gap, accepted until the repository has a remote: these secrets reach every build script
+      # (beforeBuildCommand, npm plugins, each crate's build.rs). Later, build unsigned here and sign in a
+      # separate step that gets only the signing secrets.
       - name: Build the installers
         run: pnpm release
         env:
@@ -68,6 +71,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # The updater public key is not secret, so it is a repository variable.
           BRIDGE_UPDATER_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY }}
+      # e2e uses the debug build, so this is the only place the release-only code actually starts.
+      - name: Start the release build
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-release.ps1
       - name: Remove the signing certificate
         if: always() && env.BRIDGE_SIGN_MODE == 'signtool'
         shell: pwsh

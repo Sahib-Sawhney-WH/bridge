@@ -79,6 +79,7 @@ A runbook is a list of commands you run again and again, saved as a YAML file in
 - Press **Ctrl+,** or pick **Settings** in the palette to open Settings. **Esc** closes it.
 - **Theme:** System, Light or Dark. System follows Windows and changes while Bridge is open. A change applies at once, with no restart. The terminal follows the theme.
 - Settings are stored in `~/.bridge/settings.json`. If the file is damaged, Bridge starts with defaults and leaves the file alone until you change a setting.
+- **Data folder:** set the `BRIDGE_HOME` environment variable to keep all of Bridge's data (settings, history, contexts, runbooks and the catalog cache) somewhere other than `~/.bridge`, for example on a portable drive.
 
 ## Installing and updating
 
@@ -106,7 +107,7 @@ Set these environment variables before `pnpm release`. Never commit certificates
 ### Updates
 
 - **Off by default.** With no update address, Bridge makes no network calls of its own.
-- Turn them on by typing an address in **Settings, Check for updates from** (it must start with `https://`). Bridge then checks at startup and every 24 hours, and shows **Update available** in the bar at the top. Nothing installs until you click **Install and restart**, and never during a run.
+- Turn them on by typing an address in **Settings, Check for updates from** (it must start with `https://`). Bridge then checks at startup and every 24 hours, and shows **Update available** in the bar at the top. **Check now** in Settings checks right away. Nothing installs until you click **Install and restart**, and never during a run. Installing closes Bridge, including the terminal session.
 - **Policy:** an administrator can set `HKLM\Software\Policies\Bridge\UpdateUrl` (REG_SZ). The policy wins and locks the field. An empty policy value turns updates off.
 - **Keys:** generate them with `pnpm tauri signer generate -w ~/.tauri/bridge.key`. Keep the private key out of the repo. Set `BRIDGE_UPDATER_PUBKEY` to the content of the `.pub` file when you build.
 - **Update server:** serve Tauri's static JSON over https: `version`, then `platforms.windows-x86_64.url` and `.signature`.
