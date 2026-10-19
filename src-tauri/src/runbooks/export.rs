@@ -4,6 +4,10 @@
 use super::{parts, Part, RunbookFile, Step};
 use serde::{Deserialize, Serialize};
 
+mod flow;
+#[cfg(test)]
+mod harness;
+
 pub use super::yaml_str;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,10 +91,16 @@ fn bash_quote(s: &str) -> String {
 
 /// One shell word for bash. Literals are bare when safe, otherwise single-quoted; variables are `"${RB_X}"`.
 pub fn bash_word(parts: &[Part]) -> String {
+    bash_word_in(parts, None)
+}
+
+/// `bash_word` inside a loop: the `each` variable is the current item, `"${rb_item}"`.
+fn bash_word_in(parts: &[Part], each: Option<&str>) -> String {
     parts
         .iter()
         .map(|p| match p {
             Part::Lit(l) => bash_quote(l),
+            Part::Var(v) if Some(v.as_str()) == each => "\"${rb_item}\"".to_string(),
             Part::Var(v) => format!("\"${{{}}}\"", env_name(v)),
         })
         .collect()
@@ -130,16 +140,22 @@ fn ps_bare(s: &str) -> bool {
 
 /// One argument for PowerShell. A mixed word becomes an expression, e.g. `('--tags=env=' + $env)`.
 pub fn ps_word(parts: &[Part]) -> String {
+    ps_word_in(parts, None)
+}
+
+/// `ps_word` inside a loop: the `each` variable is the current item, `$rb_item`.
+fn ps_word_in(parts: &[Part], each: Option<&str>) -> String {
+    let var = |v: &str| if Some(v) == each { "$rb_item".to_string() } else { format!("${v}") };
     match parts {
         [Part::Lit(l)] if ps_bare(l) => l.clone(),
         [Part::Lit(l)] => ps_quote(l),
-        [Part::Var(v)] => format!("${v}"),
+        [Part::Var(v)] => var(v),
         _ => {
             let items: Vec<String> = parts
                 .iter()
                 .map(|p| match p {
                     Part::Lit(l) => ps_quote(l),
-                    Part::Var(v) => format!("${v}"),
+                    Part::Var(v) => var(v),
                 })
                 .collect();
             format!("({})", items.join(" + "))
@@ -328,40 +344,43 @@ fn bash(rb: &RunbookFile) -> Result<String, String> {
     let mut out = vec!["#!/usr/bin/env bash".to_string()];
     header(rb, &mut out);
     out.push("set -euo pipefail".to_string());
-    if let Some(first) = rb.variables.keys().next() {
+    if flow::uses_keep(rb) {
+        out.push(flow::BASH_HELPERS.to_string());
+    }
+    if flow::uses_loop(rb) {
+        out.push("rb_status=0".to_string());
+    }
+    if let Some((first, _)) = flow::typed(rb).next() {
         out.push(String::new());
         out.push(format!(
             "# Variables. Set each one as RB_ plus its name in capitals, for example {}.",
             env_name(first)
         ));
     }
-    for (name, var) in &rb.variables {
-        let x = env_name(name);
-        let lbl = label(rb, name);
-        match &var.default {
-            Some(d) => out.push(format!("{x}=${{{x}:-{}}}", bash_quote(d))),
-            None => {
-                let msg = if var.secret {
-                    format!("Set {x} ({lbl}). It is a secret, so it has no default.")
-                } else {
-                    format!("Set {x} ({lbl}).")
-                };
-                out.push(format!("[ -n \"${{{x}:-}}\" ] || {{ echo {} >&2; exit 1; }}", bash_quote(&msg)));
-            }
+    for (name, var) in flow::typed(rb) {
+        out.push(flow::bash_variable(rb, name, var));
+    }
+    if let Some(unset) = flow::bash_unset_kept(rb) {
+        if flow::typed(rb).next().is_none() {
+            out.push(String::new());
         }
+        out.push("# Kept from step results below, never read from the environment.".to_string());
+        out.push(unset);
     }
     for (i, step) in rb.steps.iter().enumerate() {
         let n = i + 1;
         out.push(String::new());
-        out.push(comment(&format!("Step {n}: {}", step.title)));
-        let line = bash_line(&parsed(step, n)?);
-        out.push(if step.stop_on_failure { line } else { format!("{line} || true") });
+        out.extend(flow::bash_step(rb, n, step, &parsed(step, n)?));
+    }
+    if flow::uses_loop(rb) {
+        out.push(String::new());
+        out.push("exit \"$rb_status\"".to_string());
     }
     Ok(out.join("\n") + "\n")
 }
 
 fn powershell(rb: &RunbookFile) -> Result<String, String> {
-    let params: Vec<(&String, &super::Variable)> = rb.variables.iter().filter(|(_, v)| !v.secret).collect();
+    let params: Vec<(&String, &super::Variable)> = flow::typed(rb).filter(|(_, v)| !v.secret).collect();
     if params.iter().any(|(_, v)| v.default.is_none()) {
         if let Some((name, _)) = params.iter().find(|(n, _)| PS_COMMON.contains(&n.as_str())) {
             return Err(format!(
@@ -380,6 +399,7 @@ fn powershell(rb: &RunbookFile) -> Result<String, String> {
             .iter()
             .map(|(name, v)| match &v.default {
                 Some(d) => format!("    [string]${name} = {}", ps_quote(d)),
+                None if v.list => format!("    [Parameter(Mandatory)][string[]]${name}"),
                 None => format!("    [Parameter(Mandatory)][string]${name}"),
             })
             .collect();
@@ -391,7 +411,13 @@ fn powershell(rb: &RunbookFile) -> Result<String, String> {
     if ps7 {
         out.push("$PSNativeCommandArgumentPassing = 'Standard'".to_string());
     }
-    for (name, _) in rb.variables.iter().filter(|(_, v)| v.secret) {
+    if flow::uses_keep(rb) {
+        out.push(flow::PS_HELPERS.to_string());
+    }
+    if flow::uses_loop(rb) {
+        out.push("$rb_status = 0".to_string());
+    }
+    for (name, _) in flow::typed(rb).filter(|(_, v)| v.secret) {
         out.push(format!("${name} = $env:{}", env_name(name)));
         out.push(format!(
             "if (-not ${name}) {{ ${name} = [System.Net.NetworkCredential]::new('', (Read-Host -AsSecureString {})).Password }}",
@@ -401,17 +427,11 @@ fn powershell(rb: &RunbookFile) -> Result<String, String> {
     for (i, step) in rb.steps.iter().enumerate() {
         let n = i + 1;
         out.push(String::new());
-        out.push(comment(&format!("Step {n}: {}", step.title)));
-        let line = parsed(step, n)?.iter().map(|w| ps_word(w)).collect::<Vec<_>>().join(" ");
-        if step.stop_on_failure {
-            out.push(line);
-            out.push(format!(
-                "if ($LASTEXITCODE -ne 0) {{ throw {} }}",
-                ps_quote(&format!("Step {n} failed: {}", step.title))
-            ));
-        } else {
-            out.push(format!("try {{ {line} }} catch {{ Write-Warning $_ }}"));
-        }
+        out.extend(flow::ps_step(rb, n, step, &parsed(step, n)?));
+    }
+    if flow::uses_loop(rb) {
+        out.push(String::new());
+        out.push("exit $rb_status".to_string());
     }
     Ok(out.join("\n") + "\n")
 }
@@ -570,9 +590,9 @@ pub fn export(rb: &RunbookFile, target: Target) -> Result<ExportPreview, String>
 #[cfg(test)]
 mod tests {
     use super::super::parse_yaml;
+    use super::harness::{bash_exe, calls, found, temp_file};
     use super::*;
     use std::collections::HashMap;
-    use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
@@ -611,41 +631,6 @@ mod tests {
             .collect()
     }
 
-    /// Splits the stub's output: arguments end in NUL, and a 0x1E argument ends each call.
-    fn calls(stdout: &[u8]) -> Vec<Vec<String>> {
-        let text = String::from_utf8(stdout.to_vec()).unwrap();
-        let mut tokens: Vec<&str> = text.split('\0').collect();
-        assert_eq!(tokens.pop(), Some(""), "output must end with NUL: {text:?}");
-        let mut out = Vec::new();
-        let mut call = Vec::new();
-        for t in tokens {
-            if t == "\x1e" {
-                out.push(std::mem::take(&mut call));
-            } else {
-                call.push(t.to_string());
-            }
-        }
-        assert!(call.is_empty(), "unterminated call: {call:?}");
-        out
-    }
-
-    /// A closed temp file: Windows won't let another process open a file this process holds open.
-    fn temp_file(suffix: &str, bytes: &[u8]) -> tempfile::TempPath {
-        let mut f = tempfile::Builder::new().suffix(suffix).tempfile().unwrap();
-        f.write_all(bytes).unwrap();
-        f.into_temp_path()
-    }
-
-    fn bash_exe() -> Option<PathBuf> {
-        let exe = if cfg!(windows) {
-            // Never System32\bash.exe, which is WSL.
-            PathBuf::from(std::env::var("ProgramFiles").ok()?).join("Git").join("bin").join("bash.exe")
-        } else {
-            PathBuf::from("/bin/bash")
-        };
-        exe.exists().then_some(exe)
-    }
-
     /// Runs `script` with stub `az`/`pac` functions that print their argv, program first.
     /// `None` values are removed from the environment.
     fn bash_output(script: &str, env: &[(&str, Option<&str>)]) -> Option<Output> {
@@ -670,10 +655,6 @@ mod tests {
         let out = bash_output(script, env)?;
         assert!(out.status.success(), "bash failed: {}", String::from_utf8_lossy(&out.stderr));
         Some(calls(&out.stdout))
-    }
-
-    fn found(exe: &str) -> bool {
-        Command::new(exe).arg("-NoProfile").arg("-Command").arg("exit 0").output().is_ok_and(|o| o.status.success())
     }
 
     /// Runs `script` through PowerShell with a stub `az` function. Uses `pwsh` when found, otherwise
