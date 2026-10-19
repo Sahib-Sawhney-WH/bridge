@@ -7,6 +7,8 @@ vi.mock("../../lib/ipc", () => ({ ipc: { cancelRun: (id: string) => cancel(id) }
 
 const base = { runId: "r1", display: "az group list", commandId: "az group list", startedAt: Date.now() };
 
+beforeEach(() => cancel.mockClear());
+
 test("idle", () => {
   useBridge.setState({ run: null });
   render(<StatusStrip />);
@@ -33,4 +35,11 @@ test("spawn failure", () => {
   useBridge.setState({ run: { ...base, status: "failed", error: "az is not installed" } });
   render(<StatusStrip />);
   expect(screen.getByText("az is not installed")).toBeInTheDocument();
+});
+
+test("the ticking timer is hidden from the live region", () => {
+  useBridge.setState({ run: { ...base, status: "running" } });
+  render(<StatusStrip />);
+  expect(screen.getByRole("status")).toContainElement(screen.getByTestId("elapsed"));
+  expect(screen.getByTestId("elapsed")).toHaveAttribute("aria-hidden", "true");
 });

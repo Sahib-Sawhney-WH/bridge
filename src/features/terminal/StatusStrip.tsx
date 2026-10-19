@@ -10,7 +10,12 @@ function Elapsed({ since }: { since: number }) {
     const t = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(t);
   }, []);
-  return <span className="font-mono text-faint tabular-nums">{formatDuration(now - since)}</span>;
+  // aria-hidden: the live region must not re-announce the ticking timer every 250 ms.
+  return (
+    <span aria-hidden="true" data-testid="elapsed" className="font-mono text-faint tabular-nums">
+      {formatDuration(now - since)}
+    </span>
+  );
 }
 
 export function StatusStrip() {
