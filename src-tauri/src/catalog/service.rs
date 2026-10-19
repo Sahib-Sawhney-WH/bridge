@@ -77,7 +77,15 @@ impl CatalogService {
         }
     }
 
-    fn install(&self, file: CatalogFile, state: CatalogState) {
+    fn load_overlays(&self) -> Vec<(String, overlay::OverlayFile)> {
+        // A broken overlay must never block the catalog; overlays are optional by design.
+        self.overlay_dir.as_deref().map(overlay::load_dir).transpose().unwrap_or_default().unwrap_or_default()
+    }
+
+    /// Every path that fills `entries` (cache, bundled snapshot, rebuild) comes through here,
+    /// so overlays always apply. Applying them twice is harmless: they only assign fields.
+    fn install(&self, mut file: CatalogFile, state: CatalogState) {
+        overlay::apply(&mut file.commands, &self.load_overlays());
         self.set(file.cli, |e| {
             e.status.state = state;
             e.status.version = Some(file.version.clone());
@@ -100,7 +108,7 @@ impl CatalogService {
 
     /// Slow path (run off the UI thread): locate each CLI, check its version, rebuild if needed.
     pub fn refresh(&self, on_change: &dyn Fn(Vec<CatalogStatus>)) {
-        let overlays = self.overlay_dir.as_deref().map(overlay::load_dir).transpose().unwrap_or_default().unwrap_or_default();
+        let overlays = self.load_overlays();
         for a in &self.adapters {
             let cli = a.cli();
             let Some(launcher) = a.locate() else {
@@ -271,5 +279,34 @@ mod tests {
         s.refresh(&|_| {});
         assert_eq!(s.statuses()[0].state, CatalogState::Error);
         assert_eq!(s.index().len(), 1);
+    }
+
+    #[test]
+    fn overlays_apply_to_cached_catalogs() {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let overlay_dir = tempfile::tempdir().unwrap();
+        let mut show = cmd("az demo show");
+        show.risk = Risk::Low;
+        let mut del = cmd("az demo delete");
+        del.risk = Risk::High;
+        let file = CatalogFile { cli: Cli::Az, version: "1".into(), generated_at: 1, commands: vec![show, del], skipped: vec![] };
+        cache::write(cache_dir.path(), &file).unwrap();
+        std::fs::write(
+            overlay_dir.path().join("x.yaml"),
+            "commands:
+  \"az demo show\":
+    risk: high
+    summary: Shows a secret value.
+",
+        )
+        .unwrap();
+        let fake = Arc::new(Fake { version: "1", present: true, dumps: AtomicUsize::new(0) });
+        let svc = CatalogService::new(vec![fake], cache_dir.path().to_path_buf(), None, Some(overlay_dir.path().to_path_buf()));
+        svc.load_cached();
+        let c = svc.command("az demo show").unwrap();
+        assert_eq!(c.risk, Risk::High);
+        assert_eq!(c.summary, "Shows a secret value.");
+        assert_eq!(c.source.overlay.as_deref(), Some("x.yaml"));
+        assert!(svc.index().iter().any(|e| e.id == "az demo show" && e.risk == Risk::High));
     }
 }

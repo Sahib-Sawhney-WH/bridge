@@ -5,3 +5,9 @@ commands:
     summary: Choose the subscription your commands run against.
   "az keyvault secret set":
     summary: Save a secret to a key vault, or add a new version if it exists.
+  "az keyvault secret show":
+    risk: high
+  "az role assignment create":
+    risk: high
+  "az ad sp credential reset":
+    risk: high
