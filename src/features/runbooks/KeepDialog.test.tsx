@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { parse } from "yaml";
+import adminList from "../../../tests/fixtures/results/pac-admin-list.txt?raw";
 import type { CommandSchema, LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { appendOutput, finishCapture, startCapture } from "../results/capture";
@@ -18,6 +19,8 @@ const ENV_ID = "11111111-2222-3333-4444-555555555555";
 const JSON_TEXT = 'name: Setup\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--name", "x", "--json"]\n';
 const TWO_STEPS = JSON_TEXT + '  - title: Other\n    argv: ["pac", "admin", "list", "--json"]\n';
 const PLAIN_TEXT = 'name: Setup\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--name", "x"]\n';
+const PLAIN_STOP = PLAIN_TEXT + "    stopOnFailure: false\n";
+const PLAIN_TWO = PLAIN_TEXT + '  - title: Other\n    argv: ["pac", "admin", "list"]\n';
 const WITH_VAR = 'name: Setup\nvariables:\n  env:\n    label: Env\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--name", "x", "--json"]\n';
 
 function loadedFrom(text: string, modified: number): LoadedRunbook {
@@ -149,14 +152,53 @@ test("a pac that can't return JSON says so and offers no curated fields", async 
   expect(screen.queryByRole("button", { name: "Show results as a table" })).not.toBeInTheDocument();
 });
 
-test("a step without JSON output offers to turn on Show results as a table", async () => {
-  await mount(PLAIN_TEXT, create, { step: 0, field: "EnvironmentId" });
+test("a step without JSON output offers to turn on Show results as a table, then keeps", async () => {
+  await mount(PLAIN_STOP, create, { step: 0, field: "EnvironmentId" });
   expect(screen.getByText("This step must ask for JSON output first.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Keep" })).toBeDisabled();
   await userEvent.click(screen.getByRole("button", { name: "Show results as a table" }));
   await waitFor(() => expect((parse(lastSaved()) as RunbookFile).steps[0]?.argv).toContain("--json"));
   await waitFor(() => expect(screen.queryByText("This step must ask for JSON output first.")).not.toBeInTheDocument());
   expect(screen.getByRole("button", { name: "Keep" })).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(useRunbook.getState().keepRequest).toBeNull());
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(m.save).toHaveBeenCalledTimes(2);
+  const saved = parse(lastSaved()) as RunbookFile;
+  expect(saved.steps[0]?.keep).toEqual({ environment_id: "EnvironmentId" });
+  expect(saved.steps[0]?.argv).toContain("--json");
+  expect(saved.steps[0]?.stopOnFailure).toBeUndefined();
+});
+
+test("after turning JSON on, keeping from a run without JSON says to run the step again", async () => {
+  startCapture("r1", ["pac", "admin", "create", "--name", "x"], 0, true, { slug: "setup", step: 0, secretFields: [], keepable: true, argv: ["pac", "admin", "create", "--name", "x"] });
+  appendOutput("r1", adminList);
+  finishCapture("r1", 0);
+  await mount(PLAIN_TEXT, create, { step: 0, field: "EnvironmentId", rows: 1, runId: "r1" });
+  await userEvent.click(screen.getByRole("button", { name: "Show results as a table" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Keep" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("That run didn't return JSON. Run the step again, then keep the value from the new run.");
+  expect(m.save).toHaveBeenCalledTimes(1);
+  expect(useRunbook.getState().open?.runbook.steps[0]?.keep).toBeUndefined();
+});
+
+test("turning JSON on with a move queued ahead leaves the file unchanged", async () => {
+  await mount(PLAIN_TWO, create, { step: 0, field: "EnvironmentId" });
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  m.save.mockImplementationOnce(async (_s: string, text: string, expected: number) => {
+    await gate;
+    return loadedFrom(text, expected + 1);
+  });
+  const move = useRunbook.getState().applyEdit((t) => moveStep(t, 0, 1), { structural: true });
+  await userEvent.click(screen.getByRole("button", { name: "Show results as a table" }));
+  release();
+  await move;
+  await waitFor(() => expect(useRunbook.getState().open?.runbook.steps[1]?.title).toBe("Create"));
+  await act(() => useRunbook.getState().applyEdit((t) => t));
+  expect(m.save).toHaveBeenCalledTimes(1);
+  expect(useRunbook.getState().open?.runbook.steps.some((st) => st.argv.includes("--json"))).toBe(false);
 });
 
 test("a column whose key contains a dot is refused", async () => {

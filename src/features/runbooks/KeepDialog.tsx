@@ -23,6 +23,7 @@ const OTHER = "\u0000other";
 export const CHANGED = "The value wasn't saved, because the runbook changed. Close this and try again.";
 export const NEWER_RUN = "The table now shows a newer run. Use the button on that run.";
 export const SECRET_NOT_LIST = "A secret can't be a list.";
+export const NO_JSON_RUN = "That run didn't return JSON. Run the step again, then keep the value from the new run.";
 
 /** True when walking `path` through `node` passes a raw key that contains a dot, at any depth. */
 function walksDotKey(node: unknown, path: string): boolean {
@@ -81,7 +82,8 @@ function Body({ loaded, target, onClose }: BodyProps) {
   const rb = loaded.runbook;
   const step = rb.steps[target.step];
   // The argv this dialog was opened against, captured once. `loaded` is the live runbook, so it can't serve.
-  const [openedArgv] = useState(() => (step ? [...step.argv] : null));
+  // Only the dialog's own "Show results as a table" moves it on, to the argv that edit wrote.
+  const [openedArgv, setOpenedArgv] = useState(() => (step ? [...step.argv] : null));
   const commandId = loaded.steps[target.step]?.commandId;
   const ids = useId();
 
@@ -128,9 +130,24 @@ function Body({ loaded, target, onClose }: BodyProps) {
   const listLocked = !existing && autoSecret;
   const disabled = busy || needsJson || field === "" || name === "" || nameProblem !== null || rawDotKey;
 
-  const turnOnJson = async () => {
+  /** True when the step in `text` still has `expected` as its argv. */
+  const stepMatches = (text: string, expected: string[]) => {
     try {
-      addJsonOutput(loaded.text, target.step);
+      return argvEqual((parse(text) as RunbookFile).steps?.[target.step]?.argv, expected);
+    } catch {
+      return false;
+    }
+  };
+
+  const turnOnJson = async () => {
+    // The same step-identity check as Keep: the edit must land on the step this dialog was opened against.
+    const current = useRunbook.getState().open;
+    if (openedArgv === null || current?.slug !== loaded.slug || !argvEqual(current.runbook.steps[target.step]?.argv, openedArgv)) {
+      setError(CHANGED);
+      return;
+    }
+    try {
+      addJsonOutput(current.text, target.step);
     } catch (err) {
       setError(errorText(err, "Couldn't turn on JSON output."));
       return;
@@ -139,10 +156,27 @@ function Body({ loaded, target, onClose }: BodyProps) {
     setError(null);
     const { applyEdit, clearSaveError } = useRunbook.getState();
     clearSaveError();
-    await applyEdit((text) => addJsonOutput(text, target.step));
+    const out: { written?: string[] } = {};
+    await applyEdit((text) => {
+      // A move or edit queued ahead may have changed which step sits here: write nothing then.
+      if (!stepMatches(text, openedArgv)) return text;
+      const next = addJsonOutput(text, target.step);
+      out.written = (parse(next) as RunbookFile).steps?.[target.step]?.argv;
+      return next;
+    });
+    const written = out.written;
     setBusy(false);
-    const saveError = useRunbook.getState().saveError;
-    if (saveError) setError(saveError);
+    const after = useRunbook.getState();
+    if (after.saveError) {
+      setError(after.saveError);
+      return;
+    }
+    // Keep compares against the argv this edit wrote, now that it is saved.
+    if (written && after.open?.slug === loaded.slug && argvEqual(after.open.runbook.steps[target.step]?.argv, written)) {
+      setOpenedArgv([...written]);
+    } else {
+      setError(CHANGED);
+    }
   };
 
   const submit = async (e: FormEvent) => {
@@ -163,7 +197,13 @@ function Body({ loaded, target, onClose }: BodyProps) {
       expected = shown.source.argv;
     }
     const current = useRunbook.getState().open;
-    if (current?.slug !== loaded.slug || !argvEqual(current.runbook.steps[target.step]?.argv, expected)) {
+    const liveArgv = current?.slug === loaded.slug ? current.runbook.steps[target.step]?.argv : undefined;
+    // The shown run predates this dialog's own "Show results as a table": the step is the same, the run has no JSON.
+    if (target.runId !== undefined && !requestsJson(expected) && argvEqual(liveArgv, openedArgv) && requestsJson(openedArgv)) {
+      setError(NO_JSON_RUN);
+      return;
+    }
+    if (current?.slug !== loaded.slug || !argvEqual(liveArgv, expected)) {
       setError(CHANGED);
       return;
     }
@@ -179,16 +219,8 @@ function Body({ loaded, target, onClose }: BodyProps) {
     setError(null);
     const { applyEdit, clearSaveError } = useRunbook.getState();
     clearSaveError();
-    await applyEdit((text) => {
-      // A move or edit queued ahead may have changed which step sits here: write nothing then.
-      let argv: string[] | undefined;
-      try {
-        argv = (parse(text) as RunbookFile).steps?.[target.step]?.argv;
-      } catch {
-        return text;
-      }
-      return argvEqual(argv, expected) ? addKeep(text, target.step, def) : text;
-    });
+    // A move or edit queued ahead may have changed which step sits here: write nothing then.
+    await applyEdit((text) => (stepMatches(text, expected) ? addKeep(text, target.step, def) : text));
     const after = useRunbook.getState();
     setBusy(false);
     if (after.saveError) {
