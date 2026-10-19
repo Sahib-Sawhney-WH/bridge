@@ -3,6 +3,7 @@ pub mod error;
 pub mod ipc;
 pub mod paths;
 pub mod redact;
+pub mod runner;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -69,10 +70,22 @@ pub fn run() {
                     let _ = handle.emit("catalog://updated", statuses);
                 });
             });
-            app.manage(ipc::AppState { catalog });
+            let runner = Arc::new(runner::Runner::new());
+            app.manage(ipc::AppState { catalog, runner });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![ipc::search_index, ipc::get_command, ipc::catalog_status])
+        .invoke_handler(tauri::generate_handler![
+            ipc::search_index,
+            ipc::get_command,
+            ipc::catalog_status,
+            ipc::run_command,
+            ipc::run_write,
+            ipc::run_resize,
+            ipc::cancel_run,
+            ipc::shell_start,
+            ipc::shell_write,
+            ipc::shell_resize,
+        ])
         .run(tauri::generate_context!());
     if let Err(err) = result {
         eprintln!("Bridge failed to start: {err}");

@@ -1,13 +1,17 @@
 use std::sync::Arc;
+use std::time::Instant;
 
-use tauri::State;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
 
-use crate::catalog::schema::{CommandSchema, IndexEntry};
+use crate::catalog::schema::{Cli, CommandSchema, IndexEntry};
 use crate::catalog::service::{CatalogService, CatalogStatus};
 use crate::error::{AppError, AppResult};
+use crate::runner::Runner;
 
 pub struct AppState {
     pub catalog: Arc<CatalogService>,
+    pub runner: Arc<Runner>,
 }
 
 #[tauri::command]
@@ -23,4 +27,102 @@ pub fn get_command(state: State<'_, AppState>, id: String) -> AppResult<CommandS
 #[tauri::command]
 pub fn catalog_status(state: State<'_, AppState>) -> Vec<CatalogStatus> {
     state.catalog.statuses()
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct OutputEvent {
+    run_id: String,
+    data: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ExitEvent {
+    run_id: String,
+    code: Option<i32>,
+    duration_ms: u64,
+}
+
+#[derive(Serialize, Clone)]
+struct ShellOutput {
+    data: String,
+}
+
+/// `argv` is the logical command (`["az", "group", "list"]`); the runner swaps `argv[0]` for the
+/// CLI's real launcher. Nothing here logs argv; history (Task 9) must redact the logical argv.
+#[allow(clippy::too_many_arguments)] // mirrors the IPC payload
+#[tauri::command]
+pub fn run_command(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+    command_id: Option<String>,
+    argv: Vec<String>,
+    cols: u16,
+    rows: u16,
+) -> AppResult<()> {
+    let cli = argv
+        .first()
+        .and_then(|p| Cli::from_program(p))
+        .ok_or_else(|| AppError::Invalid("Only az and pac commands can run from Bridge.".into()))?;
+    let launcher = state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))?;
+    let _ = command_id; // used for redaction once history lands (Task 9)
+    let started = Instant::now();
+    let (out_app, out_id) = (app.clone(), run_id.clone());
+    let (exit_app, exit_id) = (app.clone(), run_id.clone());
+    state.runner.start_run(
+        &run_id,
+        &launcher,
+        &argv[1..],
+        cols,
+        rows,
+        move |data| {
+            let _ = out_app.emit("runner://output", OutputEvent { run_id: out_id.clone(), data });
+        },
+        move |code| {
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let _ = exit_app.emit("runner://exit", ExitEvent { run_id: exit_id, code, duration_ms });
+        },
+    )
+}
+
+#[tauri::command]
+pub fn run_write(state: State<'_, AppState>, run_id: String, data: String) -> AppResult<()> {
+    state.runner.write(&run_id, &data)
+}
+
+#[tauri::command]
+pub fn run_resize(state: State<'_, AppState>, run_id: String, cols: u16, rows: u16) -> AppResult<()> {
+    state.runner.resize(&run_id, cols, rows)
+}
+
+#[tauri::command]
+pub fn cancel_run(state: State<'_, AppState>, run_id: String) -> AppResult<()> {
+    state.runner.cancel(&run_id)
+}
+
+#[tauri::command]
+pub fn shell_start(app: AppHandle, state: State<'_, AppState>, cols: u16, rows: u16) -> AppResult<()> {
+    let out = app.clone();
+    state.runner.start_shell(
+        cols,
+        rows,
+        move |data| {
+            let _ = out.emit("shell://output", ShellOutput { data });
+        },
+        move || {
+            let _ = app.emit("shell://exit", ());
+        },
+    )
+}
+
+#[tauri::command]
+pub fn shell_write(state: State<'_, AppState>, data: String) -> AppResult<()> {
+    state.runner.shell_write(&data)
+}
+
+#[tauri::command]
+pub fn shell_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> AppResult<()> {
+    state.runner.shell_resize(cols, rows)
 }
