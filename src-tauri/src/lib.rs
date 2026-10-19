@@ -74,7 +74,7 @@ pub fn run() {
             });
             let runner = Arc::new(runner::Runner::new());
             let contexts = Arc::new(contexts::Contexts::new());
-            let history = tauri::async_runtime::block_on(history::History::open(&paths::bridge_home().join("history.db")))?;
+            let history = tauri::async_runtime::block_on(open_history(&paths::bridge_home().join("history.db")))?;
             app.manage(ipc::AppState { catalog, runner, contexts, history });
             Ok(())
         })
@@ -100,5 +100,46 @@ pub fn run() {
         .run(tauri::generate_context!());
     if let Err(err) = result {
         eprintln!("Bridge failed to start: {err}");
+        std::process::exit(1);
+    }
+}
+
+/// History is nice to have; a locked, read-only or corrupt `history.db` must never stop Bridge
+/// from launching. Fall back to an in-memory history for this session.
+async fn open_history(path: &std::path::Path) -> error::AppResult<history::History> {
+    match history::History::open(path).await {
+        Ok(h) => Ok(h),
+        Err(err) => {
+            eprintln!("History could not be opened, so this session keeps it in memory: {err}");
+            history::History::in_memory().await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unopenable_history_falls_back_to_memory() {
+        // A directory where the DB file should be can never be opened as SQLite.
+        let dir = std::env::temp_dir().join(format!("bridge-history-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(history::History::open(&dir).await.is_err());
+        let h = open_history(&dir).await.unwrap();
+        let id = h
+            .record(history::NewEntry {
+                ts: 1,
+                cli: "az".into(),
+                command_id: None,
+                argv: vec!["az".into()],
+                context: serde_json::json!({}),
+                exit_code: Some(0),
+                duration_ms: 0,
+            })
+            .await
+            .unwrap();
+        assert!(id > 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
