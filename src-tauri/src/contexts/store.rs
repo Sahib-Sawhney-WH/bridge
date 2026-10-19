@@ -177,7 +177,7 @@ impl ContextStore {
             ctx.production = p;
         }
         if let Some(p) = patch.pac_profile {
-            ctx.pac_profile = Some(p).filter(|s| !s.trim().is_empty());
+            ctx.pac_profile = Some(p.trim().to_string()).filter(|s| !s.is_empty());
         }
         if let Some(e) = patch.pac_environment {
             ctx.pac_environment = Some(e.trim().to_string()).filter(|s| !s.is_empty());
@@ -202,12 +202,21 @@ impl ContextStore {
             return Err(AppError::Invalid("The Default context can't be deleted.".into()));
         }
         let ctx = self.get(id).await?.ok_or_else(|| AppError::NotFound(id.to_string()))?;
-        sqlx::query("DELETE FROM contexts WHERE id = ?").bind(id).execute(&self.pool).await?;
         if let Some(dir) = ctx.az_config_dir.as_deref().and_then(Path::parent) {
             if is_under(dir, &self.root) {
-                let _ = std::fs::remove_dir_all(dir);
+                match std::fs::remove_dir_all(dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        return Err(AppError::Invalid(format!(
+                            "Couldn't remove the sign-in folder for '{}'. Close any az windows using it and try again.",
+                            ctx.name
+                        )));
+                    }
+                }
             }
         }
+        sqlx::query("DELETE FROM contexts WHERE id = ?").bind(id).execute(&self.pool).await?;
         if self.active().id == id {
             self.set_active(DEFAULT_ID).await?;
         }
@@ -287,6 +296,8 @@ mod tests {
         assert!(u.production);
         assert_eq!(u.pac_environment.as_deref(), Some("https://c.crm.dynamics.com/"));
         assert!(s.active().production);
+        let trimmed = s.update(&c.id, ContextPatch { pac_profile: Some(" prod ".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(trimmed.pac_profile.as_deref(), Some("prod"));
         let cleared = s.update(&c.id, ContextPatch { pac_profile: Some(String::new()), ..Default::default() }).await.unwrap();
         assert_eq!(cleared.pac_profile, None);
     }
@@ -301,6 +312,34 @@ mod tests {
         assert!(!ctx_dir.exists());
         assert_eq!(s.active().id, DEFAULT_ID);
         assert!(s.delete(DEFAULT_ID).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn delete_leaves_a_folder_outside_root_but_removes_the_row() {
+        let s = ContextStore::in_memory(root()).await.unwrap();
+        let c = s.create("Contoso", false).await.unwrap();
+        let outside = root();
+        let outside_az = outside.join("az");
+        std::fs::create_dir_all(&outside_az).unwrap();
+        sqlx::query("UPDATE contexts SET az_config_dir = ? WHERE id = ?")
+            .bind(outside_az.to_string_lossy().into_owned())
+            .bind(&c.id)
+            .execute(&s.pool)
+            .await
+            .unwrap();
+        s.delete(&c.id).await.unwrap();
+        assert!(outside.exists());
+        assert_eq!(s.list().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn delete_succeeds_when_the_folder_is_already_gone() {
+        let s = ContextStore::in_memory(root()).await.unwrap();
+        let c = s.create("Contoso", false).await.unwrap();
+        let ctx_dir = c.az_config_dir.clone().unwrap().parent().unwrap().to_path_buf();
+        std::fs::remove_dir_all(&ctx_dir).unwrap();
+        s.delete(&c.id).await.unwrap();
+        assert_eq!(s.list().await.unwrap().len(), 1);
     }
 
     #[test]
