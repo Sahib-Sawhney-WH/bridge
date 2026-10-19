@@ -24,6 +24,8 @@ const pairs: [string, string][] = [
   ["warn", "chrome"], ["text-muted", "chrome"],
   // The resolver popup: options on bg-raised, a highlighted option on bg-line (--border), the inline error and Retry.
   ["text", "bg-raised"], ["text", "border"], ["text-muted", "border"], ["danger", "bg"], ["accent-text", "bg"],
+  // The results table and output tabs: counts, hints and headers on bg-sunken, the 5,000-row notice.
+  ["text-muted", "bg-sunken"], ["text-faint", "bg-sunken"], ["warn", "bg-sunken"],
 ];
 
 test.each(pairs)("%s on %s meets WCAG AA (4.5:1)", (fg, bg) => {

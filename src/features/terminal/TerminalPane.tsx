@@ -5,7 +5,6 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { events, ipc } from "../../lib/ipc";
 import { useBridge } from "../../lib/store";
 import { createShellRestarter } from "./shellRestart";
-import { StatusStrip } from "./StatusStrip";
 import { terminalBus } from "./terminalBus";
 
 function cssVar(name: string): string {
@@ -99,7 +98,6 @@ export function TerminalPane() {
 
   return (
     <section aria-label="Terminal" className="flex h-full flex-col bg-sunken">
-      <StatusStrip />
       <div ref={host} className="min-h-0 flex-1 px-3 py-2" />
     </section>
   );

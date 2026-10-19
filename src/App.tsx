@@ -9,9 +9,9 @@ import { FormPane } from "./features/form/FormPane";
 import { events } from "./lib/ipc";
 import { useBridge } from "./lib/store";
 import { appendOutput, finishCapture } from "./features/results/capture";
+import { OutputTabs } from "./features/results/OutputTabs";
 import { useResults } from "./features/results/store";
 import { handleRunExit } from "./features/terminal/runInTerminal";
-import { TerminalPane } from "./features/terminal/TerminalPane";
 import { terminalBus } from "./features/terminal/terminalBus";
 
 export function App() {
@@ -74,7 +74,7 @@ export function App() {
         </Panel>
         <PanelResizeHandle className="w-px bg-line hover:bg-accent/60 data-[resize-handle-state=drag]:bg-accent" />
         <Panel defaultSize={50} minSize={28} className="min-w-[360px] bg-sunken">
-          <TerminalPane />
+          <OutputTabs />
         </Panel>
       </PanelGroup>
       <Palette />
