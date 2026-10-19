@@ -33,8 +33,11 @@ type RunbookState = {
   /** Shows a runbook the caller already loaded (an import). */
   showLoaded: (loaded: LoadedRunbook) => void;
   closeRunbook: () => void;
-  /** Queued: each edit runs on the text the previous save returned. */
-  applyEdit: (change: (text: string) => string) => Promise<void>;
+  /**
+   * Queued: each edit runs on the text the previous save returned. `structural` (a move or a delete)
+   * renumbers the steps, so a successful save clears the Done and Failed labels, which are keyed by index.
+   */
+  applyEdit: (change: (text: string) => string, opts?: { structural?: boolean }) => Promise<void>;
   /** Runs after every successful save, so the runbook list can refresh. */
   onSaved: (() => void) | null;
   setOnSaved: (fn: (() => void) | null) => void;
@@ -87,7 +90,7 @@ export const useRunbook = create<RunbookState>((set, get) => ({
   },
   closeRunbook: () => set({ open: null, values: {}, stepStatus: {}, runAllState: null, saveError: null }),
 
-  applyEdit: (change) => {
+  applyEdit: (change, opts) => {
     const mine = epoch;
     // The edit belongs to the runbook open now. If another one (or none) is open when it runs, skip it.
     const slug = get().open?.slug;
@@ -102,7 +105,13 @@ export const useRunbook = create<RunbookState>((set, get) => ({
         if (next === current.text) return;
         const saved = await ipc.saveRunbook(current.slug, next, current.modified);
         if (!stillOpen()) return;
-        set({ open: saved, saveError: null });
+        if (opts?.structural) {
+          // A running step keeps its label: its run clears or replaces it when it ends.
+          const running = Object.entries(get().stepStatus).filter(([, st]) => st === "running");
+          set({ open: saved, saveError: null, stepStatus: Object.fromEntries(running) });
+        } else {
+          set({ open: saved, saveError: null });
+        }
         get().onSaved?.();
       } catch (e) {
         if (!stillOpen()) return;

@@ -125,6 +125,17 @@ test("reorder with the keyboard keeps focus on the moved step", async () => {
   expect(screen.getAllByRole("button", { name: "Move down" })[2]).toBeDisabled();
 });
 
+test("a Done label doesn't stay on the step that takes the moved step's place", async () => {
+  await mount(COMMENTED);
+  act(() => useRunbook.getState().setStepStatus(0, "done"));
+  const step = (n: number) => screen.getByRole("listitem", { name: `Step ${n}` });
+  expect(step(1)).toHaveTextContent("Done");
+  await userEvent.click(screen.getAllByRole("button", { name: "Move down" })[0]!);
+  await waitFor(() => expect(m.save).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(step(1)).not.toHaveTextContent("Done"));
+  expect(step(2)).not.toHaveTextContent("Done");
+});
+
 test("make a value a variable", async () => {
   await mount(LITERAL);
   await userEvent.click(screen.getByRole("button", { name: "Make kv a variable" }));

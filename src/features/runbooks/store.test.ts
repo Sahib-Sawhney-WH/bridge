@@ -85,6 +85,23 @@ test("a save error after the runbook was swapped is discarded", async () => {
   expect(useRunbook.getState().saveError).toBeNull();
 });
 
+test("a move or delete clears Done and Failed, because statuses are keyed by index", async () => {
+  useRunbook.setState({ stepStatus: { 0: "done", 1: "failed", 2: "running" } });
+  save.mockResolvedValueOnce(loaded("b a", 2));
+  await useRunbook.getState().applyEdit((t) => t.split(" ").reverse().join(" "), { structural: true });
+  expect(useRunbook.getState().stepStatus).toEqual({ 2: "running" });
+});
+
+test("a plain edit keeps the statuses, and a failed structural save does too", async () => {
+  useRunbook.setState({ stepStatus: { 0: "done", 1: "failed" } });
+  save.mockResolvedValueOnce(loaded("a b!", 2));
+  await useRunbook.getState().applyEdit((t) => t + "!");
+  expect(useRunbook.getState().stepStatus).toEqual({ 0: "done", 1: "failed" });
+  save.mockRejectedValueOnce("nope");
+  await useRunbook.getState().applyEdit((t) => t + "?", { structural: true });
+  expect(useRunbook.getState().stepStatus).toEqual({ 0: "done", 1: "failed" });
+});
+
 test("onSaved fires on a successful save only", async () => {
   const saved = vi.fn();
   useRunbook.getState().setOnSaved(saved);

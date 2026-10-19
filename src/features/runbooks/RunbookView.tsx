@@ -92,7 +92,7 @@ export function RunbookView() {
     pending.current = true;
     setMoving(true);
     try {
-      await useRunbook.getState().applyEdit(change);
+      await useRunbook.getState().applyEdit(change, { structural: true });
     } finally {
       pending.current = false;
       setMoving(false);
