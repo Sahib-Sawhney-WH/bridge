@@ -58,7 +58,8 @@ test("Enter on the focused Copy button copies and does not open a command", asyn
     await user.type(await screen.findByRole("textbox", { name: "Search commands" }), "list");
     expect(await screen.findAllByRole("option")).not.toHaveLength(0);
     const copy = await screen.findByRole("button", { name: "Copy" });
-    copy.focus();
+    for (let i = 0; i < 4 && document.activeElement !== copy; i++) await user.tab({ shift: true });
+    expect(copy).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
     expect(await navigator.clipboard.readText()).toBe("winget install Microsoft.PowerAppsCLI");

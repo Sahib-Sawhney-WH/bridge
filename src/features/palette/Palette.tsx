@@ -96,7 +96,7 @@ export function Palette() {
     } else if (e.key === "Enter") {
       e.preventDefault();
       void choose(items[active]);
-    } else if (e.key === "Tab") {
+    } else if (e.key === "Tab" && !e.shiftKey) {
       e.preventDefault();
       setMode((m) => (m === "commands" ? "history" : "commands"));
     }
