@@ -13,6 +13,7 @@ export default tseslint.config(
     plugins: { "react-hooks": reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
+      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
       "no-restricted-imports": ["error", {
         patterns: [{ group: ["@tauri-apps/api", "@tauri-apps/api/*", "@tauri-apps/plugin-*"], message: "Use src/lib/ipc.ts instead." }],
       }],

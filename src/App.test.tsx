@@ -1,7 +1,31 @@
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { App } from "./App";
+import { useBridge } from "./lib/store";
 
-test("renders the app name", () => {
-  render(<App />);
-  expect(screen.getByRole("heading", { name: "Bridge" })).toBeInTheDocument();
+vi.mock("./lib/ipc", () => ({
+  ipc: {},
+  events: {
+    onRunExit: () => Promise.resolve(() => {}),
+    onCatalogUpdated: () => Promise.resolve(() => {}),
+  },
+}));
+
+function renderApp() {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <App />
+    </QueryClientProvider>,
+  );
+}
+
+test("shows the empty state", () => {
+  renderApp();
+  expect(screen.getByRole("heading", { name: "What do you want to do?" })).toBeInTheDocument();
+});
+
+test("Ctrl+K opens the palette", () => {
+  renderApp();
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  expect(useBridge.getState().paletteOpen).toBe(true);
 });

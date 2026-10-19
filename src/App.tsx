@@ -1,7 +1,58 @@
+import { useEffect } from "react";
+import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
+import { useQueryClient } from "@tanstack/react-query";
+import { FormPane } from "./features/form/FormPane";
+import { events } from "./lib/ipc";
+import { useBridge } from "./lib/store";
+import { handleRunExit } from "./features/terminal/runInTerminal";
+import { terminalBus } from "./features/terminal/terminalBus";
+
 export function App() {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    // Capture phase, so shortcuts work even while xterm has focus.
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey) return;
+      if (e.key.toLowerCase() === "k" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        useBridge.getState().setPaletteOpen(true);
+      } else if (e.key === "`") {
+        e.preventDefault();
+        terminalBus.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, []);
+
+  useEffect(() => {
+    const subs = [
+      events.onRunExit((p) => {
+        handleRunExit(p.runId, p.code, p.durationMs);
+        void queryClient.invalidateQueries({ queryKey: ["history"] });
+      }),
+      events.onCatalogUpdated((statuses) => {
+        queryClient.setQueryData(["catalogStatus"], statuses);
+        void queryClient.invalidateQueries({ queryKey: ["index"] });
+      }),
+    ];
+    return () => subs.forEach((p) => void p.then((off) => off()));
+  }, [queryClient]);
+
   return (
-    <main className="flex h-dvh items-center justify-center bg-bg font-sans text-fg">
-      <h1 className="text-base font-semibold">Bridge</h1>
-    </main>
+    <div className="flex h-dvh flex-col bg-bg font-sans text-[13px] text-fg">
+      <header className="h-10 shrink-0 border-b border-line bg-chrome" aria-label="Context" />
+      <PanelGroup direction="horizontal" autoSaveId="bridge.split" className="min-h-0 flex-1">
+        <Panel defaultSize={50} minSize={28} className="min-w-[360px]">
+          <FormPane />
+        </Panel>
+        <PanelResizeHandle className="w-px bg-line transition-colors hover:bg-accent/60 data-[resize-handle-state=drag]:bg-accent" />
+        <Panel defaultSize={50} minSize={28} className="min-w-[360px] bg-sunken">
+          <section aria-label="Terminal" className="h-full" />
+        </Panel>
+      </PanelGroup>
+    </div>
   );
 }
