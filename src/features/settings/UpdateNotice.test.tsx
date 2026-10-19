@@ -68,6 +68,26 @@ test("a runbook Run all blocks the install between steps too", async () => {
   expect(screen.getByRole("button", { name: "Install and restart" })).toBeEnabled();
 });
 
+test("says the terminal session closes too", async () => {
+  status.current = { version: "0.2.0", notes: null };
+  render(<Notice />);
+  await userEvent.click(await screen.findByRole("button", { name: "Update available: 0.2.0" }));
+  expect(screen.getByText("Bridge 0.2.0 is ready. Installing it closes Bridge, including the terminal session, and opens the new version.")).toBeInTheDocument();
+});
+
+test("a refused install re-reads the status, so an update that no longer applies goes away", async () => {
+  status.current = { version: "0.2.0", notes: null };
+  // The backend refuses and forgets the update (policy turned updates off after the check).
+  mocked.installUpdate.mockImplementationOnce(() => {
+    status.current = null;
+    return Promise.reject("Updates are turned off.");
+  });
+  render(<Notice />);
+  await userEvent.click(await screen.findByRole("button", { name: "Update available: 0.2.0" }));
+  await userEvent.click(screen.getByRole("button", { name: "Install and restart" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Update available: 0.2.0" })).toBeNull());
+});
+
 test("an install error shows inline", async () => {
   status.current = { version: "0.2.0", notes: null };
   mocked.installUpdate.mockRejectedValueOnce("Wait for the current run to finish, then install.");

@@ -97,10 +97,9 @@ impl UpdateState {
     }
 
     /// Forgets the found update. Called when the update address changes, so an update from the old
-    /// address can never be installed.
-    pub fn clear_pending(&self) -> AppResult<()> {
-        *self.pending.lock().map_err(poisoned)? = None;
-        Ok(())
+    /// address can never be installed. True when an update was being offered, so the caller tells the UI.
+    pub fn clear_pending(&self) -> AppResult<bool> {
+        Ok(forget_pending(&mut *self.pending.lock().map_err(poisoned)?))
     }
 
     pub fn installing(&self) -> bool {
@@ -133,12 +132,26 @@ fn redact_urls(text: &str) -> String {
 }
 
 /// The pending slot after a check holds what that check found, or nothing. A check that finds nothing
-/// (updates off, up to date, or failed) never leaves an older update behind.
-fn settle_pending<U>(slot: &mut Option<U>, found: Option<U>) {
+/// (updates off, up to date, or failed) never leaves an older update behind. True when an offered
+/// update was dropped, so the UI must stop offering it.
+fn settle_pending<U>(slot: &mut Option<U>, found: Option<U>) -> bool {
+    let cleared = slot.is_some() && found.is_none();
     *slot = found;
+    cleared
 }
 
-/// Checks the effective address once and emits `update://available` when there's a newer version.
+/// Empties the slot. True when it held an update.
+fn forget_pending<U>(slot: &mut Option<U>) -> bool {
+    slot.take().is_some()
+}
+
+/// Tells the UI the update it shows is gone (no payload). Sent whenever an offered update is dropped.
+pub fn emit_cleared(app: &AppHandle) {
+    let _ = app.emit("update://cleared", ());
+}
+
+/// Checks the effective address once and emits `update://available` when there's a newer version, or
+/// `update://cleared` when an update found earlier no longer applies.
 /// Silent on failure: one log line, without the address or the response body.
 pub async fn check_now(app: &AppHandle) -> Option<UpdateInfo> {
     let settings = app.state::<crate::ipc::SettingsState>();
@@ -165,15 +178,17 @@ pub async fn check_now(app: &AppHandle) -> Option<UpdateInfo> {
         }
     })
     .await;
-    match updates.pending.lock() {
+    let cleared = match updates.pending.lock() {
         Ok(mut pending) => settle_pending(&mut pending, fetched),
         Err(_) => {
             eprintln!("Update check failed: the update state is unavailable.");
             return None;
         }
-    }
+    };
     if let Some(info) = &found {
         let _ = app.emit("update://available", info.clone());
+    } else if cleared {
+        emit_cleared(app);
     }
     found
 }
@@ -222,7 +237,7 @@ fn install_allowed<P: FnOnce() -> Policy>(store: &SettingsStore, read_policy: P,
         return Err(AppError::Process("Updates are turned off.".into()));
     };
     if pending_from.is_some_and(|from| *from != url) {
-        return Err(AppError::Process("The update address changed. Check for updates again.".into()));
+        return Err(AppError::Process("The update address changed. Check for updates again in Settings.".into()));
     }
     Ok(())
 }
@@ -236,7 +251,9 @@ pub async fn install(app: &AppHandle, runner_busy: impl FnOnce() -> bool) -> App
     // Before anything else, and without touching the network.
     if let Err(err) = install_allowed(&settings.store, policy::read_policy, can_update_here(), pending.as_ref().map(|(from, _)| from)) {
         // The found update no longer applies, so stop offering it.
-        updates.clear_pending()?;
+        if updates.clear_pending()? {
+            emit_cleared(app);
+        }
         return Err(err);
     }
     {
@@ -348,10 +365,19 @@ mod tests {
     #[test]
     fn a_check_that_finds_nothing_clears_the_old_update() {
         let mut slot = Some("0.2.0");
-        settle_pending(&mut slot, Some("0.3.0"));
+        assert!(!settle_pending(&mut slot, Some("0.3.0")), "a newer find is announced as available, not cleared");
         assert_eq!(slot, Some("0.3.0"));
-        settle_pending(&mut slot, None);
+        assert!(settle_pending(&mut slot, None), "the UI must be told the offered update is gone");
         assert_eq!(slot, None);
+        assert!(!settle_pending(&mut slot, None), "nothing was offered, so nothing to tell");
+    }
+
+    #[test]
+    fn forgetting_the_update_says_whether_one_was_offered() {
+        let mut slot = Some("0.2.0");
+        assert!(forget_pending(&mut slot));
+        assert_eq!(slot, None);
+        assert!(!forget_pending(&mut slot));
     }
 
     #[test]
@@ -370,7 +396,7 @@ mod tests {
         // The policy now points somewhere else, so the update from the old address is refused.
         assert_eq!(
             err(install_allowed(&store, || Policy::UpdateUrl(corp.clone()), true, Some(&mine))),
-            "The update address changed. Check for updates again."
+            "The update address changed. Check for updates again in Settings."
         );
         assert!(install_allowed(&store, || Policy::UpdateUrl(corp.clone()), true, Some(&corp)).is_ok());
         // No key, an MSIX install, or fake mode.

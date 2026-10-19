@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App } from "./App";
 import { startCapture } from "./features/results/capture";
 import { useResults } from "./features/results/store";
@@ -14,6 +14,7 @@ type RunOutput = { runId: string; data: string };
 const runOutputHandlers: ((p: RunOutput) => void)[] = [];
 const contextSwitchedHandlers: (() => void)[] = [];
 const updateAvailableHandlers: ((u: { version: string; notes: string | null }) => void)[] = [];
+const updateClearedHandlers: (() => void)[] = [];
 const base = vi.hoisted(() => ({ theme: "system", updateUrl: null, updateUrlLocked: false, canUpdate: true, defaultShell: null }));
 
 vi.mock("./lib/ipc", () => ({
@@ -41,6 +42,10 @@ vi.mock("./lib/ipc", () => ({
     onCatalogUpdated: () => Promise.resolve(() => {}),
     onUpdateAvailable: (cb: (u: { version: string; notes: string | null }) => void) => {
       updateAvailableHandlers.push(cb);
+      return Promise.resolve(() => {});
+    },
+    onUpdateCleared: (cb: () => void) => {
+      updateClearedHandlers.push(cb);
       return Promise.resolve(() => {});
     },
     onContextSwitched: (cb: () => void) => {
@@ -121,6 +126,19 @@ test("an update found at startup reaches the update status", () => {
   renderApp(client);
   act(() => updateAvailableHandlers.at(-1)?.({ version: "0.2.0", notes: null }));
   expect(client.getQueryData(["update"])).toEqual({ version: "0.2.0", notes: null });
+});
+
+test("an update the backend drops disappears from the bar", async () => {
+  const client = new QueryClient();
+  renderApp(client);
+  // Let the notice's own status read (null here) finish first, so it can't overwrite the event.
+  await waitFor(() => expect(client.getQueryState(["update"])?.status).toBe("success"));
+  act(() => updateAvailableHandlers.at(-1)?.({ version: "0.2.0", notes: null }));
+  expect(await screen.findByRole("button", { name: "Update available: 0.2.0" })).toBeInTheDocument();
+  // A later check found nothing, policy turned updates off, or the address changed.
+  act(() => updateClearedHandlers.at(-1)?.());
+  expect(client.getQueryData(["update"])).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Update available: 0.2.0" })).toBeNull());
 });
 
 test("Ctrl+K does nothing while Settings is open", () => {

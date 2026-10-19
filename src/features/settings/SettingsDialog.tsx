@@ -50,11 +50,13 @@ export function SettingsDialog() {
 }
 
 function Body() {
-  const settings = useQuery({ queryKey: SETTINGS_KEY, queryFn: ipc.getSettings, staleTime: Infinity });
+  // Re-read on every open: a Group Policy change made while Bridge runs must show as locked.
+  // The form waits for that read, because it copies the address into its draft once.
+  const settings = useQuery({ queryKey: SETTINGS_KEY, queryFn: ipc.getSettings, staleTime: 0 });
   if (settings.isError) {
     return <p className="p-4 text-[12px] text-danger">{errorText(settings.error, "Couldn't read your settings.")}</p>;
   }
-  if (!settings.data) return <div className="m-4 h-24 rounded-ctl bg-bg" aria-label="Loading settings" />;
+  if (!settings.data || !settings.isFetchedAfterMount) return <div className="m-4 h-24 rounded-ctl bg-bg" aria-label="Loading settings" />;
   return <Form settings={settings.data} />;
 }
 
@@ -99,6 +101,22 @@ function Form({ settings }: { settings: Settings }) {
       setUrlMessage({ error: true, text: errorText(err, "Couldn't save the address. Try again.") });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const [checking, setChecking] = useState(false);
+  const checkNow = async () => {
+    if (checking) return;
+    setChecking(true);
+    setUrlMessage(null);
+    try {
+      const found = await ipc.checkForUpdates();
+      queryClient.setQueryData(UPDATE_KEY, found);
+      setUrlMessage({ error: false, text: found ? `Bridge ${found.version} is available. Install it from the bar at the top.` : "No update found." });
+    } catch (err) {
+      setUrlMessage({ error: true, text: errorText(err, "Couldn't check for updates. Try again later.") });
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -156,6 +174,16 @@ function Form({ settings }: { settings: Settings }) {
           >
             Save
           </button>
+          {settings.canUpdate && settings.updateUrl && (
+            <button
+              type="button"
+              disabled={checking}
+              onClick={() => void checkNow()}
+              className="rounded-ctl border border-line-strong px-3 py-1.5 text-fg hover:bg-bg disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Check now
+            </button>
+          )}
         </div>
         <div id={noteId} className="grid gap-1 text-[12px] text-muted">
           {settings.updateUrlLocked && <p>Set by your organization's policy.</p>}

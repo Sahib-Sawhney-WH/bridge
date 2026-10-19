@@ -16,12 +16,14 @@ vi.mock("../../lib/ipc", () => ({
       settings.current = { ...settings.current, ...patch, updateUrl: patch.updateUrl === undefined ? settings.current.updateUrl : patch.updateUrl || null };
       return Promise.resolve(settings.current);
     }),
+    checkForUpdates: vi.fn(() => Promise.resolve(null)),
   },
 }));
 
 const mocked = ipc as unknown as {
   getSettings: ReturnType<typeof vi.fn>;
   setSettings: ReturnType<typeof vi.fn>;
+  checkForUpdates: ReturnType<typeof vi.fn>;
 };
 
 let client: QueryClient;
@@ -37,6 +39,7 @@ function render(ui: React.ReactElement) {
 beforeEach(() => {
   settings.current = { ...base };
   mocked.setSettings.mockClear();
+  mocked.checkForUpdates.mockClear();
   delete document.documentElement.dataset.theme;
 });
 afterEach(() => act(() => useBridge.setState({ settingsOpen: false, modalOpen: false })));
@@ -90,6 +93,37 @@ test("a build without an update key can't set an address", async () => {
   expect(await screen.findByLabelText("Check for updates from")).toBeDisabled();
   expect(screen.getByText("This build can't install updates.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+});
+
+test("Check now checks the saved address and shows what it found", async () => {
+  settings.current = { ...base, updateUrl: "https://corp.example/u.json", updateUrlLocked: true };
+  mocked.checkForUpdates.mockResolvedValueOnce({ version: "0.3.0", notes: null }).mockResolvedValueOnce(null);
+  render(<Dialog />);
+  // Works under policy too: that's the address an administrator may have just changed.
+  await userEvent.click(await screen.findByRole("button", { name: "Check now" }));
+  expect(mocked.checkForUpdates).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText("Bridge 0.3.0 is available. Install it from the bar at the top.")).toBeInTheDocument();
+  expect(client.getQueryData(["update"])).toEqual({ version: "0.3.0", notes: null });
+  await userEvent.click(screen.getByRole("button", { name: "Check now" }));
+  expect(await screen.findByText("No update found.")).toBeInTheDocument();
+  expect(client.getQueryData(["update"])).toBeNull();
+});
+
+test("Check now is hidden without a saved address or an update key", async () => {
+  render(<Dialog />);
+  await screen.findByLabelText("Check for updates from");
+  expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+});
+
+test("opening Settings re-reads them, so a policy applied while Bridge runs shows as locked", async () => {
+  render(<Dialog />);
+  expect(await screen.findByLabelText("Check for updates from")).toBeEnabled();
+  act(() => useBridge.setState({ settingsOpen: false }));
+  settings.current = { ...base, updateUrl: "https://corp.example/u.json", updateUrlLocked: true };
+  act(() => useBridge.setState({ settingsOpen: true }));
+  await waitFor(() => expect(screen.getByLabelText("Check for updates from")).toBeDisabled());
+  expect(screen.getByLabelText("Check for updates from")).toHaveValue("https://corp.example/u.json");
+  expect(screen.getByText("Set by your organization's policy.")).toBeInTheDocument();
 });
 
 test("while open, Ctrl+Enter can't run the form", async () => {

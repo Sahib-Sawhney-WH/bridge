@@ -1,6 +1,6 @@
 import { useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowCircleUp } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
 import { useBridge } from "../../lib/store";
@@ -12,6 +12,7 @@ import { errorText, UPDATE_KEY } from "./keys";
 export function UpdateNotice() {
   // App also fills this from the update://available event; this query covers a check that finished before it listened.
   const update = useQuery({ queryKey: UPDATE_KEY, queryFn: ipc.updateStatus });
+  const queryClient = useQueryClient();
   const running = useBridge((s) => s.run?.status === "running");
   // Between Run all steps no single run is active, but a restart would still cut the runbook short.
   const runAllActive = useRunbook((s) => s.runAllState !== null && s.runAllState.message === null);
@@ -30,6 +31,8 @@ export function UpdateNotice() {
       await ipc.installUpdate();
     } catch (e) {
       setError(errorText(e, "Couldn't install the update. Try again later."));
+      // A refusal may have dropped the update in the backend; re-read so a stale notice goes away.
+      void queryClient.invalidateQueries({ queryKey: UPDATE_KEY });
     } finally {
       setInstalling(false);
     }
@@ -43,7 +46,7 @@ export function UpdateNotice() {
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content align="end" sideOffset={6} className={`${popoverClass} grid gap-3 p-3`}>
-          <p className="text-fg">Bridge {version} is ready. Installing it closes Bridge and opens the new version.</p>
+          <p className="text-fg">Bridge {version} is ready. Installing it closes Bridge, including the terminal session, and opens the new version.</p>
           {notes && <p className="max-h-40 overflow-y-auto text-[12px] whitespace-pre-wrap text-muted">{notes}</p>}
           {busy && <p className="text-[12px] text-muted">Wait for the current run to finish, then install.</p>}
           <p aria-live="polite" className={`text-[12px] empty:hidden ${error ? "text-danger" : "text-muted"}`}>

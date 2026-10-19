@@ -654,8 +654,10 @@ pub fn set_settings(
     if before != after {
         // An update found at the old address must never be offered or installed. The settings are
         // already saved, so a poisoned lock is logged rather than reported as a failed save.
-        if let Err(err) = updates.clear_pending() {
-            eprintln!("Could not forget the previous update: {err}");
+        match updates.clear_pending() {
+            Ok(true) => crate::update::emit_cleared(&app),
+            Ok(false) => {}
+            Err(err) => eprintln!("Could not forget the previous update: {err}"),
         }
     }
     if should_check_after_save(before.as_ref(), after.as_ref()) {

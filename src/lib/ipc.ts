@@ -79,4 +79,6 @@ export const events = {
     listen<CatalogStatus[]>("catalog://updated", (e) => cb(e.payload)),
   onContextSwitched: (cb: (c: Context) => void): Promise<Unlisten> => listen<Context>("context://switched", (e) => cb(e.payload)),
   onUpdateAvailable: (cb: (u: UpdateInfo) => void): Promise<Unlisten> => listen<UpdateInfo>("update://available", (e) => cb(e.payload)),
+  /** The update shown earlier no longer applies (nothing found, updates turned off, or the address changed). */
+  onUpdateCleared: (cb: () => void): Promise<Unlisten> => listen("update://cleared", () => cb()),
 };

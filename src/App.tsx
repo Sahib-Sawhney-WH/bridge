@@ -84,6 +84,8 @@ export function App() {
       }),
       // The startup check may finish before this listens; UpdateNotice also asks for the status on mount.
       events.onUpdateAvailable((info) => queryClient.setQueryData(UPDATE_KEY, info)),
+      // A later check found nothing, policy turned updates off, or the address changed: stop offering it.
+      events.onUpdateCleared(() => queryClient.setQueryData(UPDATE_KEY, null)),
     ];
     return () => subs.forEach((p) => void p.then((off) => off()));
   }, [queryClient]);
