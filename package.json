@@ -11,6 +11,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
+    "pree2e": "tauri build --debug --no-bundle && cargo build --manifest-path src-tauri/Cargo.toml --bin fake-cli",
     "e2e": "playwright test",
     "catalog:build": "cargo run --manifest-path src-tauri/Cargo.toml --release --bin catalog-build"
   },
