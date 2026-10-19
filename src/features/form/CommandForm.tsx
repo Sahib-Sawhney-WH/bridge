@@ -11,8 +11,9 @@ import { Preview } from "./Preview";
 
 /** Only called from an explicit Run click or Ctrl+Enter. Never from selection or history. */
 export function runCurrentCommand(): void {
-  const { command, values, run } = useBridge.getState();
-  if (!command || run?.status === "running") return;
+  const { command, values, run, paletteOpen } = useBridge.getState();
+  // While the palette is open the form's preview is hidden behind the modal; never run unseen.
+  if (!command || paletteOpen || run?.status === "running") return;
   if (Object.keys(validate(command, values)).length) return;
   const built = buildCommand(command, values);
   void runInTerminal(built.argv, formatForDisplay(built), { commandId: command.id });

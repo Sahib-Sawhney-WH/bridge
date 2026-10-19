@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
 import type { CommandSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
-import { CommandForm } from "./CommandForm";
+import { CommandForm, runCurrentCommand } from "./CommandForm";
 
 const run = vi.fn((..._args: unknown[]) => Promise.resolve());
 vi.mock("../terminal/runInTerminal", () => ({ runInTerminal: (...a: unknown[]) => run(...a) }));
@@ -84,4 +84,15 @@ test("selecting a command focuses its first field", async () => {
   act(() => useBridge.getState().selectCommand(schema));
   await waitFor(() => expect(screen.getByLabelText("Name")).toHaveFocus());
   expect(run).not.toHaveBeenCalled();
+});
+
+test("runCurrentCommand does nothing while the palette is open", () => {
+  act(() => {
+    useBridge.setState({ values: { "--name": "s", "--vault-name": "kv" }, paletteOpen: true });
+  });
+  runCurrentCommand();
+  expect(run).not.toHaveBeenCalled();
+  act(() => useBridge.setState({ paletteOpen: false }));
+  runCurrentCommand();
+  expect(run).toHaveBeenCalledTimes(1);
 });
