@@ -72,15 +72,14 @@ pub fn run_command(
     let launcher = state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))?;
     let schema = command_id.as_deref().and_then(|id| state.catalog.command(id));
     // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
-    let base = NewEntry {
-        ts: crate::catalog::cache::now_ms() as i64,
-        cli: cli.program().into(),
+    let base = build_entry(
+        crate::catalog::cache::now_ms() as i64,
+        cli,
         command_id,
-        argv: crate::redact::redact(&argv, schema.as_ref()),
-        context: state.contexts.snapshot(),
-        exit_code: None,
-        duration_ms: 0,
-    };
+        &argv,
+        schema.as_ref(),
+        state.contexts.snapshot(),
+    );
     let started = Instant::now();
     let (out_app, out_id) = (app.clone(), run_id.clone());
     let (exit_app, exit_id) = (app, run_id.clone());
@@ -112,6 +111,27 @@ pub fn run_command(
         return Err(err);
     }
     Ok(())
+}
+
+/// The history row for a run, before it finishes. Pure, so the redaction of what gets stored is
+/// testable without a PTY. `argv` is the logical command; only its redacted form is kept.
+pub fn build_entry(
+    ts: i64,
+    cli: Cli,
+    command_id: Option<String>,
+    argv: &[String],
+    schema: Option<&CommandSchema>,
+    context: serde_json::Value,
+) -> NewEntry {
+    NewEntry {
+        ts,
+        cli: cli.program().into(),
+        command_id,
+        argv: crate::redact::redact(argv, schema),
+        context,
+        exit_code: None,
+        duration_ms: 0,
+    }
 }
 
 /// Single place a finished (or failed-to-start) run is written to history.
@@ -218,4 +238,77 @@ pub async fn select_pac_profile(state: State<'_, AppState>, index: u32) -> AppRe
 pub async fn select_environment(state: State<'_, AppState>, environment: String) -> AppResult<()> {
     let l = launcher_for(&state, Cli::Pac)?;
     blocking(move || contexts::pac::select_environment(&l, &environment)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::schema::{GeneratedFrom, ParamSchema, ParamType, Risk, Source};
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn param(name: &str, kind: ParamType, secret: bool) -> ParamSchema {
+        ParamSchema {
+            name: name.into(),
+            aliases: vec![],
+            kind,
+            required: false,
+            default: None,
+            choices: None,
+            help: String::new(),
+            secret: secret.then_some(true),
+            resolver: None,
+            group: None,
+        }
+    }
+
+    fn schema() -> CommandSchema {
+        CommandSchema {
+            id: "az demo token set".into(),
+            cli: Cli::Az,
+            path: v(&["demo", "token", "set"]),
+            summary: "Set tokens".into(),
+            description: None,
+            examples: vec![],
+            risk: Risk::Medium,
+            status: None,
+            supports_json_output: false,
+            params: vec![
+                param("--payloads", ParamType::List, true),
+                param("--secrets", ParamType::List, false),
+                param("--name", ParamType::String, false),
+            ],
+            source: Source { generated_from: GeneratedFrom::Knack, cli_version: "1.0.0".into(), overlay: None },
+        }
+    }
+
+    #[test]
+    fn entry_never_stores_secret_list_values() {
+        let argv = v(&[
+            "az", "demo", "token", "set", "--payloads", "p-one", "p-two", "--secrets", "s=one", "s=two", "--name", "app",
+        ]);
+        let schema = schema();
+        let ctx = serde_json::json!({"tenant": "Contoso"});
+        let entry = build_entry(7, Cli::Az, Some("az demo token set".into()), &argv, Some(&schema), ctx.clone());
+        let stored = serde_json::to_string(&entry.argv).unwrap_or_default();
+        for secret in ["p-one", "p-two", "s=one", "s=two"] {
+            assert!(!stored.contains(secret), "{secret} leaked: {stored}");
+        }
+        assert_eq!(
+            entry.argv,
+            v(&["az", "demo", "token", "set", "--payloads", "***", "***", "--secrets", "***", "***", "--name", "app"])
+        );
+        assert_eq!((entry.ts, entry.cli.as_str(), entry.context), (7, "az", ctx));
+        assert_eq!(entry.command_id.as_deref(), Some("az demo token set"));
+        assert_eq!((entry.exit_code, entry.duration_ms), (None, 0));
+    }
+
+    #[test]
+    fn entry_redacts_secrets_without_a_schema() {
+        let argv = v(&["az", "containerapp", "secret", "set", "--secrets", "a=1", "b=2"]);
+        let entry = build_entry(1, Cli::Az, None, &argv, None, serde_json::json!({}));
+        assert!(!entry.argv.iter().any(|a| a == "a=1" || a == "b=2"), "{:?}", entry.argv);
+    }
 }
