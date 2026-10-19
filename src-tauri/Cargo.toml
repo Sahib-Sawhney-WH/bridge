@@ -38,6 +38,9 @@ regex = "1"
 dirs = "6"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(windows)'.dependencies]
+winreg = "=0.56.0"
+
 [dev-dependencies]
 tempfile = "3"
 

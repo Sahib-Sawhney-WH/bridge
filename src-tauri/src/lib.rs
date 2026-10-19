@@ -5,10 +5,13 @@ pub mod guardrails;
 pub mod history;
 pub mod ipc;
 pub mod paths;
+pub mod policy;
 pub mod redact;
 pub mod resolvers;
 pub mod runbooks;
 pub mod runner;
+pub mod settings;
+pub mod update;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -84,6 +87,11 @@ pub fn run() {
             let history = tauri::async_runtime::block_on(open_history(&paths::bridge_home().join("history.db")))?;
             let store = Arc::new(tauri::async_runtime::block_on(open_contexts(&paths::bridge_home()))?);
             app.manage(ipc::AppState { catalog, runner, contexts, history, store, switching: tokio::sync::Mutex::new(()), resolver_cache: Arc::new(resolvers::cache::ResolverCache::new()), resolver_epoch: std::sync::atomic::AtomicU64::new(0), runbooks: runbooks::store::RunbookStore::new(paths::bridge_home().join("runbooks")) });
+            let settings = ipc::SettingsState { store: settings::SettingsStore::open(paths::bridge_home().join("settings.json")) };
+            if let Ok(current) = settings.store.get() {
+                ipc::apply_window_theme(app.handle(), current.theme);
+            }
+            app.manage(settings);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -120,6 +128,8 @@ pub fn run() {
             ipc::export_runbook,
             ipc::save_export,
             ipc::import_runbook,
+            ipc::get_settings,
+            ipc::set_settings,
         ])
         .run(tauri::generate_context!());
     if let Err(err) = result {

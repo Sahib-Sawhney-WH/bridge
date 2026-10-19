@@ -577,6 +577,63 @@ pub async fn import_runbook(app: AppHandle, state: State<'_, AppState>) -> AppRe
     .await
 }
 
+// ---- Settings ----
+
+use crate::policy::{self, Policy};
+use crate::settings::{update_config, Settings, SettingsPatch, SettingsStore, Theme};
+
+pub struct SettingsState {
+    pub store: SettingsStore,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub theme: Theme,
+    /// The effective address: the policy's when locked.
+    pub update_url: Option<String>,
+    pub update_url_locked: bool,
+    pub can_update: bool,
+    pub default_shell: Option<String>,
+}
+
+fn view(settings: &Settings, policy: &Policy) -> AppResult<SettingsView> {
+    let config = update_config(settings, policy);
+    let exe = std::env::current_exe()?;
+    Ok(SettingsView {
+        theme: settings.theme,
+        update_url: config.url.map(String::from),
+        update_url_locked: config.locked,
+        can_update: crate::update::can_update(crate::update::UPDATER_PUBKEY, &exe, crate::fake_mode()),
+        default_shell: settings.default_shell.clone(),
+    })
+}
+
+/// Sets the native title bar theme (System follows Windows). Errors are ignored: the theme is cosmetic.
+pub fn apply_window_theme(app: &AppHandle, theme: Theme) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_theme(match theme {
+            Theme::System => None,
+            Theme::Light => Some(tauri::Theme::Light),
+            Theme::Dark => Some(tauri::Theme::Dark),
+        });
+    }
+}
+
+#[tauri::command]
+pub fn get_settings(settings: State<'_, SettingsState>) -> AppResult<SettingsView> {
+    view(&settings.store.get()?, &policy::read_policy())
+}
+
+#[tauri::command]
+pub fn set_settings(app: AppHandle, settings: State<'_, SettingsState>, patch: SettingsPatch) -> AppResult<SettingsView> {
+    let policy = policy::read_policy();
+    let updated = settings.store.update(patch, &policy)?;
+    apply_window_theme(&app, updated.theme);
+    view(&updated, &policy)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
