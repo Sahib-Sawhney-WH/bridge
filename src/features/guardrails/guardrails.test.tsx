@@ -161,7 +161,7 @@ test("a backend refusal after the dialog shows inline in the form and starts not
 });
 
 test("the PROD dialog previews the confirm's own argv, not the form's", () => {
-  const built = { argv: ["az", "group", "delete", "--name", "rg-x"], kinds: ["bin", "path", "path", "flag", "value"] } as unknown as BuiltCommand;
+  const built: BuiltCommand = { argv: ["az", "group", "delete", "--name", "rg-x"], kinds: ["program", "path", "path", "flag", "value"] };
   useBridge.setState({
     confirm: { kind: "typeName", argv: built.argv, display: "az group delete --name rg-x", built, commandId: "az group delete", expected: "rg-x", hint: "--name" },
   });

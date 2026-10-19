@@ -3,7 +3,7 @@ import type { BuiltCommand, FormValue, FormValues } from "./argv";
 import type { CommandSchema, Context, ParamSchema, RunbookTag } from "./schema";
 
 export type Confirm =
-  | { kind: "repeat"; argv: string[]; until: number; runbook?: RunbookTag }
+  | { kind: "repeat"; argv: string[]; until: number; /* which runbook step armed it, so its Run button can show "Run again to confirm" */ runbook?: RunbookTag }
   | {
       kind: "typeName";
       argv: string[];

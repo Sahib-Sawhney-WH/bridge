@@ -14,7 +14,7 @@ vi.mock("../terminal/runInTerminal", () => ({
   runInTerminal: (...a: unknown[]) => runInTerminal(...a),
 }));
 
-const built: BuiltCommand = { argv: ["az", "group", "delete", "--name", "rg-x"], kinds: ["bin", "path", "path", "flag", "value"] as BuiltCommand["kinds"] };
+const built: BuiltCommand = { argv: ["az", "group", "delete", "--name", "rg-x"], kinds: ["program", "path", "path", "flag", "value"] };
 const tag = { name: "R", step: 2 };
 const req = { built, commandId: "az group delete", isCurrent: () => true };
 
@@ -52,7 +52,7 @@ test("typeName stores the built preview and runbook tag", async () => {
 });
 
 test("repeat arms a confirm that carries the runbook tag", async () => {
-  gate = { kind: "repeat" } as Gate;
+  gate = { kind: "repeat" };
   expect(await gateAndRun({ ...req, runbook: tag })).toBe("repeat");
   const c = useBridge.getState().confirm;
   expect(c?.kind === "repeat" && c.runbook).toEqual(tag);
@@ -83,6 +83,19 @@ test("an expired or different repeat confirm is not used", async () => {
   useBridge.setState({ confirm: { kind: "repeat", argv: ["az", "other"], until: Date.now() + 5000 } });
   await gateAndRun(req);
   expect(runGate).toHaveBeenCalledTimes(1);
+  useBridge.setState({ confirm: { kind: "repeat", argv: built.argv, until: Date.now() - 1 } });
+  await gateAndRun(req);
+  expect(runGate).toHaveBeenCalledTimes(2);
+});
+
+test("armConfirm: false ignores a matching live repeat: asks the gate, does not run or touch confirm", async () => {
+  const live = { kind: "repeat" as const, argv: built.argv, until: Date.now() + 5000 };
+  useBridge.setState({ confirm: live });
+  gate = { kind: "repeat" };
+  expect(await gateAndRun({ ...req, armConfirm: false })).toBe("repeat");
+  expect(runGate).toHaveBeenCalledTimes(1);
+  expect(runInTerminal).not.toHaveBeenCalled();
+  expect(useBridge.getState().confirm).toBe(live);
 });
 
 test("a gate failure comes back as an error", async () => {
@@ -91,7 +104,7 @@ test("a gate failure comes back as an error", async () => {
 });
 
 test("armConfirm: false returns repeat and typeName without setting a confirm or running", async () => {
-  gate = { kind: "repeat" } as Gate;
+  gate = { kind: "repeat" };
   expect(await gateAndRun({ ...req, armConfirm: false })).toBe("repeat");
   gate = { kind: "typeName", expected: "rg-x", hint: "--name" };
   expect(await gateAndRun({ ...req, armConfirm: false })).toBe("typeName");

@@ -25,7 +25,8 @@ export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
   const display = formatForDisplay(built);
   const same = (a: string[]) => a.length === built.argv.length && a.every((x, i) => x === built.argv[i]);
   const live = useBridge.getState().confirm;
-  if (live?.kind === "repeat" && same(live.argv) && Date.now() < live.until) {
+  // Run-all (armConfirm false) always asks the gate and never touches confirm.
+  if (armConfirm && live?.kind === "repeat" && same(live.argv) && Date.now() < live.until) {
     useBridge.getState().setConfirm(null);
     return start(built.argv, display, commandId, afterExit, runbook);
   }
