@@ -3,7 +3,7 @@
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -73,7 +73,9 @@ where
 }
 
 pub struct UpdateState {
-    pending: Mutex<Option<Update>>,
+    /// The update found by the last check, with the address it came from. A check that finds
+    /// nothing (updates off, up to date, or failed) clears it.
+    pending: Mutex<Option<(Url, Update)>>,
     installing: AtomicBool,
     /// Held while a run starts and while an install claims the runner, so neither slips past the other.
     gate: Mutex<()>,
@@ -91,7 +93,14 @@ impl UpdateState {
     }
 
     pub fn info(&self) -> AppResult<Option<UpdateInfo>> {
-        Ok(self.pending.lock().map_err(poisoned)?.as_ref().map(info_of))
+        Ok(self.pending.lock().map_err(poisoned)?.as_ref().map(|(_, update)| info_of(update)))
+    }
+
+    /// Forgets the found update. Called when the update address changes, so an update from the old
+    /// address can never be installed.
+    pub fn clear_pending(&self) -> AppResult<()> {
+        *self.pending.lock().map_err(poisoned)? = None;
+        Ok(())
     }
 
     pub fn installing(&self) -> bool {
@@ -113,12 +122,20 @@ fn info_of(update: &Update) -> UpdateInfo {
     UpdateInfo { version: update.version.clone(), notes: update.body.clone() }
 }
 
+static URL_RE: LazyLock<Option<regex::Regex>> = LazyLock::new(|| regex::Regex::new(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s)]+").ok());
+
 /// Error text can carry the endpoint or download address (reqwest adds it). Bridge never logs it.
 fn redact_urls(text: &str) -> String {
-    match regex::Regex::new(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s)]+") {
-        Ok(re) => re.replace_all(text, "the update address").into_owned(),
-        Err(_) => "details withheld".into(),
+    match URL_RE.as_ref() {
+        Some(re) => re.replace_all(text, "the update address").into_owned(),
+        None => "details withheld".into(),
     }
+}
+
+/// The pending slot after a check holds what that check found, or nothing. A check that finds nothing
+/// (updates off, up to date, or failed) never leaves an older update behind.
+fn settle_pending<U>(slot: &mut Option<U>, found: Option<U>) {
+    *slot = found;
 }
 
 /// Checks the effective address once and emits `update://available` when there's a newer version.
@@ -129,15 +146,15 @@ pub async fn check_now(app: &AppHandle) -> Option<UpdateInfo> {
     if updates.installing() {
         return None;
     }
-    let found = check_with(&settings.store, policy::read_policy, can_update_here(), |url| async move {
-        let checked = async { app.updater_builder().endpoints(vec![url])?.timeout(Duration::from_secs(30)).build()?.check().await };
+    let mut fetched: Option<(Url, Update)> = None;
+    let slot = &mut fetched;
+    let found = check_with(&settings.store, policy::read_policy, can_update_here(), move |url| async move {
+        let checked =
+            async { app.updater_builder().endpoints(vec![url.clone()])?.timeout(Duration::from_secs(30)).build()?.check().await };
         match checked.await {
             Ok(Some(update)) => {
                 let info = info_of(&update);
-                match updates.pending.lock() {
-                    Ok(mut pending) => *pending = Some(update),
-                    Err(_) => return None,
-                }
+                *slot = Some((url, update));
                 Some(info)
             }
             Ok(None) => None,
@@ -148,6 +165,13 @@ pub async fn check_now(app: &AppHandle) -> Option<UpdateInfo> {
         }
     })
     .await;
+    match updates.pending.lock() {
+        Ok(mut pending) => settle_pending(&mut pending, fetched),
+        Err(_) => {
+            eprintln!("Update check failed: the update state is unavailable.");
+            return None;
+        }
+    }
     if let Some(info) = &found {
         let _ = app.emit("update://available", info.clone());
     }
@@ -187,16 +211,39 @@ fn begin_install(installing: &AtomicBool, runner_busy: impl FnOnce() -> bool, ha
     Ok(())
 }
 
+/// Updates must still be on, possible here, and pointed at the address the pending update came from.
+/// Reads the settings and the policy now, never a value cached at check time.
+fn install_allowed<P: FnOnce() -> Policy>(store: &SettingsStore, read_policy: P, can_update: bool, pending_from: Option<&Url>) -> AppResult<()> {
+    if !can_update {
+        return Err(AppError::Process("This build can't install updates.".into()));
+    }
+    let cfg = update_config(&store.get()?, &read_policy());
+    let Some(url) = cfg.url else {
+        return Err(AppError::Process("Updates are turned off.".into()));
+    };
+    if pending_from.is_some_and(|from| *from != url) {
+        return Err(AppError::Process("The update address changed. Check for updates again.".into()));
+    }
+    Ok(())
+}
+
 /// Downloads, verifies and installs the pending update, then restarts. Only the "Install and restart"
 /// button calls this. `runner_busy` is asked after `installing` is set.
 pub async fn install(app: &AppHandle, runner_busy: impl FnOnce() -> bool) -> AppResult<()> {
+    let settings = app.state::<crate::ipc::SettingsState>();
     let updates = app.state::<UpdateState>();
     let pending = updates.pending.lock().map_err(poisoned)?.clone();
+    // Before anything else, and without touching the network.
+    if let Err(err) = install_allowed(&settings.store, policy::read_policy, can_update_here(), pending.as_ref().map(|(from, _)| from)) {
+        // The found update no longer applies, so stop offering it.
+        updates.clear_pending()?;
+        return Err(err);
+    }
     {
         let _gate = updates.gate()?;
         begin_install(&updates.installing, runner_busy, pending.is_some())?;
     }
-    let Some(update) = pending else {
+    let Some((_, update)) = pending else {
         // Unreachable: begin_install refuses when there's no update. Kept so the flag can never stick.
         updates.installing.store(false, Ordering::SeqCst);
         return Err(AppError::Process("There's no update to install.".into()));
@@ -296,6 +343,38 @@ mod tests {
         begin_install(&installing, || false, true).unwrap();
         assert!(installing.load(Ordering::SeqCst));
         assert_eq!(begin_install(&installing, || false, true).unwrap_err().to_string(), "Bridge is already installing an update.");
+    }
+
+    #[test]
+    fn a_check_that_finds_nothing_clears_the_old_update() {
+        let mut slot = Some("0.2.0");
+        settle_pending(&mut slot, Some("0.3.0"));
+        assert_eq!(slot, Some("0.3.0"));
+        settle_pending(&mut slot, None);
+        assert_eq!(slot, None);
+    }
+
+    #[test]
+    fn install_rereads_settings_and_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::settings::SettingsStore::open(dir.path().join("settings.json"));
+        let mine: tauri::Url = "https://mine.example/u.json".parse().unwrap();
+        let corp: tauri::Url = "https://corp.example/u.json".parse().unwrap();
+        let err = |r: AppResult<()>| r.unwrap_err().to_string();
+        // No address in Settings and no policy: updates are off.
+        assert_eq!(err(install_allowed(&store, || Policy::Unset, true, Some(&mine))), "Updates are turned off.");
+        store.update(crate::settings::SettingsPatch { theme: None, update_url: Some(mine.to_string()) }, &Policy::Unset).unwrap();
+        assert!(install_allowed(&store, || Policy::Unset, true, Some(&mine)).is_ok());
+        // The administrator turned updates off after the check.
+        assert_eq!(err(install_allowed(&store, || Policy::UpdatesOff, true, Some(&mine))), "Updates are turned off.");
+        // The policy now points somewhere else, so the update from the old address is refused.
+        assert_eq!(
+            err(install_allowed(&store, || Policy::UpdateUrl(corp.clone()), true, Some(&mine))),
+            "The update address changed. Check for updates again."
+        );
+        assert!(install_allowed(&store, || Policy::UpdateUrl(corp.clone()), true, Some(&corp)).is_ok());
+        // No key, an MSIX install, or fake mode.
+        assert_eq!(err(install_allowed(&store, || Policy::Unset, false, Some(&mine))), "This build can't install updates.");
     }
 
     #[test]

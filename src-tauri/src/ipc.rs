@@ -97,6 +97,7 @@ pub fn run_command(
     runbook: Option<RunbookTag>,
 ) -> AppResult<()> {
     // Held until the runner has registered this run, so an install can't claim the runner in between.
+    // It's a std mutex: only ever hold it in sync code, never across an await.
     let _update_gate = updates.gate()?;
     refuse_if_installing(&updates)?;
     let cli = argv
@@ -639,12 +640,24 @@ pub fn get_settings(settings: State<'_, SettingsState>) -> AppResult<SettingsVie
 }
 
 #[tauri::command]
-pub fn set_settings(app: AppHandle, settings: State<'_, SettingsState>, patch: SettingsPatch) -> AppResult<SettingsView> {
+pub fn set_settings(
+    app: AppHandle,
+    settings: State<'_, SettingsState>,
+    updates: State<'_, UpdateState>,
+    patch: SettingsPatch,
+) -> AppResult<SettingsView> {
     let policy = policy::read_policy();
     let before = update_config(&settings.store.get()?, &policy).url;
     let updated = settings.store.update(patch, &policy)?;
     apply_window_theme(&app, updated.theme);
     let after = update_config(&updated, &policy).url;
+    if before != after {
+        // An update found at the old address must never be offered or installed. The settings are
+        // already saved, so a poisoned lock is logged rather than reported as a failed save.
+        if let Err(err) = updates.clear_pending() {
+            eprintln!("Could not forget the previous update: {err}");
+        }
+    }
     if should_check_after_save(before.as_ref(), after.as_ref()) {
         tauri::async_runtime::spawn(async move {
             crate::update::check_now(&app).await;
