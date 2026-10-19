@@ -1,7 +1,11 @@
 //! Runbooks: the on-disk model, `${var}` placeholders and the checks that need no catalog.
 //! Argv stays an array end to end. Placeholders are substituted per element, never joined.
+use crate::catalog::schema::CommandSchema;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+
+pub mod inspect;
+pub mod store;
 
 /// Names that collide with shell, PowerShell, CI or read-only variables in the export targets.
 pub const RESERVED: &[&str] = &[
@@ -174,25 +178,39 @@ fn check_step(rb: &RunbookFile, n: usize, step: &Step) -> Result<(), String> {
             }
         }
     }
-    check_secrets(rb, &at, step, &parsed)
+    check_secrets(rb, &at, step, &parsed, None)
 }
 
-/// The schema-free secret checks. Task 2's `inspect` repeats the redaction with the catalog schema.
-/// - A secret variable is exactly `${s}` (directly after a flag) or `<flag>=${s}`.
-/// - Whatever the heuristic redactor masks must be such a placeholder, so no literal secret is saved.
-fn check_secrets(rb: &RunbookFile, at: &dyn Fn(&str) -> String, step: &Step, parsed: &[Vec<Part>]) -> Result<(), String> {
+/// True when element `i` (parsed as `p`) is a secret variable standing as the whole value of a flag:
+/// `${s}` directly after a flag, or `<flag>=${s}`.
+pub(crate) fn secret_placed(rb: &RunbookFile, step: &Step, i: usize, p: &[Part]) -> bool {
     let is_secret = |v: &str| rb.variables.get(v).is_some_and(|x| x.secret);
-    let masked = crate::redact::redact(&step.argv, None);
+    let after_flag = i
+        .checked_sub(1)
+        .and_then(|j| step.argv.get(j))
+        .is_some_and(|a| a.starts_with('-') && !a.contains('=') && !a.contains("${"));
+    match p {
+        [Part::Var(v)] => is_secret(v) && after_flag,
+        [Part::Lit(l), Part::Var(v)] => is_secret(v) && l.starts_with('-') && l.ends_with('='),
+        _ => false,
+    }
+}
+
+/// The secret checks. `validate` runs them with no schema (heuristic redaction only); `inspect` repeats
+/// them with the step's catalog schema.
+/// - A secret variable is exactly `${s}` (directly after a flag) or `<flag>=${s}`.
+/// - Whatever the redactor masks must be such a placeholder, so no literal secret is saved.
+pub(crate) fn check_secrets(
+    rb: &RunbookFile,
+    at: &dyn Fn(&str) -> String,
+    step: &Step,
+    parsed: &[Vec<Part>],
+    schema: Option<&CommandSchema>,
+) -> Result<(), String> {
+    let is_secret = |v: &str| rb.variables.get(v).is_some_and(|x| x.secret);
+    let masked = crate::redact::redact(&step.argv, schema);
     for (i, p) in parsed.iter().enumerate() {
-        let after_flag = i
-            .checked_sub(1)
-            .and_then(|j| step.argv.get(j))
-            .is_some_and(|a| a.starts_with('-') && !a.contains('=') && !a.contains("${"));
-        let placed = match p.as_slice() {
-            [Part::Var(v)] => is_secret(v) && after_flag,
-            [Part::Lit(l), Part::Var(v)] => is_secret(v) && l.starts_with('-') && l.ends_with('='),
-            _ => false,
-        };
+        let placed = secret_placed(rb, step, i, p);
         let secret_var = p.iter().find_map(|x| match x {
             Part::Var(v) if is_secret(v) => Some(v.as_str()),
             _ => None,
