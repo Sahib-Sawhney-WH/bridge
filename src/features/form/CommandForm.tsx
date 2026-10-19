@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import * as Collapsible from "@radix-ui/react-collapsible";
 import { create } from "zustand";
 import { CaretRight, ListPlus, Play, X } from "@phosphor-icons/react";
-import { buildCommand, canShowTable, exampleToValues, formatForDisplay } from "../../lib/argv";
+import { buildCommand, canShowTable, exampleToValues, formatForDisplay, tableArgs } from "../../lib/argv";
 import type { ParamSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { firstError, validate } from "../../lib/validate";
@@ -247,7 +247,7 @@ export function CommandForm() {
             <label id={`${tableSwitchId}-label`} htmlFor={tableSwitchId} className="text-fg">
               Show results as a table
             </label>
-            <code className="font-mono text-[12px] text-faint">-o json</code>
+            <code className="font-mono text-[12px] text-faint">{tableArgs(command)?.join(" ")}</code>
           </div>
         )}
         <Preview built={built} />

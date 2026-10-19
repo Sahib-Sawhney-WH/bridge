@@ -8,7 +8,7 @@ type ResultsState = {
   result: ResultTable | null;
   tab: OutputTab;
   setTab: (tab: OutputTab) => void;
-  /** `select` opens the Table tab: the run asked for `-o json`. */
+  /** `select` opens the Table tab: the run asked for `-o json` or pac `--json`. */
   show: (result: ResultTable, select: boolean) => void;
   clear: () => void;
 };

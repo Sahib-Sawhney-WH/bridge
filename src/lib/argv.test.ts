@@ -1,8 +1,9 @@
 import fixture from "../../tests/fixtures/catalog/keyvault-secret-set.json";
+import pacFixture from "../../tests/fixtures/catalog/pac-env-list.json";
 import type { CommandSchema } from "./schema";
 import {
   argvToValues, buildCommand, canShowTable, displayTokens, exampleToValues, formatForDisplay,
-  quotePowerShell, requestsJson, SECRET_MASK, tokenize,
+  quotePowerShell, requestsJson, SECRET_MASK, tableArgs, tokenize,
 } from "./argv";
 
 const schema = fixture as CommandSchema;
@@ -148,4 +149,36 @@ test("requestsJson finds -o json or --output json", () => {
 
 test("argvToValues ignores the -o json that the switch added", () => {
   expect(argvToValues(groupList, ["az", "group", "list", "--tag", "a=b", "-o", "json"])).toEqual({ "--tag": "a=b" });
+});
+
+describe("pac --json table switch", () => {
+  const pacEnvList = pacFixture as CommandSchema;
+  const groupList = { ...schema, id: "az group list", path: ["group", "list"], params: [] } as CommandSchema;
+
+  test("tableArgs: --json for pac commands that have it, -o json for JSON-capable az, else null", () => {
+    expect(tableArgs(pacEnvList)).toEqual(["--json"]);
+    expect(tableArgs(groupList)).toEqual(["-o", "json"]);
+    expect(tableArgs({ ...pacEnvList, params: [] })).toBeNull();
+    expect(tableArgs({ ...pacEnvList, params: [{ name: "--json", aliases: [], type: "string", required: false, help: "" }] })).toBeNull();
+    expect(canShowTable(pacEnvList)).toBe(true);
+  });
+
+  test("the switch adds --json last for pac", () => {
+    const built = buildCommand(pacEnvList, { "--filter": "contoso" }, { asTable: true });
+    expect(built.argv).toEqual(["pac", "env", "list", "--filter", "contoso", "--json"]);
+    expect(built.kinds.at(-1)).toBe("flag");
+    expect(formatForDisplay(built)).toBe("pac env list --filter contoso --json");
+  });
+
+  test("the switch and the --json box together add --json once", () => {
+    const built = buildCommand(pacEnvList, { "--json": true, "--filter": "x" }, { asTable: true });
+    expect(built.argv.filter((x) => x === "--json")).toHaveLength(1);
+    expect(built.argv.at(-1)).toBe("--json");
+    expect(buildCommand(pacEnvList, { "--json": true }).argv).toEqual(["pac", "env", "list", "--json"]);
+  });
+
+  test("requestsJson sees pac's --json", () => {
+    expect(requestsJson(["pac", "env", "list", "--json"])).toBe(true);
+    expect(requestsJson(["az", "group", "list", "--json"])).toBe(false);
+  });
 });

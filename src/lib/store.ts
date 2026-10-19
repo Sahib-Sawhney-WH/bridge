@@ -36,7 +36,7 @@ type BridgeState = {
   paletteOpen: boolean;
   activeContext: Context | null;
   confirm: Confirm | null;
-  /** "Show results as a table": adds `-o json` to the argv. Off by default, reset per command. */
+  /** "Show results as a table": adds `-o json` (az) or `--json` (pac) to the argv. Off by default, reset per command. */
   asTable: boolean;
   setAsTable: (on: boolean) => void;
   /** A dialog or menu other than the form is open (the context menu or dialog): Ctrl+Enter must not run. */

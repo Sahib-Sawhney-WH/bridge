@@ -44,13 +44,16 @@ list of real values from the active context.
 
 ## Results table
 
-- Commands that can print JSON show a **Show results as a table** switch (`-o json`). Turning it on adds `-o json` to the command, so you see it in the preview and it is copied with it.
+- Commands that can print JSON show a **Show results as a table** switch. Turning it on adds `-o json` (az) or `--json` (pac) to the command, so you see it in the preview and it is copied with it.
 - When a command exits successfully and prints a JSON list or object, a **Table** tab appears next to **Terminal** with the row count. If you turned the switch on, Bridge opens the tab for you.
 - pac prints most lists as a text table. When a pac command exits successfully, Bridge reads that table too and shows it in the **Table** tab.
 - Click a column header to sort (numbers, dates and text each sort the right way). Filter across every cell, copy a cell, or copy the rows as CSV.
 - Bridge shows the first 5,000 rows; filter to find the rest. Output larger than 20 MB gets no table.
 - The table holds only your latest run, in memory. It is never saved or written to history, because command output can contain secrets.
-- Known limits: a pac command with no `--json` option still shows a Table tab when it prints a text table. Emoji and other characters outside the basic multilingual plane, or wide characters, can shift cells in pac text tables, because pac pads columns by UTF-16 units.
+- Known limits:
+  - A pac command with no `--json` option gets no switch. Some generated Power Platform API groups don't list `--json`. If one prints a text table, Bridge still shows it in the Table tab.
+  - Emoji and some other symbols, or wide characters such as Chinese or Japanese, can shift cells in pac text tables.
+  - If you load a pac run from history, the form's own `--json` box is ticked too. Turning the switch off leaves `--json` in the command. Untick the box to drop it.
 
 ## Runbooks
 

@@ -19,7 +19,10 @@ export function buildCommand(schema: CommandSchema, values: FormValues, opts: Bu
     argv.push(text);
     kinds.push(kind);
   };
+  // With the switch on, `--json` is added once, last, so the form's own `--json` box is skipped here.
+  const extra = opts.asTable ? tableArgs(schema) : null;
   for (const p of schema.params) {
+    if (extra?.[0] === "--json" && p.name === "--json") continue;
     const v = values[p.name];
     if (v === undefined || v === false) continue;
     if (p.type === "bool") {
@@ -36,23 +39,30 @@ export function buildCommand(schema: CommandSchema, values: FormValues, opts: Bu
     }
   }
   // Visible argv like any other flag: the preview, the gate and the run all see it.
-  if (opts.asTable && canShowTable(schema)) {
-    push("-o", "flag");
-    push("json", "value");
-  }
+  extra?.forEach((token, i) => push(token, i === 0 ? "flag" : "value"));
   return { argv, kinds };
 }
 
 /**
- * Whether Bridge may add `-o json`: the CLI can print JSON and the command has no `-o`/`--output`
- * of its own, which `-o json` would set instead of the output format.
+ * The tokens the table switch adds, or null when the command can't take them.
+ * - pac command with a `--json` bool param: `--json`.
+ * - JSON-capable command with no `-o`/`--output` of its own (az): `-o json`. A command's own `-o`
+ *   would take `-o json` as its value instead of the output format.
  */
-export function canShowTable(schema: CommandSchema): boolean {
-  return schema.supportsJsonOutput && !schema.params.some((p) => [p.name, ...p.aliases].some((n) => n === "-o" || n === "--output"));
+export function tableArgs(schema: CommandSchema): string[] | null {
+  if (schema.cli === "pac") return schema.params.some((p) => p.name === "--json" && p.type === "bool") ? ["--json"] : null;
+  const ownOutput = schema.params.some((p) => [p.name, ...p.aliases].some((n) => n === "-o" || n === "--output"));
+  return schema.supportsJsonOutput && !ownOutput ? ["-o", "json"] : null;
 }
 
-/** True when argv asks the CLI for JSON output (`-o json` or `--output json`). */
+/** Whether Bridge may add `-o json` (az) or `--json` (pac) for the table switch. */
+export function canShowTable(schema: CommandSchema): boolean {
+  return tableArgs(schema) !== null;
+}
+
+/** True when argv asks the CLI for JSON output: `-o json` or `--output json`, or `--json` for pac. */
 export function requestsJson(argv: string[]): boolean {
+  if (argv[0] === "pac" && argv.includes("--json")) return true;
   return argv.some((a, i) => (a === "-o" || a === "--output") && argv[i + 1] === "json");
 }
 

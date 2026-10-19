@@ -1,4 +1,5 @@
 import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
+import pacFixture from "../../../tests/fixtures/catalog/pac-env-list.json";
 import snapshot from "../../../tests/fixtures/catalog/snapshot/az-fixture.json";
 import type { CommandSchema, HistoryEntry, RunbookFile } from "../../lib/schema";
 import { canCapture, captureFromForm, captureFromHistory, planCapture } from "./capture";
@@ -28,6 +29,16 @@ test("form capture keeps -o json from the table switch", () => {
   const list = (snapshot as unknown as { commands: CommandSchema[] }).commands.find((x) => x.id === "az group list")!;
   const c = captureFromForm(list, {}, true);
   expect(c.argv.slice(-2)).toEqual(["-o", "json"]);
+});
+
+test("a pac step keeps --json last after a missing required secret", () => {
+  const pac: CommandSchema = {
+    ...(pacFixture as CommandSchema),
+    params: [...(pacFixture as CommandSchema).params, { name: "--client-secret", aliases: [], type: "string", required: true, secret: true, help: "" }],
+  };
+  const c = captureFromForm(pac, {}, true);
+  expect(c.argv.at(-1)).toBe("--json");
+  expect(c.argv.at(-2)).toBe("${client_secret}");
 });
 
 test("capture titles are the first line, trimmed, at most 200 characters", () => {

@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
+import pacFixture from "../../../tests/fixtures/catalog/pac-env-list.json";
 import type { CommandSchema, Gate } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { useRunbook } from "../runbooks/store";
@@ -313,6 +314,20 @@ test("the table switch adds -o json to the preview and to the run", async () => 
   await act(() => runCurrentCommand());
   expect(run.mock.calls[0]![0]).toEqual([...argv, "-o", "json"]);
   expect(runGate).toHaveBeenCalledWith(schema.id, [...argv, "-o", "json"]);
+});
+
+test("the table switch shows --json for pac and adds it to the run", async () => {
+  const pacEnvList = pacFixture as CommandSchema;
+  useBridge.setState({ command: pacEnvList });
+  render(<CommandForm />);
+  const toggle = screen.getByRole("switch", { name: "Show results as a table" });
+  // Field.tsx also renders <code>--json</code>, so look only inside the switch's row.
+  const row = toggle.parentElement as HTMLElement;
+  expect(within(row).getByText("--json", { selector: "code" })).toBeInTheDocument();
+  await userEvent.click(toggle);
+  expect(screen.getByLabelText("Command preview")).toHaveTextContent("pac env list --json");
+  await act(() => runCurrentCommand());
+  expect((run.mock.calls[0]![0] as string[]).at(-1)).toBe("--json");
 });
 
 test("the table switch is hidden when the CLI can't print JSON", () => {

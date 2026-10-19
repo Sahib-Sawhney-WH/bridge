@@ -1,4 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
+import pacFixture from "../../../tests/fixtures/catalog/pac-env-list.json";
+import { buildCommand } from "../../lib/argv";
 import type { CommandSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { openCommand } from "./openCommand";
@@ -32,4 +34,17 @@ test("a history run without -o json, or a plain open, leaves it off", async () =
   useBridge.getState().setAsTable(true);
   await openCommand(client(), groupList.id);
   expect(useBridge.getState().asTable).toBe(false);
+});
+
+test("openCommand restores the switch from a pac --json argv", async () => {
+  const pacEnvList = pacFixture as CommandSchema;
+  const c = new QueryClient();
+  c.setQueryData(["command", pacEnvList.id], pacEnvList);
+  await openCommand(c, pacEnvList.id, ["pac", "env", "list", "--json"]);
+  const { values, asTable } = useBridge.getState();
+  expect(asTable).toBe(true);
+  // The form's own --json box is ticked too. Turning the switch off leaves --json in the command (accepted).
+  expect(values).toEqual({ "--json": true });
+  expect(buildCommand(pacEnvList, values, { asTable: true }).argv.filter((x) => x === "--json")).toHaveLength(1);
+  expect(buildCommand(pacEnvList, values, { asTable: false }).argv).toContain("--json");
 });
