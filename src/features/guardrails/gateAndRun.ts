@@ -2,6 +2,7 @@ import { type BuiltCommand, formatForDisplay } from "../../lib/argv";
 import { ipc } from "../../lib/ipc";
 import type { Gate, RunbookTag } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
+import type { RunSource } from "../results/table";
 import { runInTerminal } from "../terminal/runInTerminal";
 
 const REPEAT_MS = 5000;
@@ -14,21 +15,23 @@ export type GateRequest = {
   runbook?: RunbookTag;
   /** Re-checked after the async gate: false means what the user saw has changed. */
   isCurrent: () => boolean;
-  afterExit?: (code: number | null) => void;
+  afterExit?: (code: number | null, runId: string) => void;
+  /** Set for a runbook step: carried into the results capture. */
+  source?: RunSource;
   /** Default true. False returns `repeat`/`typeName` to the caller without opening a confirm. */
   armConfirm?: boolean;
 };
 
 /** The shared run gate: ask the backend what confirmation this argv needs, then run it or arm the confirm. */
 export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
-  const { built, commandId, runbook, isCurrent, afterExit, armConfirm = true } = req;
+  const { built, commandId, runbook, isCurrent, afterExit, source, armConfirm = true } = req;
   const display = formatForDisplay(built);
   const same = (a: string[]) => a.length === built.argv.length && a.every((x, i) => x === built.argv[i]);
   const live = useBridge.getState().confirm;
   // Run-all (armConfirm false) always asks the gate and never touches confirm.
   if (armConfirm && live?.kind === "repeat" && same(live.argv) && Date.now() < live.until) {
     useBridge.getState().setConfirm(null);
-    return start(built.argv, display, commandId, afterExit, runbook);
+    return start(built.argv, display, commandId, afterExit, runbook, source);
   }
   let gate: Gate;
   try {
@@ -45,11 +48,11 @@ export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
   }
   if (gate.kind === "typeName") {
     if (armConfirm) {
-      now.setConfirm({ kind: "typeName", argv: built.argv, display, built, commandId, expected: gate.expected, hint: gate.hint, runbook, afterExit });
+      now.setConfirm({ kind: "typeName", argv: built.argv, display, built, commandId, expected: gate.expected, hint: gate.hint, runbook, afterExit, source });
     }
     return "typeName";
   }
-  return start(built.argv, display, commandId, afterExit, runbook);
+  return start(built.argv, display, commandId, afterExit, runbook, source);
 }
 
 async function start(
@@ -58,7 +61,8 @@ async function start(
   commandId: string | null,
   afterExit: GateRequest["afterExit"],
   runbook: RunbookTag | undefined,
+  source: RunSource | undefined,
 ): Promise<GateOutcome> {
-  const ok = await runInTerminal(argv, display, { commandId, afterExit, runbook });
+  const ok = await runInTerminal(argv, display, { commandId, afterExit, runbook, source });
   return ok ? "started" : "notStarted";
 }

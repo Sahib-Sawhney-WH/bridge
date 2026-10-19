@@ -1,5 +1,6 @@
 import { useBridge } from "../../lib/store";
 import { useResults } from "../results/store";
+import { appendOutput, finishCapture, parsedFor } from "../results/capture";
 import { handleRunExit, runInTerminal } from "./runInTerminal";
 import { terminalBus } from "./terminalBus";
 
@@ -76,5 +77,26 @@ test("afterExit receives the exit code", async () => {
   await runInTerminal(["az", "x"], "az x", { afterExit });
   const runId = useBridge.getState().run?.runId ?? "";
   handleRunExit(runId, 3, 1);
-  expect(afterExit).toHaveBeenCalledWith(3);
+  expect(afterExit).toHaveBeenCalledWith(3, runId);
+});
+
+test("afterExit gets the run id, and a runbook step is captured without a command id", async () => {
+  vi.spyOn(terminalBus, "write").mockImplementation(() => {});
+  vi.spyOn(terminalBus, "size").mockReturnValue({ cols: 80, rows: 24 });
+  const seen: [number | null, string][] = [];
+  const source = { slug: "s", step: 1, secretFields: [], keepable: true };
+  await runInTerminal(["az", "group", "list", "-o", "json"], "az group list -o json", {
+    runbook: { name: "R", step: 1 },
+    source,
+    afterExit: (code, runId) => {
+      seen.push([code, runId]);
+      expect(parsedFor(runId)).toEqual([{ name: "rg-a" }]);
+    },
+  });
+  const runId = runCommand.mock.calls[0]![0] as string;
+  appendOutput(runId, '[{"name":"rg-a"}]');
+  finishCapture(runId, 0);
+  handleRunExit(runId, 0, 3);
+  expect(seen).toEqual([[0, runId]]);
+  expect(useResults.getState().result?.source).toEqual(source);
 });

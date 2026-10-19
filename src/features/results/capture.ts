@@ -1,8 +1,9 @@
 import { requestsJson } from "../../lib/argv";
-import { extractJson, toObjects } from "./parse";
+import { extractJson, toObjects, type JsonObject } from "./parse";
 import { useResults } from "./store";
 import { extractTextTable } from "./textTable";
-import { buildTable } from "./table";
+import { maskedColumns } from "../runbooks/keep";
+import { buildTable, type RunSource } from "./table";
 
 /** Past this much output (UTF-16 code units of decoded text) the run gets no table. */
 export const MAX_CAPTURE_CHARS = 20 * 1024 * 1024;
@@ -15,24 +16,39 @@ type Capture = {
   chunks: string[];
   size: number;
   overflow: boolean;
+  source?: RunSource;
 };
 
 /** The one run being captured. Its text lives here until exit, then only the parsed table is kept. */
 let current: Capture | null = null;
+
+/** The last finished run's parsed rows. Memory only, never logged; the next `startCapture` drops them. */
+let parsed: { runId: string; rows: JsonObject[] | null; json: boolean } | null = null;
+
+/** The finished run's rows (an array of objects, or one object as a row), or null. Valid until the next run starts. */
+export function parsedFor(runId: string): JsonObject[] | null {
+  return parsed?.runId === runId ? parsed.rows : null;
+}
+
+/** True when the finished run printed JSON, even if it wasn't objects (so a keep can say why). */
+export function hadJson(runId: string): boolean {
+  return parsed?.runId === runId && parsed.json;
+}
 
 /**
  * A run is starting. The previous result goes (latest run only). `capture` is false for runs that
  * aren't catalog commands (sign-in from the context bar): those never get a table.
  * `cols` is the terminal width, used to undo hard wraps.
  */
-export function startCapture(runId: string, argv: string[], cols: number, capture: boolean): void {
+export function startCapture(runId: string, argv: string[], cols: number, capture: boolean, source?: RunSource): void {
   // The table unmounts with the clear below; keep keyboard focus from falling to <body>.
   if (document.getElementById("output-panel-table")?.contains(document.activeElement)) {
     document.getElementById("output-tab-terminal")?.focus();
   }
   useResults.getState().clear();
+  parsed = null;
   current = capture
-    ? { runId, cols, wantTable: requestsJson(argv), pac: argv[0] === "pac", chunks: [], size: 0, overflow: false }
+    ? { runId, cols, wantTable: requestsJson(argv), pac: argv[0] === "pac", chunks: [], size: 0, overflow: false, source }
     : null;
 }
 
@@ -64,12 +80,18 @@ export function finishCapture(runId: string, code: number | null): void {
   current = null;
   if (code !== 0 || c.overflow) return;
   const raw = c.chunks.join("");
-  const objects = toObjects(extractJson(raw, c.cols));
+  const json = extractJson(raw, c.cols);
+  const objects = toObjects(json);
+  parsed = { runId, rows: objects, json: json !== undefined };
   if (objects) {
-    useResults.getState().show({ runId, ...buildTable(objects) }, c.wantTable);
+    useResults.getState().show({ runId, ...withSource(buildTable(objects), c.source) }, c.wantTable);
     return;
   }
   if (!c.pac) return;
   const text = extractTextTable(raw, c.cols);
-  if (text) useResults.getState().show({ runId, ...text }, c.wantTable);
+  if (text) useResults.getState().show({ runId, ...withSource(text, c.source) }, c.wantTable);
+}
+
+function withSource<T extends { columns: string[] }>(table: T, source: RunSource | undefined): T & { source?: RunSource; masked: string[] } {
+  return { ...table, ...(source ? { source } : {}), masked: source ? maskedColumns(source.secretFields, table.columns) : [] };
 }

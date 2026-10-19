@@ -4,7 +4,17 @@ export type Cell = string | number | boolean | null;
 /** `index` is the row's position in the command's output, which is the "unsorted" order. */
 export type TableRow = { index: number; cells: Record<string, Cell> };
 /** The latest run's parsed output. Memory only: never persisted, never sent to history. */
-export type ResultTable = { runId: string; columns: string[]; rows: TableRow[] };
+export type ResultTable = {
+  runId: string;
+  columns: string[];
+  rows: TableRow[];
+  /** Set when a runbook step ran this; the table hides kept-secret columns and can offer "Use this in later steps". */
+  source?: RunSource;
+  /** Columns whose cells must show the mask. */
+  masked?: string[];
+};
+/** Where a result came from. `secretFields` are the step's kept fields that go into secret variables. */
+export type RunSource = { slug: string; step: number; secretFields: string[]; keepable: boolean };
 export type ColumnKind = "number" | "date" | "string";
 export type SortState = { column: string; direction: "asc" | "desc" };
 

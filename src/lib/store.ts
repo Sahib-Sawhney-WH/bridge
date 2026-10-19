@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { BuiltCommand, FormValue, FormValues } from "./argv";
+import type { RunSource } from "../features/results/table";
 import type { CommandSchema, Context, ParamSchema, RunbookTag } from "./schema";
 
 export type Confirm =
@@ -15,7 +16,9 @@ export type Confirm =
       hint: string;
       runbook?: RunbookTag;
       /** Called with the exit code when the confirmed run ends, so a runbook step gets its status. */
-      afterExit?: (code: number | null) => void;
+      afterExit?: (code: number | null, runId: string) => void;
+      /** Carried into the results capture when the confirmed run starts. */
+      source?: RunSource;
     };
 
 export type RunState = {

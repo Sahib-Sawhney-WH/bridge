@@ -2,9 +2,10 @@ import { ipc } from "../../lib/ipc";
 import type { RunbookTag } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { discardCapture, startCapture } from "../results/capture";
+import type { RunSource } from "../results/table";
 import { terminalBus } from "./terminalBus";
 
-const afterExit = new Map<string, (code: number | null) => void>();
+const afterExit = new Map<string, (code: number | null, runId: string) => void>();
 const DIM = "\x1b[2m";
 // ANSI palette slots, so the terminal theme (built from tokens) decides the colour.
 const ACCENT = "\x1b[32m";
@@ -15,7 +16,7 @@ const RESET = "\x1b[0m";
 export async function runInTerminal(
   argv: string[],
   display: string,
-  opts: { commandId?: string | null; afterExit?: (code: number | null) => void; confirmation?: string | null; runbook?: RunbookTag } = {},
+  opts: { commandId?: string | null; afterExit?: (code: number | null, runId: string) => void; confirmation?: string | null; runbook?: RunbookTag; source?: RunSource } = {},
 ): Promise<boolean> {
   const state = useBridge.getState();
   if (state.run?.status === "running") return false;
@@ -25,7 +26,7 @@ export async function runInTerminal(
   terminalBus.write(`\r\n${ACCENT}›${RESET} ${display}\r\n`);
   const { cols, rows } = terminalBus.size();
   // Before the IPC call: output events can arrive before runCommand resolves.
-  startCapture(runId, argv, cols, opts.commandId != null);
+  startCapture(runId, argv, cols, opts.commandId != null || opts.runbook != null, opts.source);
   try {
     await ipc.runCommand(runId, opts.commandId ?? null, argv, cols, rows, opts.confirmation ?? null, opts.runbook ?? null);
     return true;
@@ -43,6 +44,6 @@ export function handleRunExit(runId: string, code: number | null, durationMs: nu
   useBridge.getState().finishRun(runId, code, durationMs);
   // Local echo only. Never write to the shell here: sending Enter could execute a half-typed line.
   terminalBus.write(`${DIM}exit ${code ?? "?"}${RESET}\r\n\r\n`);
-  afterExit.get(runId)?.(code);
+  afterExit.get(runId)?.(code, runId);
   afterExit.delete(runId);
 }

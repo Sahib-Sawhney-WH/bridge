@@ -1,4 +1,4 @@
-import { appendOutput, discardCapture, finishCapture, MAX_CAPTURE_CHARS, startCapture } from "./capture";
+import { appendOutput, discardCapture, finishCapture, hadJson, MAX_CAPTURE_CHARS, parsedFor, startCapture } from "./capture";
 import { useResults } from "./store";
 
 const ARGV_JSON = ["az", "group", "list", "-o", "json"];
@@ -130,4 +130,36 @@ test("a new run moves focus from the table to the Terminal tab before the table 
   startCapture("r2", ARGV_JSON, 120, true);
   expect(document.activeElement).toBe(document.getElementById("other"));
   document.body.innerHTML = "";
+});
+
+test("parsedFor returns the finished run's rows and forgets them at the next run", () => {
+  startCapture("r1", ARGV_JSON, 120, true);
+  appendOutput("r1", JSON.stringify([{ a: 1 }]));
+  expect(parsedFor("r1")).toBeNull();
+  finishCapture("r1", 0);
+  expect(parsedFor("r1")).toEqual([{ a: 1 }]);
+  expect(parsedFor("other")).toBeNull();
+  startCapture("r2", ARGV_JSON, 120, true);
+  expect(parsedFor("r1")).toBeNull();
+});
+
+test("a failed run or non-object result has no parsed rows", () => {
+  startCapture("r1", ARGV_JSON, 120, true);
+  appendOutput("r1", "[1,2]");
+  finishCapture("r1", 0);
+  expect(parsedFor("r1")).toBeNull();
+  expect(hadJson("r1")).toBe(true);
+  startCapture("r2", ARGV_JSON, 120, true);
+  appendOutput("r2", "[{\"a\":1}]");
+  finishCapture("r2", 1);
+  expect(parsedFor("r2")).toBeNull();
+});
+
+test("a runbook source masks its secret fields' columns", () => {
+  const source = { slug: "s", step: 1, secretFields: ["password"], keepable: true };
+  startCapture("r1", ARGV_JSON, 120, true, source);
+  appendOutput("r1", JSON.stringify({ appId: "x", password: "p" }));
+  finishCapture("r1", 0);
+  expect(useResults.getState().result?.masked).toEqual(["password"]);
+  expect(useResults.getState().result?.source).toEqual(source);
 });
