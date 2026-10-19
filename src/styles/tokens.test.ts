@@ -28,6 +28,8 @@ const pairs: [string, string][] = [
   ["text-muted", "bg-sunken"], ["text-faint", "bg-sunken"], ["warn", "bg-sunken"],
   // The Add to runbook dialog: the inline error and the "New runbook" link on bg-raised.
   ["danger", "bg-raised"], ["accent-text", "bg-raised"],
+  // The runbook view: load warnings and risk tags on the pane background.
+  ["warn", "bg"],
 ];
 
 test.each(pairs)("%s on %s meets WCAG AA (4.5:1)", (fg, bg) => {

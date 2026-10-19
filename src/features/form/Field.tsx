@@ -9,18 +9,21 @@ type Props = {
   param: ParamSchema;
   value: FormValue | undefined;
   error?: string;
-  /** The form's command. A resolver-backed field needs it to load its list. */
-  commandId?: string;
+  /** Overrides the label derived from the flag name, e.g. a runbook variable's own label. */
+  label?: string;
+  /** The form's command, or null for a field with no command (a runbook variable).
+   *  A resolver-backed field loads its list only when this is given. */
+  commandId?: string | null;
   onChange: (v: FormValue) => void;
 };
 
 const inputClass =
   "w-full rounded-ctl border bg-raised px-2.5 py-1.5 text-fg placeholder:text-faint";
 
-export function Field({ param, value, error, commandId, onChange }: Props) {
+export function Field({ param, value, error, label: labelOverride, commandId, onChange }: Props) {
   const id = useId();
   const [reveal, setReveal] = useState(false);
-  const label = friendlyLabel(param.name);
+  const label = labelOverride ?? friendlyLabel(param.name);
   const describedBy = `${id}-help${error ? ` ${id}-error` : ""}`;
   const border = error ? "border-danger" : "border-line-strong";
   const text = typeof value === "string" ? value : "";
@@ -54,7 +57,7 @@ export function Field({ param, value, error, commandId, onChange }: Props) {
     control = (
       <textarea id={id} value={text} rows={4} spellCheck={false} aria-describedby={describedBy} aria-invalid={!!error} onChange={(e) => onChange(e.target.value)} className={`${inputClass} ${border} font-mono text-[12px]`} />
     );
-  } else if (param.resolver && param.type === "string" && !param.secret && commandId) {
+  } else if (param.resolver && param.type === "string" && !param.secret && commandId !== undefined) {
     control = (
       <ResolverInput
         id={id}

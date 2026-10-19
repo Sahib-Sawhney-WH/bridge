@@ -25,7 +25,8 @@ type Props = {
   required: boolean;
   className: string;
   resolverId: string;
-  commandId: string;
+  /** Null for a field with no command, such as a runbook variable. */
+  commandId: string | null;
   onChange: (value: string) => void;
 };
 

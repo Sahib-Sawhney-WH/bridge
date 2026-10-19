@@ -12,7 +12,7 @@ export type ResolverState =
 const activeContextId = () => useBridge.getState().activeContext?.id ?? null;
 
 /** One field's options. Nothing loads until `ensure` (focus, open) or `load` (refresh, retry) is called. */
-export function useResolver(resolverId: string, commandId: string, contextId: string | null) {
+export function useResolver(resolverId: string, commandId: string | null, contextId: string | null) {
   const [state, setState] = useState<ResolverState>({ status: "idle" });
   // Mirrors state.status synchronously, so a focus right after a refresh doesn't load twice.
   const status = useRef<ResolverState["status"]>("idle");

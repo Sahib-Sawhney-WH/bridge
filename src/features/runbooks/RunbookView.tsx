@@ -1,0 +1,267 @@
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, BracketsCurly, Play, Trash, X } from "@phosphor-icons/react";
+import type { LoadedRunbook, RunbookStep } from "../../lib/schema";
+import { useBridge } from "../../lib/store";
+import { Preview } from "../form/Preview";
+import { RiskTag } from "../guardrails/RiskTag";
+import { MakeVariableDialog, type MakeTarget } from "./MakeVariableDialog";
+import { stepBuilt } from "./placeholders";
+import { useRunbook } from "./store";
+import { VariablePanel } from "./VariablePanel";
+import { deleteStep, literalText, moveStep, renameStep, setStopOnFailure, variableCandidates } from "./yamlEdit";
+
+/** Which control gets focus once the next save lands, so keyboard users stay on the step they moved. */
+type FocusAfter = { step: number; control: "up" | "down" | "title" } | { heading: true };
+
+const iconButton =
+  "flex items-center gap-1 rounded-ctl px-2 py-1 text-[12px] text-muted hover:bg-raised hover:text-fg disabled:cursor-not-allowed disabled:opacity-45";
+
+export function RunbookView() {
+  const open = useRunbook((s) => s.open);
+  const values = useRunbook((s) => s.values);
+  const saveError = useRunbook((s) => s.saveError);
+  const closeRunbook = useRunbook((s) => s.closeRunbook);
+  const [target, setTarget] = useState<MakeTarget | null>(null);
+  const [focusAfter, setFocusAfter] = useState<FocusAfter | null>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // Structural edits use the indexes on screen. Ignore a second one until the first is saved.
+  const pending = useRef(false);
+  const slug = open?.slug;
+
+  // A newly opened runbook takes focus, so Esc and Tab work from the start.
+  useEffect(() => {
+    if (slug) headingRef.current?.focus();
+  }, [slug]);
+
+  useEffect(() => {
+    if (!focusAfter) return;
+    setFocusAfter(null);
+    if ("heading" in focusAfter) {
+      headingRef.current?.focus();
+      return;
+    }
+    const li = listRef.current?.children[focusAfter.step];
+    if (!li) {
+      headingRef.current?.focus();
+      return;
+    }
+    const pick = (c: string) => li.querySelector<HTMLElement>(`[data-control="${c}"]:not(:disabled)`);
+    const other = focusAfter.control === "up" ? "down" : focusAfter.control === "down" ? "up" : "title";
+    (pick(focusAfter.control) ?? pick(other) ?? pick("title"))?.focus();
+  }, [focusAfter, open]);
+
+  if (!open) return null;
+  const rb = open.runbook;
+
+  const structural = async (change: (text: string) => string, next: FocusAfter) => {
+    if (pending.current) return;
+    pending.current = true;
+    try {
+      await useRunbook.getState().applyEdit(change);
+    } finally {
+      pending.current = false;
+    }
+    setFocusAfter(next);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    // A dialog or a combobox popup handles its own Esc; only a bare Esc leaves the runbook.
+    if (target !== null || (e.target as Element).closest?.('[role="dialog"]')) return;
+    const { modalOpen, paletteOpen } = useBridge.getState();
+    if (modalOpen || paletteOpen) return;
+    e.preventDefault();
+    closeRunbook();
+  };
+
+  return (
+    <section aria-label="Runbook" onKeyDown={onKeyDown} className="flex h-full flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-6">
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 ref={headingRef} tabIndex={-1} className="text-base leading-snug font-semibold text-fg">
+              {rb.name}
+            </h2>
+            {rb.description && <p className="mt-1 max-w-[65ch] whitespace-pre-line text-muted">{rb.description}</p>}
+          </div>
+          <button type="button" onClick={closeRunbook} aria-label="Close runbook" title="Close runbook (Esc)" className="rounded-ctl p-1 text-faint hover:bg-raised hover:text-muted">
+            <X size={16} weight="regular" aria-hidden />
+          </button>
+        </div>
+
+        {open.warnings.length > 0 && (
+          <ul aria-label="Warnings" className="mt-3 grid gap-1 text-[12px] text-warn">
+            {open.warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        )}
+        {saveError && (
+          <p role="alert" className="mt-3 text-[12px] text-danger">
+            {saveError}
+          </p>
+        )}
+
+        <div className="mt-6">
+          <VariablePanel runbook={rb} />
+        </div>
+
+        <h3 className="mt-6 mb-3 text-[12px] text-faint">Steps</h3>
+        {rb.steps.length === 0 ? (
+          <p className="text-muted">No steps yet. Use Add to runbook in the form or in history.</p>
+        ) : (
+          <ol ref={listRef} className="grid gap-4">
+            {rb.steps.map((step, i) => (
+              <StepItem
+                key={i}
+                index={i}
+                count={rb.steps.length}
+                step={step}
+                loaded={open}
+                values={values}
+                onMake={(element) => setTarget({ step: i, element })}
+                onMove={(to) => void structural((t) => moveStep(t, i, to), { step: to, control: to < i ? "up" : "down" })}
+                onDelete={() =>
+                  void structural(
+                    (t) => deleteStep(t, i),
+                    rb.steps.length > 1 ? { step: Math.min(i, rb.steps.length - 2), control: "title" } : { heading: true },
+                  )
+                }
+              />
+            ))}
+          </ol>
+        )}
+      </div>
+      <MakeVariableDialog
+        target={target}
+        onClose={(created) => {
+          const was = target;
+          setTarget(null);
+          if (created && was) setFocusAfter({ step: was.step, control: "title" });
+        }}
+      />
+    </section>
+  );
+}
+
+type StepProps = {
+  index: number;
+  count: number;
+  step: RunbookStep;
+  loaded: LoadedRunbook;
+  values: Record<string, string>;
+  onMake: (element: number) => void;
+  onMove: (to: number) => void;
+  onDelete: () => void;
+};
+
+function StepItem({ index, count, step, loaded, values, onMake, onMove, onDelete }: StepProps) {
+  const n = index + 1;
+  const headingId = `runbook-step-${n}`;
+  const info = loaded.steps[index];
+  const candidates = variableCandidates(loaded.runbook, index);
+  const stopOnFailure = step.stopOnFailure !== false;
+  const [draft, setDraft] = useState(step.title);
+
+  // A save (or a move) can change the title under this row.
+  useEffect(() => setDraft(step.title), [step.title]);
+
+  const commitTitle = () => {
+    const title = draft.replace(/\s+/g, " ").trim();
+    if (!title || title === step.title) {
+      setDraft(step.title);
+      return;
+    }
+    void useRunbook.getState().applyEdit((t) => renameStep(t, index, title));
+  };
+
+  return (
+    <li aria-labelledby={headingId} className="grid gap-2.5 rounded-ctl border border-line p-3">
+      <div className="flex items-center gap-3">
+        <span id={headingId} className="shrink-0 text-[12px] text-faint">
+          Step {n}
+        </span>
+        <input
+          data-control="title"
+          aria-label={`Step ${n} title`}
+          value={draft}
+          maxLength={200}
+          autoComplete="off"
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commitTitle}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitTitle();
+            } else if (e.key === "Escape" && draft !== step.title) {
+              // The first Esc undoes the typing; the next one leaves the runbook.
+              e.preventDefault();
+              setDraft(step.title);
+            }
+          }}
+          className="min-w-0 flex-1 rounded-ctl border border-transparent bg-transparent px-1.5 py-0.5 font-medium text-fg hover:border-line-strong focus:border-line-strong"
+        />
+        {info && <RiskTag risk={info.risk} />}
+      </div>
+
+      <Preview built={stepBuilt(step, loaded.runbook, values)} />
+
+      {candidates.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[12px] text-muted">Make a variable:</span>
+          {candidates.map((j) => {
+            const value = literalText(step.argv[j] ?? "");
+            return (
+              <button
+                key={j}
+                type="button"
+                onClick={() => onMake(j)}
+                aria-label={`Make ${value} a variable`}
+                title={`Make ${value} a variable`}
+                className="flex max-w-[24ch] items-center gap-1 rounded-ctl border border-line-strong px-1.5 py-0.5 font-mono text-[12px] text-fg hover:border-accent/60"
+              >
+                <BracketsCurly size={12} weight="regular" aria-hidden className="shrink-0 text-faint" />
+                <span className="truncate">{value}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-1">
+        <button type="button" data-control="up" disabled={index === 0} onClick={() => onMove(index - 1)} className={iconButton}>
+          <ArrowUp size={14} weight="regular" aria-hidden />
+          Move up
+        </button>
+        <button type="button" data-control="down" disabled={index === count - 1} onClick={() => onMove(index + 1)} className={iconButton}>
+          <ArrowDown size={14} weight="regular" aria-hidden />
+          Move down
+        </button>
+        <label className="ml-2 flex items-center gap-1.5 text-[12px] text-fg">
+          <input
+            type="checkbox"
+            checked={stopOnFailure}
+            onChange={(e) => {
+              // Read now: the edit runs later, after React has reset this controlled box.
+              const on = e.target.checked;
+              void useRunbook.getState().applyEdit((t) => setStopOnFailure(t, index, on));
+            }}
+            className="accent-accent"
+          />
+          Stop if this step fails
+        </label>
+        <span className="flex-1" />
+        <button type="button" onClick={onDelete} className={`${iconButton} hover:text-danger`}>
+          <Trash size={14} weight="regular" aria-hidden />
+          Delete step
+        </button>
+        {/* Wired to the gate and the terminal in Task 9. */}
+        <button type="button" disabled className="flex items-center gap-1.5 rounded-ctl bg-accent px-3 py-1 text-[12px] font-medium text-on-accent disabled:cursor-not-allowed disabled:opacity-45">
+          <Play size={12} weight="regular" aria-hidden />
+          Run
+        </button>
+      </div>
+    </li>
+  );
+}

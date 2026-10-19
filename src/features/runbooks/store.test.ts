@@ -97,3 +97,30 @@ test("onSaved fires on a successful save only", async () => {
   expect(saved).toHaveBeenCalledTimes(1);
   useRunbook.getState().setOnSaved(null);
 });
+
+test("an edit queued for one runbook is skipped when another is open when it runs", async () => {
+  let finish: (v: LoadedRunbook) => void = () => {};
+  save.mockImplementationOnce(() => new Promise<LoadedRunbook>((r) => (finish = r)));
+  const first = useRunbook.getState().applyEdit((t) => t + "1");
+  await new Promise((r) => setTimeout(r, 0)); // the first save is now in flight
+  const second = useRunbook.getState().applyEdit((t) => t + "2"); // queued for "r"
+  useRunbook.setState({ open: { ...loaded("other", 7), slug: "other" } });
+  finish(loaded("a b1", 2));
+  await Promise.all([first, second]);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(useRunbook.getState().open?.text).toBe("other");
+});
+
+test("an edit queued with no runbook open does nothing once one opens", async () => {
+  let finish: (v: LoadedRunbook) => void = () => {};
+  save.mockImplementationOnce(() => new Promise<LoadedRunbook>((r) => (finish = r)));
+  const first = useRunbook.getState().applyEdit((t) => t + "1");
+  await new Promise((r) => setTimeout(r, 0));
+  useRunbook.getState().closeRunbook();
+  const second = useRunbook.getState().applyEdit((t) => t + "2"); // queued with nothing open
+  useRunbook.setState({ open: { ...loaded("fresh", 9), slug: "new" } });
+  finish(loaded("a b1", 2));
+  await Promise.all([first, second]);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(useRunbook.getState().open?.text).toBe("fresh");
+});

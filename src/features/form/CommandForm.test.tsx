@@ -227,6 +227,15 @@ test("Ctrl+Enter starts nothing while a context menu or dialog is open", async (
   expect(run).not.toHaveBeenCalled();
 });
 
+test("Ctrl+Enter starts nothing while a runbook covers the form", async () => {
+  useBridge.setState({ values: filled });
+  useRunbook.setState({ open: { slug: "r", text: "", runbook: { name: "R", variables: {}, steps: [] }, steps: [], warnings: [], modified: 1 } });
+  await act(() => runCurrentCommand());
+  useRunbook.getState().closeRunbook();
+  expect(runGate).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+});
+
 test("nothing runs if a context dialog opened while the gate was being checked", async () => {
   const resolve = deferredGate();
   useBridge.setState({ values: filled });

@@ -33,6 +33,8 @@ export async function runCurrentCommand(): Promise<void> {
   const { command, values, asTable, run, paletteOpen, modalOpen, confirm } = useBridge.getState();
   // While the palette or a context menu or dialog is open, the form's preview is behind it; never run unseen.
   if (!command || paletteOpen || modalOpen || run?.status === "running") return;
+  // An open runbook covers the form, so its command is out of sight.
+  if (useRunbook.getState().open) return;
   // The PROD dialog is open: only its own Run button may start this run.
   if (confirm?.kind === "typeName") return;
   if (Object.keys(validate(command, values)).length) return;
@@ -42,6 +44,7 @@ export async function runCurrentCommand(): Promise<void> {
     built,
     commandId: command.id,
     isCurrent: () => {
+      if (useRunbook.getState().open) return false;
       const now = useBridge.getState();
       if (now.command?.id !== command.id) return false;
       const argv = buildCommand(now.command, now.values, { asTable: now.asTable }).argv;

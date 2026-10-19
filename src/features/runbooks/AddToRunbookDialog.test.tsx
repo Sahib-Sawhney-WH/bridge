@@ -122,3 +122,22 @@ test("a stale save on the open runbook shows its message too", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("This runbook changed on disk.");
   expect(m.save).toHaveBeenCalledTimes(1);
 });
+
+test("adding to the open runbook fails when another runbook replaces it first", async () => {
+  useRunbook.setState({ open: loaded(TEXT, 10) });
+  let finish: (v: LoadedRunbook) => void = () => {};
+  m.save.mockImplementationOnce(() => new Promise<LoadedRunbook>((r) => (finish = r)));
+  // An earlier edit is still saving, so the dialog's edit waits in the queue.
+  const earlier = useRunbook.getState().applyEdit((t) => t + "# earlier\n");
+  mount();
+  act(() => useRunbook.getState().startCapture(capture));
+  await userEvent.click(await screen.findByRole("button", { name: /^R/ }));
+  act(() => useRunbook.setState({ open: { ...loaded("name: Other\nsteps: []\n", 3, file("Other", 0)), slug: "other" } }));
+  await act(async () => {
+    finish(loaded(TEXT, 11));
+    await earlier;
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent("The runbook was closed.");
+  expect(screen.queryByText(/^Added to/)).not.toBeInTheDocument();
+  expect(m.save).toHaveBeenCalledTimes(1);
+});

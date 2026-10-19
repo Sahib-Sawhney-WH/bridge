@@ -4,6 +4,8 @@ import { ipc } from "../../lib/ipc";
 import { useBridge } from "../../lib/store";
 import { openCommand } from "../palette/openCommand";
 import { recentCommands } from "../palette/search";
+import { RunbookView } from "../runbooks/RunbookView";
+import { useRunbook } from "../runbooks/store";
 import { CommandForm } from "./CommandForm";
 
 export function FormPane() {
@@ -12,6 +14,9 @@ export function FormPane() {
   const queryClient = useQueryClient();
   const index = useQuery({ queryKey: ["index"], queryFn: ipc.searchIndex, staleTime: Infinity });
   const history = useQuery({ queryKey: ["history", ""], queryFn: () => ipc.listHistory(null, 50) });
+  const runbookOpen = useRunbook((s) => s.open !== null);
+  // An open runbook takes the pane; closing it (Esc) brings back the form as it was.
+  if (runbookOpen) return <RunbookView />;
   if (command) return <CommandForm />;
   const recent = recentCommands(history.data ?? [], index.data ?? [], 5);
   return (

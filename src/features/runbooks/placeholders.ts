@@ -148,10 +148,15 @@ export function sameVariable(a: RunbookVariable, b: RunbookVariable): boolean {
 }
 
 /** "--vault-name" → "vault_name", then `_2`, `_3` while reserved or taken by a different definition. */
-export function variableNameFor(flag: string, rb: RunbookFile, def: RunbookVariable): string {
+/** "--vault-name" → "vault_name": a valid name before any `_2` suffix (36 characters at most). */
+export function flagBase(flag: string): string {
   let base = flag.replace(/^-+/, "").toLowerCase().replace(/[^a-z0-9_]/g, "_");
   if (!/^[a-z]/.test(base)) base = `v_${base}`;
-  base = base.slice(0, 36);
+  return base.slice(0, 36);
+}
+
+export function variableNameFor(flag: string, rb: RunbookFile, def: RunbookVariable): string {
+  const base = flagBase(flag);
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : `${base}_${n}`;
     if (RESERVED.includes(name)) continue;

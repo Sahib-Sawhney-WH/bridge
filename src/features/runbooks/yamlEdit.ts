@@ -140,7 +140,8 @@ function hasVar(element: string): boolean {
   }
 }
 
-function literalText(element: string): string {
+/** The text a placeholder-free element stands for (`$${` read as `${`). */
+export function literalText(element: string): string {
   return parts(element)
     .map((p) => ("lit" in p ? p.lit : ""))
     .join("");
@@ -158,6 +159,10 @@ export function variableCandidates(rb: RunbookFile, step: number): number[] {
   return out;
 }
 
+export const NAME_RULE = "Use lowercase letters, digits and _ for the name, starting with a letter (40 characters at most).";
+export const NAME_RESERVED = "This name is reserved. Pick another.";
+export const nameTaken = (name: string) => `There is already a variable named ${name}.`;
+
 export function makeVariable(
   text: string,
   step: number,
@@ -166,10 +171,10 @@ export function makeVariable(
 ): string {
   const rb = parse(text) as RunbookFile;
   if (!isValidName(def.name)) {
-    throw new Error("Use lowercase letters, digits and _ for the name, starting with a letter (40 characters at most).");
+    throw new Error(NAME_RULE);
   }
-  if (RESERVED.includes(def.name)) throw new Error(`"${def.name}" is a reserved name. Pick another.`);
-  if (rb.variables && Object.hasOwn(rb.variables, def.name)) throw new Error(`There is already a variable named ${def.name}.`);
+  if (RESERVED.includes(def.name)) throw new Error(NAME_RESERVED);
+  if (rb.variables && Object.hasOwn(rb.variables, def.name)) throw new Error(nameTaken(def.name));
   const clicked = rb.steps[step]?.argv[element];
   if (clicked === undefined || !variableCandidates(rb, step).includes(element)) return text;
   const targets: [number, number][] = [];

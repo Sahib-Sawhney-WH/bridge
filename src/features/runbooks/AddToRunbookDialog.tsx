@@ -83,7 +83,9 @@ function Body({ capture }: { capture: Capture }) {
           return addStep(text, planCapture(latest.runbook, capture));
         });
         const { saveError, open } = useRunbook.getState();
-        if (saveError || !open) throw new Error(saveError ?? "The runbook was closed.");
+        if (saveError) throw new Error(saveError);
+        // The edit is skipped when another runbook was opened meanwhile; only this one counts.
+        if (open?.slug !== slug) throw new Error("The runbook was closed.");
         setAdded({ slug, name: open.runbook.name, step: open.runbook.steps.length });
       } else {
         setAdded(await addDirect(await ipc.getRunbook(slug)));

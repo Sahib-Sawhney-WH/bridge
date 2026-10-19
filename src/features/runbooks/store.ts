@@ -74,10 +74,12 @@ export const useRunbook = create<RunbookState>((set, get) => ({
 
   applyEdit: (change) => {
     const mine = epoch;
+    // The edit belongs to the runbook open now. If another one (or none) is open when it runs, skip it.
+    const slug = get().open?.slug;
     const run = async () => {
       if (mine !== epoch) return; // an earlier edit failed and dropped the queue
       const current = get().open;
-      if (!current) return;
+      if (!current || current.slug !== slug) return;
       // A save that finishes after the runbook was closed or swapped must not touch the new state.
       const stillOpen = () => get().open?.slug === current.slug;
       try {
