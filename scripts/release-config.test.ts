@@ -9,7 +9,7 @@ test("no sign mode: unsigned, one warning line, empty overlay", () => {
 });
 
 test("signtool uses the thumbprint, sha256 and RFC 3161 timestamps", () => {
-  const p = releasePlan({ BRIDGE_SIGN_MODE: "signtool", BRIDGE_CERT_THUMBPRINT: "A1B1A2B2A3B3A4B4A5B5A6B6A7B7A8B8A9B9A0B0" });
+  const p = releasePlan({ BRIDGE_SIGN_MODE: "signtool", BRIDGE_CERT_THUMBPRINT: "A1B1A2B2A3B3A4B4A5B5A6B6A7B7A8B8A9B9A0B0", BRIDGE_MSIX_PUBLISHER: "CN=Contoso" });
   expect(p.overlay).toEqual({
     bundle: {
       windows: {
@@ -26,7 +26,7 @@ test("signtool uses the thumbprint, sha256 and RFC 3161 timestamps", () => {
 test("signtool honours a custom timestamp address", () => {
   const p = releasePlan({
     BRIDGE_SIGN_MODE: "signtool",
-    BRIDGE_CERT_THUMBPRINT: "A1B1A2B2A3B3A4B4A5B5A6B6A7B7A8B8A9B9A0B0",
+    BRIDGE_CERT_THUMBPRINT: "A1B1A2B2A3B3A4B4A5B5A6B6A7B7A8B8A9B9A0B0", BRIDGE_MSIX_PUBLISHER: "CN=Contoso",
     BRIDGE_TIMESTAMP_URL: " http://ts.example.com ",
   });
   expect(JSON.stringify(p.overlay)).toContain('"timestampUrl":"http://ts.example.com"');
@@ -38,12 +38,16 @@ test("signtool without a valid thumbprint fails", () => {
 });
 
 test("trusted-signing uses artifact-signing-cli in object form", () => {
-  const p = releasePlan({ BRIDGE_SIGN_MODE: "trusted-signing", BRIDGE_TS_ENDPOINT: "https://wus2.codesigning.azure.net", BRIDGE_TS_ACCOUNT: "contoso", BRIDGE_TS_PROFILE: "bridge" });
+  const p = releasePlan({ BRIDGE_SIGN_MODE: "trusted-signing", BRIDGE_TS_ENDPOINT: "https://wus2.codesigning.azure.net", BRIDGE_TS_ACCOUNT: "contoso", BRIDGE_TS_PROFILE: "bridge", BRIDGE_MSIX_PUBLISHER: "CN=Contoso" });
   expect(p.overlay).toEqual({ bundle: { windows: { signCommand: { cmd: "artifact-signing-cli", args: ["-e", "https://wus2.codesigning.azure.net", "-a", "contoso", "-c", "bridge", "-d", "Bridge", "%1"] } } } });
 });
 
 test("trusted-signing names the missing variable", () => {
-  expect(() => releasePlan({ BRIDGE_SIGN_MODE: "trusted-signing", BRIDGE_TS_ENDPOINT: "https://x", BRIDGE_TS_ACCOUNT: "a" })).toThrow("Set BRIDGE_TS_PROFILE for trusted-signing.");
+  expect(() => releasePlan({ BRIDGE_SIGN_MODE: "trusted-signing", BRIDGE_TS_ENDPOINT: "https://x", BRIDGE_TS_ACCOUNT: "a", BRIDGE_MSIX_PUBLISHER: "CN=Contoso" })).toThrow("Set BRIDGE_TS_PROFILE for trusted-signing.");
+});
+
+test("a signed build needs the MSIX publisher", () => {
+  expect(() => releasePlan({ BRIDGE_SIGN_MODE: "signtool", BRIDGE_CERT_THUMBPRINT: "A1B1A2B2A3B3A4B4A5B5A6B6A7B7A8B8A9B9A0B0" })).toThrow("BRIDGE_MSIX_PUBLISHER");
 });
 
 test("an unknown mode fails", () => {
@@ -64,7 +68,7 @@ test("update artifacts need both keys", () => {
 
 test("signing and update overlays merge under bundle", () => {
   const p = releasePlan({
-    BRIDGE_SIGN_MODE: "signtool", BRIDGE_CERT_THUMBPRINT: "A1B1A2B2A3B3A4B4A5B5A6B6A7B7A8B8A9B9A0B0",
+    BRIDGE_SIGN_MODE: "signtool", BRIDGE_CERT_THUMBPRINT: "A1B1A2B2A3B3A4B4A5B5A6B6A7B7A8B8A9B9A0B0", BRIDGE_MSIX_PUBLISHER: "CN=Contoso",
     TAURI_SIGNING_PRIVATE_KEY: "PRIVATE", BRIDGE_UPDATER_PUBKEY: "PUBLIC",
   });
   const bundle = p.overlay.bundle as Record<string, unknown>;
@@ -78,7 +82,7 @@ test("blank values count as unset", () => {
 
 test("no secret ever reaches the overlay", () => {
   const env = {
-    BRIDGE_SIGN_MODE: "trusted-signing", BRIDGE_TS_ENDPOINT: "https://x", BRIDGE_TS_ACCOUNT: "a", BRIDGE_TS_PROFILE: "p",
+    BRIDGE_SIGN_MODE: "trusted-signing", BRIDGE_TS_ENDPOINT: "https://x", BRIDGE_TS_ACCOUNT: "a", BRIDGE_TS_PROFILE: "p", BRIDGE_MSIX_PUBLISHER: "CN=Contoso",
     AZURE_CLIENT_SECRET: "S3CRET-1", TAURI_SIGNING_PRIVATE_KEY: "S3CRET-2", TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "S3CRET-3", BRIDGE_UPDATER_PUBKEY: "PUBLIC",
   };
   expect(JSON.stringify(releasePlan(env).overlay)).not.toMatch(/S3CRET/);

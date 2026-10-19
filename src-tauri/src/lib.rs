@@ -23,8 +23,15 @@ use catalog::service::CatalogService;
 use tauri::{Emitter, Manager};
 
 /// `BRIDGE_FAKE_RUNNER=1` (e2e only): fixture catalog and an echo "CLI".
+/// Compiled out of release builds, so an installed Bridge can never swap in the echo binary.
+#[cfg(any(debug_assertions, feature = "dev-bins"))]
 pub fn fake_mode() -> bool {
     std::env::var("BRIDGE_FAKE_RUNNER").is_ok_and(|v| v == "1")
+}
+
+#[cfg(not(any(debug_assertions, feature = "dev-bins")))]
+pub fn fake_mode() -> bool {
+    false
 }
 
 /// Dev builds read straight from the repo; release builds from bundled resources.

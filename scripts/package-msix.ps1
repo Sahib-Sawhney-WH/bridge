@@ -13,6 +13,7 @@ $version = "$($conf.version).0"
 $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
 function Find-SdkTool([string]$name) {
     $found = Get-ChildItem -Path (Join-Path $kits "*\x64\$name") -ErrorAction SilentlyContinue |
+        Where-Object { (Split-Path (Split-Path $_.DirectoryName -Parent) -Leaf) -match '^\d+(\.\d+){1,3}$' } |
         Sort-Object { [version](Split-Path (Split-Path $_.DirectoryName -Parent) -Leaf) } -Descending |
         Select-Object -First 1
     if (-not $found) { throw 'Install the Windows 10/11 SDK to build the MSIX.' }
@@ -45,7 +46,8 @@ foreach ($icon in 'StoreLogo.png', 'Square44x44Logo.png', 'Square150x150Logo.png
     Copy-Item (Join-Path $tauri "icons\$icon") $assets
 }
 
-$publisher = $env:BRIDGE_MSIX_PUBLISHER
+function Get-Env([string]$name) { $v = [Environment]::GetEnvironmentVariable($name); if ($null -eq $v) { '' } else { $v.Trim() } }
+$publisher = Get-Env 'BRIDGE_MSIX_PUBLISHER'
 if ([string]::IsNullOrWhiteSpace($publisher)) { $publisher = 'CN=Bridge Dev' }
 $manifest = Get-Content (Join-Path $root 'packaging\msix\AppxManifest.xml') -Raw -Encoding UTF8
 $manifest = $manifest.Replace('{{VERSION}}', [Security.SecurityElement]::Escape($version)).Replace('{{PUBLISHER}}', [Security.SecurityElement]::Escape($publisher))
@@ -59,14 +61,14 @@ if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed with exit code $LASTEXITCODE."
 
 switch ($SignMode) {
     'signtool' {
-        $ts = $env:BRIDGE_TIMESTAMP_URL
+        $ts = Get-Env 'BRIDGE_TIMESTAMP_URL'
         if ([string]::IsNullOrWhiteSpace($ts)) { $ts = 'http://timestamp.digicert.com' }
-        & $signtool sign /fd sha256 /sha1 $env:BRIDGE_CERT_THUMBPRINT /tr $ts /td sha256 $msix
+        & $signtool sign /fd sha256 /sha1 (Get-Env 'BRIDGE_CERT_THUMBPRINT') /tr $ts /td sha256 $msix
         if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE." }
     }
     'trusted-signing' {
         # artifact-signing-cli reads AZURE_CLIENT_ID/SECRET/TENANT_ID itself.
-        & artifact-signing-cli -e $env:BRIDGE_TS_ENDPOINT -a $env:BRIDGE_TS_ACCOUNT -c $env:BRIDGE_TS_PROFILE -d Bridge $msix
+        & artifact-signing-cli -e (Get-Env 'BRIDGE_TS_ENDPOINT') -a (Get-Env 'BRIDGE_TS_ACCOUNT') -c (Get-Env 'BRIDGE_TS_PROFILE') -d Bridge $msix
         if ($LASTEXITCODE -ne 0) { throw "artifact-signing-cli failed with exit code $LASTEXITCODE." }
     }
 }

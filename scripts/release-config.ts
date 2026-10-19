@@ -78,6 +78,9 @@ export function releasePlan(env: Env): ReleasePlan {
   if (signMode === "none") warnings.push("Unsigned build: set BRIDGE_SIGN_MODE to sign it.");
 
   let overlay = signingOverlay(signMode, env);
+  if (signMode !== "none" && get(env, "BRIDGE_MSIX_PUBLISHER") === "") {
+    throw new Error("Set BRIDGE_MSIX_PUBLISHER to the signing certificate's subject, or the MSIX won't install.");
+  }
 
   const hasKey = get(env, "TAURI_SIGNING_PRIVATE_KEY") !== "";
   const hasPub = get(env, "BRIDGE_UPDATER_PUBKEY") !== "";

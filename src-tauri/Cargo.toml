@@ -15,10 +15,16 @@ path = "src/main.rs"
 [[bin]]
 name = "fake-cli"
 path = "src/bin/fake_cli.rs"
+required-features = ["dev-bins"]
 
 [[bin]]
 name = "catalog-build"
 path = "src/bin/catalog_build.rs"
+required-features = ["dev-bins"]
+
+[features]
+# Test and tooling binaries (fake-cli, catalog-build). Never part of a release bundle.
+dev-bins = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

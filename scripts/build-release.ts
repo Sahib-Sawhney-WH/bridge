@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,14 +22,20 @@ writeFileSync(overlayPath, JSON.stringify(plan.overlay));
 
 // Node runs the Tauri CLI directly (no shell), so paths with spaces are safe.
 const tauriCli = join(root, "node_modules", "@tauri-apps", "cli", "tauri.js");
-const build = spawnSync(process.execPath, [tauriCli, "build", "--config", overlayPath], { cwd: root, stdio: "inherit" });
-if (build.status !== 0) process.exit(build.status ?? 1);
+function finish(r: ReturnType<typeof spawnSync>): void {
+  if (r.status === 0) return;
+  if (r.error) console.error(r.error.message);
+  rmSync(dir, { recursive: true, force: true });
+  process.exit(r.status ?? 1);
+}
+
+finish(spawnSync(process.execPath, [tauriCli, "build", "--config", overlayPath], { cwd: root, stdio: "inherit" }));
 
 if (process.platform === "win32") {
-  const msix = spawnSync(
+  finish(spawnSync(
     "powershell",
     ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts", "package-msix.ps1"), "-SignMode", plan.signMode],
     { cwd: root, stdio: "inherit" },
-  );
-  if (msix.status !== 0) process.exit(msix.status ?? 1);
+  ));
 }
+rmSync(dir, { recursive: true, force: true });
