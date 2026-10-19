@@ -58,6 +58,7 @@ export function Field({ param, value, error, commandId, onChange }: Props) {
     control = (
       <ResolverInput
         id={id}
+        label={label}
         value={text}
         describedBy={describedBy}
         invalid={!!error}

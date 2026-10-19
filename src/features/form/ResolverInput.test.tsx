@@ -17,8 +17,8 @@ const param: ParamSchema = {
   help: "Name of resource group.", resolver: "resource-group",
 };
 
-function Harness() {
-  const [value, setValue] = useState("");
+function Harness({ initial = "" }: { initial?: string }) {
+  const [value, setValue] = useState(initial);
   return (
     <>
       <Field param={param} value={value} commandId="az group delete" onChange={(v) => setValue(String(v))} />
@@ -31,6 +31,12 @@ const ctx = (id: string): Context => ({
   id, name: id, production: false, azConfigDir: null, pacProfile: null, pacEnvironment: null, createdAt: 0,
 });
 const combo = () => screen.getByRole("combobox", { name: "Resource group" });
+/** The one polite live region that announces loading, empty and error states. */
+const live = () => {
+  const el = document.querySelector<HTMLElement>('[aria-live="polite"]');
+  if (!el) throw new Error("no live region");
+  return el;
+};
 
 beforeEach(() => {
   resolve.mockClear();
@@ -75,6 +81,7 @@ test("typing filters the options, and any value can be typed", async () => {
   await userEvent.type(combo(), "rg-not-listed");
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   expect(screen.queryByText("Nothing found. Type a value.")).not.toBeInTheDocument();
+  expect(combo()).toHaveAttribute("aria-expanded", "false");
   expect(screen.getByTestId("value")).toHaveTextContent("rg-not-listed");
 });
 
@@ -102,37 +109,48 @@ test("loading shows a quiet skeleton row", async () => {
   let release: (r: ResolveResult) => void = () => {};
   resolve.mockImplementationOnce(() => new Promise<ResolveResult>((r) => { release = r; }));
   render(<Harness />);
+  expect(live()).toHaveTextContent("");
   await userEvent.click(combo());
-  expect(await screen.findByText("Loading options")).toBeInTheDocument();
+  await waitFor(() => expect(live()).toHaveTextContent("Loading options"));
   expect(combo()).toHaveAttribute("aria-busy", "true");
+  // The loading popup is visible, so the combobox says it's expanded and what it controls.
+  expect(combo()).toHaveAttribute("aria-expanded", "true");
+  const controls = combo().getAttribute("aria-controls");
+  expect(controls).toBeTruthy();
+  expect(document.getElementById(controls ?? "")).toBeInTheDocument();
   await act(async () => release({ options: [{ value: "rg-z" }] }));
   expect(await screen.findByRole("option", { name: /rg-z/ })).toBeInTheDocument();
+  expect(live()).toHaveTextContent("");
 });
 
 test("an error shows inline with a Retry that skips the cache", async () => {
   result = { options: [], error: "az is not installed" };
   render(<Harness />);
   await userEvent.click(combo());
-  expect(await screen.findByText("Couldn't load: az is not installed")).toBeInTheDocument();
+  await waitFor(() => expect(live()).toHaveTextContent("Couldn't load: az is not installed"));
+  expect(screen.getAllByText("Couldn't load: az is not installed").length).toBeGreaterThan(0);
   result = { options: [{ value: "rg-a" }] };
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(resolve).toHaveBeenLastCalledWith("resource-group", "az group delete", true));
   expect(await screen.findByRole("option", { name: /rg-a/ })).toBeInTheDocument();
   expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
+  expect(live()).toHaveTextContent("");
 });
 
 test("an IPC failure is shown the same way", async () => {
   resolve.mockImplementationOnce(() => Promise.reject("boom"));
   render(<Harness />);
   await userEvent.click(combo());
-  expect(await screen.findByText("Couldn't load: boom")).toBeInTheDocument();
+  await waitFor(() => expect(live()).toHaveTextContent("Couldn't load: boom"));
 });
 
 test("an empty list says so and still takes typing", async () => {
   result = { options: [] };
   render(<Harness />);
   await userEvent.click(combo());
-  expect(await screen.findByText("Nothing found. Type a value.")).toBeInTheDocument();
+  await waitFor(() => expect(live()).toHaveTextContent("Nothing found. Type a value."));
+  expect(screen.getAllByText("Nothing found. Type a value.").length).toBeGreaterThan(0);
+  expect(combo()).toHaveAttribute("aria-expanded", "true");
   await userEvent.type(combo(), "rg-x");
   expect(screen.getByTestId("value")).toHaveTextContent("rg-x");
 });
@@ -141,7 +159,7 @@ test("refresh reloads past the cache", async () => {
   render(<Harness />);
   await userEvent.click(combo());
   await screen.findByRole("option", { name: /rg-a/ });
-  await userEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+  await userEvent.click(screen.getByRole("button", { name: "Refresh Resource group list" }));
   await waitFor(() => expect(resolve).toHaveBeenLastCalledWith("resource-group", "az group delete", true));
   expect(resolve).toHaveBeenCalledTimes(2);
   expect(combo()).toHaveFocus();
@@ -174,4 +192,35 @@ test("an answer that arrives after a context switch is dropped, and the next ope
   await waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
   expect(await screen.findByRole("option", { name: /rg-new-tenant/ })).toBeInTheDocument();
   expect(screen.queryByRole("option", { name: /rg-old-tenant/ })).not.toBeInTheDocument();
+});
+
+test("a pre-filled value still lists every option when you open the field", async () => {
+  render(<Harness initial="rg-b" />);
+  await userEvent.click(combo());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+});
+
+test("a pre-filled value that matches nothing still lists every option on open", async () => {
+  render(<Harness initial="rg-from-another-tenant" />);
+  await userEvent.click(combo());
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+});
+
+test("after a pick, reopening lists every option, and typing then filters", async () => {
+  render(<Harness />);
+  await userEvent.click(combo());
+  await userEvent.click(await screen.findByRole("option", { name: /rg-c/ }));
+  expect(screen.getByTestId("value")).toHaveTextContent("rg-c");
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  await userEvent.keyboard("{ArrowDown}");
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+  await userEvent.keyboard("{Backspace}{Backspace}{Backspace}{Backspace}a");
+  expect(screen.getByTestId("value")).toHaveTextContent("a");
+  // "a" matches rg-a and Bravo (rg-b), not rg-c.
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+});
+
+test("each refresh button is named for its field", async () => {
+  render(<Harness />);
+  expect(screen.getByRole("button", { name: "Refresh Resource group list" })).toBeInTheDocument();
 });

@@ -17,6 +17,8 @@ export function filterOptions(options: ResolverOption[], text: string): Resolver
 
 type Props = {
   id: string;
+  /** The field's friendly label, used to name the refresh button. */
+  label: string;
   value: string;
   describedBy: string;
   invalid: boolean;
@@ -27,22 +29,36 @@ type Props = {
   onChange: (value: string) => void;
 };
 
-export function ResolverInput({ id, value, describedBy, invalid, required, className, resolverId, commandId, onChange }: Props) {
+export function ResolverInput({ id, label, value, describedBy, invalid, required, className, resolverId, commandId, onChange }: Props) {
   const contextId = useBridge((s) => s.activeContext?.id ?? null);
   const { state, load, ensure } = useResolver(resolverId, commandId, contextId);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
+  // Filter only by what you typed since the list opened. A pre-filled or picked value is not a
+  // search: opening the field must still list every option.
+  const [typed, setTyped] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = `${id}-options`;
+  const popupId = `${id}-popup`;
   const errorId = `${id}-load-error`;
 
-  const options = state.status === "ready" ? filterOptions(state.options, value) : [];
+  const options = state.status === "ready" ? (typed ? filterOptions(state.options, value) : state.options) : [];
   const showList = open && options.length > 0;
   const showLoading = open && state.status === "loading";
   const showEmpty = open && state.status === "ready" && state.options.length === 0;
+  const popupVisible = showList || showLoading || showEmpty;
+  // Announced politely. Not role="status": the status strip owns that role.
+  const announcement = showLoading
+    ? "Loading options"
+    : showEmpty
+      ? "Nothing found. Type a value."
+      : state.status === "error"
+        ? `Couldn't load: ${state.error}`
+        : "";
 
   const show = () => {
     setOpen(true);
+    setTyped(false);
     ensure();
   };
   const close = () => {
@@ -51,11 +67,13 @@ export function ResolverInput({ id, value, describedBy, invalid, required, class
   };
   const pick = (o: ResolverOption) => {
     onChange(o.value);
+    setTyped(false);
     close();
   };
   const refresh = () => {
     void load(true);
     setOpen(true);
+    setTyped(false);
     inputRef.current?.focus();
   };
 
@@ -77,7 +95,7 @@ export function ResolverInput({ id, value, describedBy, invalid, required, class
         e.preventDefault();
         pick(o);
       }
-    } else if (key === "Escape" && (showList || showLoading || showEmpty)) {
+    } else if (key === "Escape" && popupVisible) {
       e.preventDefault();
       e.stopPropagation();
       close();
@@ -92,8 +110,8 @@ export function ResolverInput({ id, value, describedBy, invalid, required, class
           id={id}
           value={value}
           role="combobox"
-          aria-expanded={showList}
-          aria-controls={showList ? listId : undefined}
+          aria-expanded={popupVisible}
+          aria-controls={showList ? listId : popupVisible ? popupId : undefined}
           aria-autocomplete="list"
           aria-activedescendant={showList && active >= 0 ? `${id}-option-${active}` : undefined}
           aria-busy={state.status === "loading" || undefined}
@@ -118,6 +136,7 @@ export function ResolverInput({ id, value, describedBy, invalid, required, class
           onChange={(e) => {
             onChange(e.target.value);
             setOpen(true);
+            setTyped(true);
             setActive(-1);
           }}
           onKeyDown={onKeyDown}
@@ -126,21 +145,21 @@ export function ResolverInput({ id, value, describedBy, invalid, required, class
         <button
           type="button"
           onClick={refresh}
-          aria-label="Refresh list"
-          title="Refresh list"
+          aria-label={`Refresh ${label} list`}
+          title={`Refresh ${label} list`}
           className="absolute top-1/2 right-2 -translate-y-1/2 rounded-ctl text-faint hover:text-muted"
         >
           <ArrowClockwise size={16} weight="regular" className={state.status === "loading" ? "motion-safe:animate-spin" : undefined} />
         </button>
-        {(showList || showLoading || showEmpty) && (
-          <div className="absolute top-full right-0 left-0 z-20 mt-1 max-h-60 overflow-y-auto rounded-ctl border border-line-strong bg-raised py-1 shadow-pop">
+        {popupVisible && (
+          <div id={popupId} className="absolute top-full right-0 left-0 z-20 mt-1 max-h-60 overflow-y-auto rounded-ctl border border-line-strong bg-raised py-1 shadow-pop">
             {showLoading && (
-              <div className="px-2.5 py-2">
-                <span className="sr-only">Loading options</span>
-                <div aria-hidden className="h-3 w-2/3 rounded-sm bg-line motion-safe:animate-pulse" />
+              <div aria-hidden className="px-2.5 py-2">
+                <div className="h-3 w-2/3 rounded-sm bg-line motion-safe:animate-pulse" />
               </div>
             )}
-            {showEmpty && <p className="px-2.5 py-1.5 text-muted">Nothing found. Type a value.</p>}
+            {/* aria-hidden: the live region below says this; screen readers shouldn't hear it twice. */}
+            {showEmpty && <p aria-hidden className="px-2.5 py-1.5 text-muted">Nothing found. Type a value.</p>}
             {showList && (
               <ul id={listId} role="listbox">
                 {options.map((o, i) => (
@@ -163,6 +182,8 @@ export function ResolverInput({ id, value, describedBy, invalid, required, class
           </div>
         )}
       </div>
+      {/* Always mounted so screen readers pick up each change (WCAG 4.1.3). */}
+      <p aria-live="polite" className="sr-only">{announcement}</p>
       {state.status === "error" && (
         <p id={errorId} className="flex items-baseline gap-2 text-[12px] text-danger">
           <span className="min-w-0">Couldn't load: {state.error}</span>
