@@ -28,6 +28,8 @@ pub struct ParamOverlay {
     pub secret: Option<bool>,
     pub help: Option<String>,
     pub group: Option<String>,
+    /// A resolver id, chosen explicitly. Kept only when that resolver is loaded (see `resolvers::assign`).
+    pub resolver: Option<String>,
 }
 
 /// Every `*.yaml` in `dir`, as (file name, parsed overlay). A missing dir is not an error.
@@ -71,6 +73,9 @@ pub fn apply(commands: &mut [CommandSchema], overlays: &[(String, OverlayFile)])
                 if let Some(g) = &po.group {
                     p.group = Some(g.clone());
                 }
+                if let Some(r) = &po.resolver {
+                    p.resolver = Some(r.clone());
+                }
             }
             cmd.source.overlay = Some(file.clone());
         }
@@ -110,5 +115,23 @@ commands:
     fn repo_overlays_parse() {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("catalog").join("overlays");
         assert!(load_dir(&dir).unwrap().len() >= 2);
+    }
+
+    #[test]
+    fn an_overlay_can_name_a_resolver() {
+        let mut cmd: CommandSchema = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir().join("catalog").join("keyvault-secret-set.json")).unwrap(),
+        )
+        .unwrap();
+        let yaml = r#"
+commands:
+  "az keyvault secret set":
+    params:
+      "--vault-name": { resolver: keyvault-name }
+"#;
+        let overlay: OverlayFile = serde_yaml::from_str(yaml).unwrap();
+        apply(std::slice::from_mut(&mut cmd), &[("az.yaml".into(), overlay)]);
+        let p = cmd.params.iter().find(|p| p.name == "--vault-name").unwrap();
+        assert_eq!(p.resolver.as_deref(), Some("keyvault-name"));
     }
 }

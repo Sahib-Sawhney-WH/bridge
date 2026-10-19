@@ -37,7 +37,8 @@
     "resources": {
       "resources/catalog/": "catalog/",
       "scripts/": "scripts/",
-      "../catalog/overlays/": "overlays/"
+      "../catalog/overlays/": "overlays/",
+      "../resolvers/": "resolvers/"
     }
   }
 }

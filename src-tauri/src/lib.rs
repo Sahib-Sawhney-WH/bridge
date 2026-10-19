@@ -65,7 +65,10 @@ pub fn run() {
             };
             let cache_dir = if fake_mode() { paths::bridge_home().join("catalog-fake") } else { paths::bridge_home().join("catalog") };
             let overlays = resource(app, "overlays", "../catalog/overlays");
-            let catalog = Arc::new(CatalogService::new(adapters, cache_dir, Some(snapshot), Some(overlays)));
+            let resolver_dir = resource(app, "resolvers", "../resolvers");
+            let catalog = Arc::new(
+                CatalogService::new(adapters, cache_dir, Some(snapshot), Some(overlays)).with_resolver_dir(Some(resolver_dir)),
+            );
             catalog.load_cached();
             let handle = app.handle().clone();
             let bg = Arc::clone(&catalog);
