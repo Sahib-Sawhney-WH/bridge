@@ -13,7 +13,7 @@ const CSI = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 /** Charset designation, e.g. ESC ( B. */
 const CHARSET = /\x1b[()*+][0-9A-Za-z]/g;
 /** Two-character escapes (ESC M, ESC =, ESC \ …). `[` is excluded: CSI is handled above. */
-const ESC_PAIR = /\x1b[@-Z\-_]/g;
+const ESC_PAIR = /\x1b[@-Z\\-_]/g;
 /** C0 controls other than TAB and LF (CR is normalised first), plus DEL and any lone ESC. */
 const OTHER_CONTROLS = /[\x00-\x08\x0b-\x1f\x7f]/g;
 /** A line that starts a JSON array or object. */

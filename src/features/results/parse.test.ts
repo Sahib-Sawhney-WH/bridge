@@ -8,6 +8,11 @@ test("stripAnsi drops OSC titles, private modes and charset switches", () => {
   expect(stripAnsi("\x1b]0;C:\\az.cmd\x07\x1b[?25l\x1b(Bdone\x1b[?25h")).toBe("done");
 });
 
+test("stripAnsi drops two-character escapes, including ESC \\ (string terminator)", () => {
+  expect(stripAnsi("a\x1b\\b")).toBe("ab");
+  expect(stripAnsi("a\x1b^b\x1b_c")).toBe("abc");
+});
+
 test("stripAnsi turns ConPTY cursor-forward into spaces and cursor-position into a newline", () => {
   expect(stripAnsi("a\x1b[3Cb")).toBe("a   b");
   expect(stripAnsi("a\x1b[Cb")).toBe("a b");
@@ -17,7 +22,7 @@ test("stripAnsi turns ConPTY cursor-forward into spaces and cursor-position into
 test("extractJson reads pretty JSON wrapped in ConPTY noise", () => {
   const raw =
     "\x1b[?25l\x1b[2J\x1b[m\x1b[H[\r\n  {\r\n    \"name\": \"rg-web\",\r\n    \"count\": 2\r\n  }\r\n]\r\n" +
-    "\x1b]0;C:\fake-cli.exe\x07\x1b[?25h";
+    "\x1b]0;C:\\fake-cli.exe\x07\x1b[?25h";
   expect(extractJson(raw, 120)).toEqual([{ name: "rg-web", count: 2 }]);
 });
 
