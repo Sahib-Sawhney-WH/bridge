@@ -404,7 +404,7 @@ test("a step's run tells the capture which secret fields it keeps", async () => 
   };
   useRunbook.setState({ open: loadedAs(rb, "sp"), values: {} });
   await runStep(0);
-  expect(m.startCapture.mock.calls[0]?.[4]).toEqual({ slug: "sp", step: 0, secretFields: ["password"], keepable: true });
+  expect(m.startCapture.mock.calls[0]?.[4]).toEqual({ slug: "sp", step: 0, secretFields: ["password"], keepable: true, argv: ["az", "ad", "sp", "create-for-rbac", "-o", "json"], modified: expect.any(Number) });
   await exitWith(1, 0, sp);
   expect(values().pw).toBe(sp.password);
   expect(values().app).toBe(sp.appId);
@@ -414,7 +414,7 @@ test("a loop step's run is not keepable", async () => {
   useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e", members: "a@x" } });
   await runStep(2);
   await vi.waitFor(() => expect(m.startCapture).toHaveBeenCalledTimes(1));
-  expect(m.startCapture.mock.calls[0]?.[4]).toEqual({ slug: "setup", step: 2, secretFields: [], keepable: false });
+  expect(m.startCapture.mock.calls[0]?.[4]).toEqual({ slug: "setup", step: 2, secretFields: [], keepable: false, argv: SETUP.steps[2]!.argv, modified: expect.any(Number) });
   // The loop's only item ends, so no loop outlives this test.
   await exitWith(1, 0);
   await vi.waitFor(() => expect(useRunbook.getState().stepStatus[2]).toBe("done"));

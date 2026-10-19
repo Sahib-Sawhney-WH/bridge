@@ -24,7 +24,7 @@ function loaded(keep: Record<string, string>): LoadedRunbook {
   return { slug: "setup", text: "", runbook, steps: [{ commandId: "az ad sp create", risk: "low" }], warnings: [], modified: 1 };
 }
 const secretRows = buildTable([{ appId: "a1", password: "pw-secret" }]);
-const source = { slug: "setup", step: 0, secretFields: [], keepable: true };
+const source = { slug: "setup", step: 0, secretFields: [], keepable: true, argv: ["az", "ad", "sp", "create", "-o", "json"], modified: 1 };
 
 test("only the Terminal tab shows until a run has a table", () => {
   render(<OutputTabs />);
@@ -103,4 +103,26 @@ test("no keep button for a loop step, another runbook, or a run that isn't a run
   expect(screen.queryByRole("button", { name: "Use this in later steps" })).not.toBeInTheDocument();
   act(() => useResults.getState().show({ runId: "r4", ...secretRows }, true));
   expect(screen.queryByRole("button", { name: "Use this in later steps" })).not.toBeInTheDocument();
+});
+
+test("a moved or edited step loses the keep button and the late masking", () => {
+  useRunbook.setState({ open: loaded({}) });
+  render(<OutputTabs />);
+  act(() => useResults.getState().show({ runId: "r2", ...secretRows, source, masked: [] }, true));
+  expect(screen.getByRole("button", { name: "Use this in later steps" })).toBeInTheDocument();
+  // Moved: another step now sits at index 0.
+  const moved = loaded({ sp_password: "password" });
+  moved.runbook.steps = [{ title: "Other", argv: ["az", "group", "list", "-o", "json"] }, ...moved.runbook.steps];
+  act(() => useRunbook.setState({ open: moved }));
+  expect(screen.queryByRole("button", { name: "Use this in later steps" })).not.toBeInTheDocument();
+  expect(screen.getByText("pw-secret")).toBeInTheDocument();
+  // Edited: same index, different argv.
+  const edited = loaded({});
+  edited.runbook.steps[0]!.argv = ["az", "ad", "sp", "create", "--name", "x", "-o", "json"];
+  act(() => useRunbook.setState({ open: edited }));
+  expect(screen.queryByRole("button", { name: "Use this in later steps" })).not.toBeInTheDocument();
+  // Back to the same argv: it matches again.
+  act(() => useRunbook.setState({ open: loaded({ sp_password: "password" }) }));
+  expect(screen.getByRole("button", { name: "Use this in later steps" })).toBeInTheDocument();
+  expect(screen.queryByText("pw-secret")).not.toBeInTheDocument();
 });

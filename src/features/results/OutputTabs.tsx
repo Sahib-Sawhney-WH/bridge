@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useMemo, useRef } from "react";
 import { Table as TableIcon, TerminalWindow } from "@phosphor-icons/react";
-import { maskedColumns, secretKeptFields } from "../runbooks/keep";
+import { maskedColumns, secretKeptFields, sourceMatches } from "../runbooks/keep";
 import { useRunbook } from "../runbooks/store";
 import { StatusStrip } from "../terminal/StatusStrip";
 import { TerminalPane } from "../terminal/TerminalPane";
@@ -19,11 +19,12 @@ export function OutputTabs() {
   const open = useRunbook((s) => s.open);
   const requestKeep = useRunbook((s) => s.requestKeep);
   const source = result?.source;
-  const sameRunbook = source !== undefined && open?.slug === source.slug;
+  // After a move, delete or edit of the step, the index no longer names it: no keep button, no late masking.
+  const sameRunbook = source !== undefined && sourceMatches(open, source);
   // The columns hiding a kept secret: the run's own, plus any the open runbook has gained since.
   const masked = useMemo(() => {
     if (!result) return [];
-    const later = source && open?.slug === source.slug ? maskedColumns(secretKeptFields(open.runbook, source.step), result.columns) : [];
+    const later = source && open && sourceMatches(open, source) ? maskedColumns(secretKeptFields(open.runbook, source.step), result.columns) : [];
     return [...new Set([...(result.masked ?? []), ...later])];
   }, [result, source, open]);
   const onKeep =

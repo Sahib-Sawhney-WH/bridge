@@ -7,7 +7,9 @@ import { ipc } from "../../lib/ipc";
 import type { LoadedRunbook } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { hadJson, parsedFor } from "../results/capture";
-import { extractList, extractOne, fieldValue, isSecretField, suggestKeepName } from "./keep";
+import { isPlainObject, type JsonObject } from "../results/parse";
+import { useResults } from "../results/store";
+import { extractList, extractOne, isSecretField, sourceMatches, suggestKeepName } from "./keep";
 import { isValidName, ownVariable, RESERVED } from "./placeholders";
 import { errorText, type KeepTarget, useRunbook } from "./store";
 import { addJsonOutput, addKeep, NAME_RESERVED, NAME_RULE } from "./yamlEdit";
@@ -16,6 +18,21 @@ export const NO_FIELDS = "Bridge doesn't know what this command returns. Run it 
 export const NEEDS_JSON = "This step must ask for JSON output first.";
 export const DOT_KEY = "Bridge can't keep a field whose name contains a dot.";
 const OTHER = "\u0000other";
+
+export const STALE_STEP = "This step changed since that run, so Bridge didn't fill the value in. Run the step again.";
+export const SECRET_NOT_LIST = "A secret can't be a list.";
+
+/** True when walking `path` through `node` passes a raw key that contains a dot, at any depth. */
+function walksDotKey(node: unknown, path: string): boolean {
+  if (!isPlainObject(node)) return false;
+  for (const [key, child] of Object.entries(node as JsonObject)) {
+    if (key === path) return key.includes(".");
+    if (path.startsWith(`${key}.`)) {
+      if (key.includes(".") || walksDotKey(child, path.slice(key.length + 1))) return true;
+    }
+  }
+  return false;
+}
 
 /** Why a CLI can't give JSON for a command. Said plainly, never guessed around. */
 const noJson = (cli: string) => `This version of ${cli} can't return JSON for this command. Update ${cli} to keep values from it.`;
@@ -86,9 +103,10 @@ function Body({ loaded, target, onClose }: BodyProps) {
   const [labelText, setLabelText] = useState<string | null>(null);
   const label = labelText ?? curated.find((f) => f.name === field)?.label ?? field;
   const [listChoice, setListChoice] = useState((target.rows ?? 0) > 1);
-  const list = existing ? existing.list === true : listChoice;
   const [secretChoice, setSecretChoice] = useState(false);
   const autoSecret = field !== "" && isSecretField(field);
+  // A secret-looking field can't go into a new list, so the radios don't offer it.
+  const list = existing ? existing.list === true : !autoSecret && listChoice;
   // An existing variable's secrecy is fixed, so the checkbox only appears for a new one.
   const secret = existing ? existing.secret === true : !list && (autoSecret || secretChoice);
 
@@ -98,13 +116,21 @@ function Body({ loaded, target, onClose }: BodyProps) {
   const needsJson = !requestsJson(step.argv);
   // A raw key like "@odata.context" would be split into a path that doesn't exist.
   const rawDotKey =
-    target.runId !== undefined &&
-    field.includes(".") &&
-    (parsedFor(target.runId) ?? []).some((row) => Object.hasOwn(row, field) && fieldValue(row, field) === undefined);
-  const nameProblem = name === "" ? null : !isValidName(name) ? NAME_RULE : RESERVED.includes(name.toLowerCase()) ? NAME_RESERVED : null;
+    target.runId !== undefined && field.includes(".") && (parsedFor(target.runId) ?? []).some((row) => walksDotKey(row, field));
+  // The same checks, in the same order, as checkName in yamlEdit.
+  const nameProblem = name === "" ? null : !isValidName(name) ? NAME_RULE : RESERVED.includes(name) ? NAME_RESERVED : null;
+  const noFieldsText = target.field === undefined && curated.length === 0 && schema ? (!canAsk && needsJson ? noJson(schema.cli) : NO_FIELDS) : null;
+  const fieldDescribedBy = [noFieldsText ? `${ids}-field-note` : null, rawDotKey ? `${ids}-field-dot` : null, `${ids}-field-help`].filter(Boolean).join(" ");
+  const listLocked = !existing && autoSecret;
   const disabled = busy || needsJson || field === "" || name === "" || nameProblem !== null || rawDotKey;
 
   const turnOnJson = async () => {
+    try {
+      addJsonOutput(loaded.text, target.step);
+    } catch (err) {
+      setError(errorText(err, "Couldn't turn on JSON output."));
+      return;
+    }
     setBusy(true);
     setError(null);
     const { applyEdit, clearSaveError } = useRunbook.getState();
@@ -143,9 +169,11 @@ function Body({ loaded, target, onClose }: BodyProps) {
     }
     // A test run is still in memory: fill the value now, the way the step's own run would.
     if (target.runId !== undefined) {
-      const rows = parsedFor(target.runId);
+      const shown = useResults.getState().result;
+      const fresh = shown?.runId === target.runId && shown.source !== undefined && sourceMatches(after.open, shown.source);
+      const rows = fresh ? parsedFor(target.runId) : null;
       const why = rows === null && hadJson(target.runId) ? "notList" : undefined;
-      const got = list ? extractList(rows, field, why) : extractOne(rows, field, why);
+      const got = !fresh ? { error: STALE_STEP } : list ? extractList(rows, field, why) : extractOne(rows, field, why);
       if ("error" in got) {
         after.setStepNote(target.step, got.error);
         after.setStepStatus(target.step, "attention");
@@ -195,7 +223,7 @@ function Body({ loaded, target, onClose }: BodyProps) {
                 id={`${ids}-field`}
                 value={pick ?? curated[0]!.name}
                 onChange={(e) => setPick(e.target.value)}
-                aria-describedby={`${ids}-field-help`}
+                aria-describedby={fieldDescribedBy}
                 className="rounded-ctl border border-line-strong bg-bg px-2.5 py-1.5 text-fg"
               >
                 {curated.map((f) => (
@@ -222,7 +250,7 @@ function Body({ loaded, target, onClose }: BodyProps) {
               autoFocus={target.field === undefined}
               autoComplete="off"
               spellCheck={false}
-              aria-describedby={`${ids}-field-help`}
+              aria-describedby={fieldDescribedBy}
               onChange={(e) => {
                 setTyped(e.target.value);
                 setError(null);
@@ -230,10 +258,8 @@ function Body({ loaded, target, onClose }: BodyProps) {
               className="rounded-ctl border border-line-strong bg-bg px-2.5 py-1.5 font-mono text-fg"
             />
           )}
-          {target.field === undefined && curated.length === 0 && schema && (
-            <p className="text-[12px] text-muted">{!canAsk && needsJson ? noJson(schema.cli) : NO_FIELDS}</p>
-          )}
-          {rawDotKey && <p className="text-[12px] text-danger">{DOT_KEY}</p>}
+          {noFieldsText && <p id={`${ids}-field-note`} className="text-[12px] text-muted">{noFieldsText}</p>}
+          {rawDotKey && <p id={`${ids}-field-dot`} className="text-[12px] text-danger">{DOT_KEY}</p>}
           <p id={`${ids}-field-help`} className="text-[12px] text-muted">The name in the step's JSON result, like EnvironmentId.</p>
         </div>
 
@@ -273,16 +299,17 @@ function Body({ loaded, target, onClose }: BodyProps) {
           />
         </div>
 
-        <fieldset className="grid gap-1.5" disabled={existing !== undefined}>
+        <fieldset className="grid gap-1.5" disabled={existing !== undefined} aria-describedby={listLocked ? `${ids}-list-note` : undefined}>
           <legend className="mb-1.5 text-fg">Keep as</legend>
           <label className="flex items-center gap-2 text-fg">
             <input type="radio" name={`${ids}-kind`} checked={!list} onChange={() => setListChoice(false)} className="accent-accent" />
             One value
           </label>
           <label className="flex items-center gap-2 text-fg">
-            <input type="radio" name={`${ids}-kind`} checked={list} onChange={() => setListChoice(true)} className="accent-accent" />
+            <input type="radio" name={`${ids}-kind`} checked={list} disabled={listLocked} onChange={() => setListChoice(true)} className="accent-accent" />
             A list (one item per row)
           </label>
+          {listLocked && <p id={`${ids}-list-note`} className="text-[12px] text-muted">{SECRET_NOT_LIST}</p>}
         </fieldset>
 
         {!existing && (
@@ -299,6 +326,9 @@ function Body({ loaded, target, onClose }: BodyProps) {
               Secret
             </label>
             <p id={`${ids}-secret-help`} className="text-[12px] text-muted">Bridge keeps it in memory only and masks it.</p>
+            {(autoSecret || list) && (
+              <p className="text-[12px] text-muted">{autoSecret ? "This field looks like a secret, so it is always kept as one." : "A list can't be secret."}</p>
+            )}
           </div>
         )}
 

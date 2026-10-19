@@ -16,7 +16,7 @@ vi.mock("../../lib/ipc", () => ({
 const ENV_ID = "11111111-2222-3333-4444-555555555555";
 const JSON_TEXT = 'name: Setup\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--name", "x", "--json"]\n';
 const PLAIN_TEXT = 'name: Setup\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--name", "x"]\n';
-const WITH_VAR = 'name: Setup\nvariables:\n  env:\n    label: Env\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--json"]\n';
+const WITH_VAR = 'name: Setup\nvariables:\n  env:\n    label: Env\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--name", "x", "--json"]\n';
 
 function loadedFrom(text: string, modified: number): LoadedRunbook {
   const raw = parse(text) as Partial<RunbookFile>;
@@ -51,7 +51,7 @@ const noFields: CommandSchema = withoutFields;
 const oldPac: CommandSchema = { ...withoutFields, params: [] };
 
 function ran(runId: string, rows: unknown) {
-  startCapture(runId, ["pac", "admin", "create", "--json"], 120, true, { slug: "setup", step: 0, secretFields: [], keepable: true });
+  startCapture(runId, ["pac", "admin", "create", "--json"], 120, true, { slug: "setup", step: 0, secretFields: [], keepable: true, argv: ["pac", "admin", "create", "--name", "x", "--json"], modified: 1 });
   appendOutput(runId, JSON.stringify(rows));
   finishCapture(runId, 0);
 }
@@ -167,8 +167,52 @@ test("a column whose key contains a dot is refused", async () => {
 test("a refusal from the edit shows in an alert", async () => {
   await mount(JSON_TEXT, create, { step: 0, field: "bad field!" });
   await userEvent.click(screen.getByRole("button", { name: "Keep" }));
-  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "bad field! isn't a field name Bridge can read. Use letters, digits, _, @ and -, with dots between nested names.",
+  );
   expect(m.save).not.toHaveBeenCalled();
+});
+
+test("a path through a nested key with a dot is refused too", async () => {
+  ran("r1", { a: { "b.c": 1 }, Name: "n" });
+  await mount(JSON_TEXT, create, { step: 0, field: "a.b.c", rows: 1, runId: "r1" });
+  expect(screen.getByText("Bridge can't keep a field whose name contains a dot.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Keep" })).toBeDisabled();
+});
+
+test("the dot refusal and the no-fields note describe the field input", async () => {
+  ran("r1", { "@odata.context": "x" });
+  await mount(JSON_TEXT, create, { step: 0, field: "@odata.context", rows: 1, runId: "r1" });
+  const described = screen.getByRole("textbox", { name: /Field/ }).getAttribute("aria-describedby") ?? "";
+  expect(described.split(" ").some((id) => document.getElementById(id)?.textContent === "Bridge can't keep a field whose name contains a dot.")).toBe(true);
+});
+
+test("a secret-looking field can't be a list, and says why", async () => {
+  ran("r1", [{ password: "a" }, { password: "b" }]);
+  await mount(JSON_TEXT, create, { step: 0, field: "password", rows: 2, runId: "r1" });
+  expect(screen.getByRole("radio", { name: "A list (one item per row)" })).toBeDisabled();
+  expect(screen.getByRole("radio", { name: "One value" })).toBeChecked();
+  expect(screen.getByText("A secret can't be a list.")).toBeInTheDocument();
+  expect(screen.getByText("This field looks like a secret, so it is always kept as one.")).toBeInTheDocument();
+});
+
+test("a step that changed since the run is kept but not filled from the old output", async () => {
+  ran("r1", { EnvironmentId: ENV_ID });
+  await mount(JSON_TEXT, create, { step: 0, field: "EnvironmentId", rows: 1, runId: "r1" });
+  const text = JSON_TEXT.replace('"x"', '"y"');
+  useRunbook.setState({ open: loadedFrom(text, 1) });
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(m.save).toHaveBeenCalled());
+  await waitFor(() => expect(useRunbook.getState().stepNote[0]).toBe("This step changed since that run, so Bridge didn't fill the value in. Run the step again."));
+  expect(useRunbook.getState().values.environment_id).toBeUndefined();
+});
+
+test("a reserved name is refused the way the edit refuses it", async () => {
+  await mount(JSON_TEXT, create, { step: 0, field: "EnvironmentId" });
+  await userEvent.clear(screen.getByLabelText(/Variable name/));
+  await userEvent.type(screen.getByLabelText(/Variable name/), "rb_out");
+  expect(screen.getByText("This name is reserved. Pick another.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Keep" })).toBeDisabled();
 });
 
 test("Cancel closes without saving", async () => {

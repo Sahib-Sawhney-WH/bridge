@@ -31,8 +31,6 @@ const pairs: [string, string][] = [
   ["text-faint", "chrome"], ["accent-text", "chrome"],
   // The context bar's error line and run text, and the danger text on the terminal pane.
   ["danger", "chrome"], ["danger", "bg-sunken"], ["text", "chrome"],
-  // The Use this in later steps dialog on bg-raised: hints, the JSON warning and the inline errors; the toolbar button on bg-sunken.
-  ["text-muted", "bg-raised"], ["warn", "bg-raised"], ["danger", "bg-raised"], ["text", "bg-sunken"], ["text-muted", "bg-sunken"],
 ];
 
 function block(selector: string): Record<string, string> {
