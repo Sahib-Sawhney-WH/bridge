@@ -6,6 +6,7 @@ pub mod history;
 pub mod ipc;
 pub mod paths;
 pub mod redact;
+pub mod resolvers;
 pub mod runner;
 
 use std::path::PathBuf;
