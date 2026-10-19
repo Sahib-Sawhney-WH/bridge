@@ -29,6 +29,33 @@ test("opening a runbook fills non-secret defaults and clears step statuses", asy
   expect(useRunbook.getState().values).toEqual({});
 });
 
+test("notes and keep requests are per step and go on close and on open", async () => {
+  const s = () => useRunbook.getState();
+  s().setStepStatus(1, "attention");
+  s().setStepNote(1, "Expected one name, found 3.");
+  s().requestKeep({ step: 1, field: "name" });
+  expect(s().stepNote).toEqual({ 1: "Expected one name, found 3." });
+  expect(s().keepRequest).toEqual({ step: 1, field: "name" });
+  s().setStepNote(1, null);
+  expect(s().stepNote).toEqual({});
+  s().setStepNote(0, "x");
+  s().closeRunbook();
+  expect(s().stepNote).toEqual({});
+  expect(s().keepRequest).toBeNull();
+  s().setStepNote(0, "x");
+  s().requestKeep({ step: 0 });
+  s().showLoaded(loaded("y", 3));
+  expect(s().stepNote).toEqual({});
+  expect(s().keepRequest).toBeNull();
+});
+
+test("a move or delete clears the notes, because they are keyed by index", async () => {
+  useRunbook.setState({ stepNote: { 0: "Expected one name, found 3." } });
+  save.mockResolvedValueOnce(loaded("b a", 2));
+  await useRunbook.getState().applyEdit((t) => t.split(" ").reverse().join(" "), { structural: true });
+  expect(useRunbook.getState().stepNote).toEqual({});
+});
+
 test("save errors keep the old runbook and show the message", async () => {
   save.mockRejectedValue("This runbook changed on disk. Reopen it to see the changes.");
   await useRunbook.getState().applyEdit((t) => t + "!");

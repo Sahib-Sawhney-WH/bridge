@@ -6,8 +6,11 @@ import type { Capture } from "./capture";
 /** The TanStack Query key for `ipc.listRunbooks()`. The palette's Runbooks tab and the add dialog share it. */
 export const RUNBOOKS_KEY = ["runbooks"] as const;
 
-/** What the runbook view shows while a step runs. Used by the run buttons. */
-export type StepStatus = "running" | "done" | "failed";
+/** What the runbook view shows while a step runs. Used by the run buttons. "attention": it ran, but its keep (or loop) needs a look. */
+export type StepStatus = "running" | "done" | "failed" | "attention";
+
+/** A request to open the keep dialog for a step, optionally for one field of its result. */
+export type KeepTarget = { step: number; field?: string; rows?: number; runId?: string };
 
 /** Run all's progress (ruling 19). `message` is set once it ends; until then it is active. */
 export type RunAllState = { step: number; stopping: boolean; message: string | null };
@@ -24,6 +27,11 @@ type RunbookState = {
   setValue: (name: string, value: string) => void;
   stepStatus: Record<number, StepStatus>;
   setStepStatus: (index: number, status: StepStatus | null) => void;
+  /** Why a step needs attention, keyed by step index. */
+  stepNote: Record<number, string>;
+  setStepNote: (index: number, note: string | null) => void;
+  keepRequest: KeepTarget | null;
+  requestKeep: (target: KeepTarget | null) => void;
   /** Null when run all has not run since the runbook opened. */
   runAllState: RunAllState | null;
   setRunAllState: (state: RunAllState | null) => void;
@@ -71,6 +79,16 @@ export const useRunbook = create<RunbookState>((set, get) => ({
       else next[index] = status;
       return { stepStatus: next };
     }),
+  stepNote: {},
+  setStepNote: (index, note) =>
+    set((s) => {
+      const next = { ...s.stepNote };
+      if (note === null) delete next[index];
+      else next[index] = note;
+      return { stepNote: next };
+    }),
+  keepRequest: null,
+  requestKeep: (keepRequest) => set({ keepRequest }),
   runAllState: null,
   setRunAllState: (runAllState) => set({ runAllState }),
   saveError: null,
@@ -86,9 +104,9 @@ export const useRunbook = create<RunbookState>((set, get) => ({
     for (const [name, def] of Object.entries(loaded.runbook.variables)) {
       if (!def.secret && def.default !== undefined) values[name] = def.default;
     }
-    set({ open: loaded, values, stepStatus: {}, runAllState: null, saveError: null });
+    set({ open: loaded, values, stepStatus: {}, stepNote: {}, keepRequest: null, runAllState: null, saveError: null });
   },
-  closeRunbook: () => set({ open: null, values: {}, stepStatus: {}, runAllState: null, saveError: null }),
+  closeRunbook: () => set({ open: null, values: {}, stepStatus: {}, stepNote: {}, keepRequest: null, runAllState: null, saveError: null }),
 
   applyEdit: (change, opts) => {
     const mine = epoch;
@@ -106,9 +124,9 @@ export const useRunbook = create<RunbookState>((set, get) => ({
         const saved = await ipc.saveRunbook(current.slug, next, current.modified);
         if (!stillOpen()) return;
         if (opts?.structural) {
-          // A running step keeps its label: its run clears or replaces it when it ends.
+          // A running step keeps its label: its run clears or replaces it when it ends. Notes go with the labels.
           const running = Object.entries(get().stepStatus).filter(([, st]) => st === "running");
-          set({ open: saved, saveError: null, stepStatus: Object.fromEntries(running) });
+          set({ open: saved, saveError: null, stepStatus: Object.fromEntries(running), stepNote: {} });
         } else {
           set({ open: saved, saveError: null });
         }

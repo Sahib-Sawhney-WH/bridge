@@ -5,18 +5,30 @@ import type { LoadedRunbook } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { Preview } from "../form/Preview";
 import { RiskTag } from "../guardrails/RiskTag";
+import { keptBy, listItems } from "./keep";
 import { stepBuilt, substitute } from "./placeholders";
 import { runAll } from "./run";
 import { useRunbook } from "./store";
 
 export const HIGH_RISK_TEXT = "This runbook has high-risk steps. Run it step by step.";
 
-/** Why run all can't start, or null. High risk first, then the first empty variable in step order. */
+/** A stand-in for a kept value: an earlier step fills it in during the run, and the step's own check runs then. */
+const KEPT_LATER = "kept";
+
+/**
+ * Why run all can't start, or null. High risk first, then the first empty variable in step order.
+ * Kept variables don't count (earlier steps fill them in); a typed list needs at least one item.
+ */
 export function runAllBlocked(open: LoadedRunbook, values: Record<string, string>): string | null {
   if (open.steps.some((s) => s.risk === "high")) return HIGH_RISK_TEXT;
   if (open.runbook.steps.length === 0) return "This runbook has no steps yet.";
+  const ready = { ...values };
+  for (const [name, def] of Object.entries(open.runbook.variables)) {
+    if (keptBy(open.runbook, name) !== null) ready[name] = KEPT_LATER;
+    else if (def.list === true) ready[name] = listItems(values[name] ?? "")[0] ?? "";
+  }
   for (const step of open.runbook.steps) {
-    const sub = substitute(step, open.runbook, values);
+    const sub = substitute(step, open.runbook, ready);
     if ("error" in sub) return sub.error;
   }
   return null;

@@ -1,11 +1,22 @@
+import groups from "../../../tests/fixtures/resolvers/az-group-list.json";
+import create from "../../../tests/fixtures/runbooks/outputs/pac-admin-create.json";
+import sp from "../../../tests/fixtures/runbooks/outputs/az-ad-sp-create-for-rbac.json";
 import type { Gate, LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
+import { appendOutput, finishCapture } from "../results/capture";
 import { handleRunExit } from "../terminal/runInTerminal";
-import { runAll, runStep, stopRunAll } from "./run";
+import { runAllBlocked } from "./RunAllDialog";
+import { lowerFirst, runAll, runStep, stopRunAll } from "./run";
 import { useRunbook } from "./store";
 
 let gates: Gate[] = [];
-const m = vi.hoisted(() => ({ runGate: vi.fn(), runCommand: vi.fn() }));
+const m = vi.hoisted(() => ({ runGate: vi.fn(), runCommand: vi.fn(), startCapture: vi.fn() }));
+// The real capture runs; startCapture is watched so a test can see the source a run carries.
+vi.mock("../results/capture", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../results/capture")>();
+  m.startCapture.mockImplementation(real.startCapture);
+  return { ...real, startCapture: (...a: Parameters<typeof real.startCapture>) => m.startCapture(...a) };
+});
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     runGate: (...a: unknown[]) => m.runGate(...a),
@@ -58,9 +69,10 @@ beforeEach(() => {
   m.runCommand.mockReset();
   m.runGate.mockImplementation(() => Promise.resolve(gates.shift() ?? { kind: "none" }));
   m.runCommand.mockResolvedValue(undefined);
+  m.startCapture.mockClear();
   useBridge.setState(useBridge.getInitialState());
   useBridge.setState({ activeContext: ctx("a") });
-  useRunbook.setState({ open: loaded(), values: { vault: "kv1", value: "hunter2" }, stepStatus: {}, runAllState: null, saveError: null });
+  useRunbook.setState({ open: loaded(), values: { vault: "kv1", value: "hunter2" }, stepStatus: {}, stepNote: {}, runAllState: null, saveError: null });
 });
 
 test("a step runs its substituted argv with the runbook tag", async () => {
@@ -220,4 +232,189 @@ test("closing the runbook mid-run leaves the next runbook's state alone", async 
   await done;
   expect(m.runCommand).toHaveBeenCalledTimes(1);
   expect(useRunbook.getState().runAllState).toBeNull();
+});
+
+// Kept values (Task 8). A run's output goes through the real capture, as App.tsx feeds it.
+
+/** Waits for run `n`, prints `json` as its output (when given), then exits it with `code`. */
+async function exitWith(n: number, code: number | null, json?: unknown) {
+  await vi.waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(n));
+  const id = runIds()[n - 1]!;
+  if (json !== undefined) appendOutput(id, `${JSON.stringify(json, null, 2)}\n`);
+  finishCapture(id, code);
+  handleRunExit(id, code, 10);
+}
+
+const SETUP: RunbookFile = {
+  name: "Set up a team environment",
+  variables: {
+    name: { label: "Environment name" },
+    group: { label: "Group" },
+    env: { label: "Environment" },
+    members: { label: "Team members", list: true },
+  },
+  steps: [
+    { title: "Create", argv: ["pac", "admin", "create", "--name", "${name}", "--type", "Sandbox", "--json"], keep: { env: "EnvironmentId" } },
+    { title: "Members", argv: ["az", "ad", "group", "member", "list", "--group", "${group}", "-o", "json"], keep: { members: "userPrincipalName" } },
+    {
+      title: "Add",
+      argv: ["pac", "admin", "assign-user", "--environment", "${env}", "--user", "${members}", "--role", "Basic User"],
+      forEach: "members",
+      stopOnFailure: false,
+    },
+  ],
+};
+
+function loadedAs(rb: RunbookFile, slug = "setup"): LoadedRunbook {
+  return { slug, text: "x", runbook: rb, steps: rb.steps.map(() => ({ risk: "low" as const })), warnings: [], modified: 1 };
+}
+
+const values = () => useRunbook.getState().values;
+const ENV_ID = create.EnvironmentId;
+
+test("a step that keeps a value fills it in on exit", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  expect(await runStep(0)).toBe("started");
+  await exitWith(1, 0, create);
+  expect(values().env).toBe(ENV_ID);
+  expect(useRunbook.getState().stepStatus[0]).toBe("done");
+});
+
+test("re-running a keeping step clears the value first", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: "old" }, stepNote: { 0: "Expected one EnvironmentId, found none." } });
+  expect(await runStep(0)).toBe("started");
+  expect(values().env).toBe("");
+  expect(useRunbook.getState().stepNote[0]).toBeUndefined();
+  expect(useRunbook.getState().stepStatus[0]).toBe("running");
+  await exitWith(1, 0, create);
+  expect(values().env).toBe(ENV_ID);
+});
+
+test("an ambiguous keep marks the step and run all stops there", async () => {
+  const rb: RunbookFile = {
+    name: "Groups",
+    variables: { rg: { label: "Resource group" } },
+    steps: [
+      { title: "List", argv: ["az", "group", "list", "-o", "json"], keep: { rg: "name" } },
+      { title: "Show", argv: ["az", "group", "show", "--name", "${rg}"] },
+    ],
+  };
+  useRunbook.setState({ open: loadedAs(rb, "groups"), values: {} });
+  const done = runAll();
+  await exitWith(1, 0, groups);
+  await done;
+  expect(useRunbook.getState().stepStatus[0]).toBe("attention");
+  expect(useRunbook.getState().stepNote[0]).toBe("Expected one name, found 3.");
+  expect(message()).toBe("Run all stopped after step 1: expected one name, found 3.");
+  expect(m.runCommand).toHaveBeenCalledTimes(1);
+});
+
+test("a keep that needs attention stops run all even when the step continues past failures", async () => {
+  const rb: RunbookFile = {
+    name: "Groups",
+    variables: { rg: { label: "Resource group" } },
+    steps: [
+      { title: "List", argv: ["az", "group", "list", "-o", "json"], keep: { rg: "name" }, stopOnFailure: false },
+      { title: "Show", argv: ["az", "group", "show", "--name", "${rg}"] },
+    ],
+  };
+  useRunbook.setState({ open: loadedAs(rb, "groups"), values: {} });
+  const done = runAll();
+  await exitWith(1, 0, []);
+  await done;
+  expect(message()).toBe("Run all stopped after step 1: expected one name, found none.");
+});
+
+test("keeping is all-or-nothing", async () => {
+  const rb: RunbookFile = {
+    name: "SP",
+    variables: { a: { label: "App" }, b: { label: "Missing" } },
+    steps: [{ title: "Create", argv: ["az", "ad", "sp", "create-for-rbac", "-o", "json"], keep: { a: "appId", b: "missing" } }],
+  };
+  useRunbook.setState({ open: loadedAs(rb, "sp"), values: {} });
+  await runStep(0);
+  await exitWith(1, 0, sp);
+  expect(values().a).toBe("");
+  expect(values().b).toBe("");
+  expect(useRunbook.getState().stepStatus[0]).toBe("attention");
+  expect(useRunbook.getState().stepNote[0]).toBe("Expected one missing, found none.");
+});
+
+test("a kept list is stored one item per line", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  await runStep(1);
+  await exitWith(1, 0, [{ userPrincipalName: "a@x" }, { userPrincipalName: "" }, { userPrincipalName: "b@x" }]);
+  expect(values().members).toBe("a@x\nb@x");
+  expect(useRunbook.getState().stepStatus[1]).toBe("done");
+});
+
+test("JSON that isn't objects says so", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  await runStep(0);
+  await exitWith(1, 0, ["a", "b"]);
+  expect(useRunbook.getState().stepNote[0]).toBe("This step's result isn't a list of objects, so Bridge couldn't keep EnvironmentId.");
+});
+
+test("a result that isn't JSON says so", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  await runStep(0);
+  await exitWith(1, 0);
+  expect(useRunbook.getState().stepNote[0]).toBe("This step's result wasn't JSON, so Bridge couldn't keep EnvironmentId.");
+});
+
+test("a failed keeping step leaves the value empty", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: "old" } });
+  await runStep(0);
+  await exitWith(1, 1, create);
+  expect(values().env).toBe("");
+  expect(useRunbook.getState().stepStatus[0]).toBe("failed");
+});
+
+test("run all's readiness ignores kept variables that are still empty", () => {
+  expect(runAllBlocked(loadedAs(SETUP), { name: "x", group: "g" })).toBeNull();
+  expect(runAllBlocked(loadedAs(SETUP), { name: "x" })).toBe("Fill in Group.");
+  const typed: RunbookFile = {
+    name: "Team",
+    variables: { env: { label: "Environment" }, members: { label: "Team members", list: true } },
+    steps: [{ title: "Add", argv: ["pac", "admin", "assign-user", "--environment", "${env}", "--user", "${members}"], forEach: "members" }],
+  };
+  expect(runAllBlocked(loadedAs(typed), { env: "e", members: "" })).toBe("Fill in Team members.");
+  expect(runAllBlocked(loadedAs(typed), { env: "e", members: " \r\n " })).toBe("Fill in Team members.");
+  expect(runAllBlocked(loadedAs(typed), { env: "e", members: "a@x" })).toBeNull();
+});
+
+test("a kept value that starts with a dash is refused like a typed one", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  await runStep(0);
+  await exitWith(1, 0, { EnvironmentId: "-x" });
+  expect(values().env).toBe("-x");
+  useRunbook.getState().setValue("members", "a@x");
+  const out = await runStep(2);
+  expect(typeof out === "object" && out.error).toContain("can't start with '-' here");
+  expect(m.runCommand).toHaveBeenCalledTimes(1);
+});
+
+test("a step's run tells the capture which secret fields it keeps", async () => {
+  const rb: RunbookFile = {
+    name: "SP",
+    variables: { app: { label: "App" }, pw: { label: "Password", secret: true } },
+    steps: [{ title: "Create", argv: ["az", "ad", "sp", "create-for-rbac", "-o", "json"], keep: { app: "appId", pw: "password" } }],
+  };
+  useRunbook.setState({ open: loadedAs(rb, "sp"), values: {} });
+  await runStep(0);
+  expect(m.startCapture.mock.calls[0]?.[4]).toEqual({ slug: "sp", step: 0, secretFields: ["password"], keepable: true });
+  await exitWith(1, 0, sp);
+  expect(values().pw).toBe(sp.password);
+  expect(values().app).toBe(sp.appId);
+});
+
+test("a loop step's run is not keepable", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e", members: "a@x" } });
+  await runStep(2);
+  expect(m.startCapture.mock.calls[0]?.[4]).toEqual({ slug: "setup", step: 2, secretFields: [], keepable: false });
+});
+
+test("lowerFirst lowercases only the first letter", () => {
+  expect(lowerFirst("Expected one EnvironmentId, found 3.")).toBe("expected one EnvironmentId, found 3.");
+  expect(lowerFirst("")).toBe("");
 });

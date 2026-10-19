@@ -239,7 +239,7 @@ type StepProps = {
   onDelete: () => void;
 };
 
-const STATUS_TEXT: Record<StepStatus, string> = { running: "Running", done: "Done", failed: "Failed" };
+const STATUS_TEXT: Record<StepStatus, string> = { running: "Running", done: "Done", failed: "Failed", attention: "Needs attention" };
 
 function StepItem({ index, count, step, loaded, values, locked, runDisabled, onMake, onMove, onDelete }: StepProps) {
   const n = index + 1;

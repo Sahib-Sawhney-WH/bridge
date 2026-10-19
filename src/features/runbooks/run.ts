@@ -1,20 +1,25 @@
 import type { BuiltCommand } from "../../lib/argv";
-import type { LoadedRunbook } from "../../lib/schema";
+import type { LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { type GateOutcome, gateAndRun } from "../guardrails/gateAndRun";
-import { stepBuilt, substitute } from "./placeholders";
+import { hadJson, parsedFor } from "../results/capture";
+import type { RunSource } from "../results/table";
+import { extractList, extractOne, secretKeptFields } from "./keep";
+import { ownVariable, stepBuilt, substitute } from "./placeholders";
 import { type RunAllState, useRunbook } from "./store";
 
-type Prepared = { built: BuiltCommand; commandId: string | null; isCurrent: () => boolean };
+type Prepared = { built: BuiltCommand; commandId: string | null; isCurrent: () => boolean; source: RunSource };
 
 /**
  * The step's real argv with the kinds of its masked preview, so the terminal echo masks secrets
- * while `run_command` gets the values (history redacts them).
+ * while `run_command` gets the values (history redacts them). `overrides` (a loop's item) win over
+ * the stored values, for the argv and for the "still current" check alike.
  */
-function prepare(open: LoadedRunbook, i: number): Prepared | { error: string } {
+function prepare(open: LoadedRunbook, i: number, overrides?: Record<string, string>): Prepared | { error: string } {
   const step = open.runbook.steps[i];
   if (!step) return { error: "This step no longer exists." };
-  const values = useRunbook.getState().values;
+  const valuesNow = () => ({ ...useRunbook.getState().values, ...overrides });
+  const values = valuesNow();
   const sub = substitute(step, open.runbook, values);
   if ("error" in sub) return sub;
   const built: BuiltCommand = { argv: sub.argv, kinds: stepBuilt(step, open.runbook, values).kinds };
@@ -23,35 +28,88 @@ function prepare(open: LoadedRunbook, i: number): Prepared | { error: string } {
     if (!now || now.slug !== open.slug || now.modified !== open.modified) return false;
     const nowStep = now.runbook.steps[i];
     if (!nowStep) return false;
-    const again = substitute(nowStep, now.runbook, useRunbook.getState().values);
+    const again = substitute(nowStep, now.runbook, valuesNow());
     return "argv" in again && again.argv.length === sub.argv.length && again.argv.every((x, k) => x === sub.argv[k]);
   };
-  return { built, commandId: open.steps[i]?.commandId ?? null, isCurrent };
+  const source: RunSource = { slug: open.slug, step: i, secretFields: secretKeptFields(open.runbook, i), keepable: !step.forEach };
+  return { built, commandId: open.steps[i]?.commandId ?? null, isCurrent, source };
 }
 
-/** Records a step's exit, but only on the runbook it ran from. */
-function statusOnExit(slug: string, i: number, code: number | null) {
+/** "Expected one name, found 3." becomes "expected one name, found 3." for the run-all message. */
+export function lowerFirst(s: string): string {
+  return s.charAt(0).toLowerCase() + s.slice(1);
+}
+
+type KeepResult = { values: Record<string, string> } | { error: string };
+
+/**
+ * Every value a finished step keeps, or the first failure (decision 6: all or nothing).
+ * Reads the run's parsed rows synchronously: the next run's start drops them.
+ */
+function keepValues(rb: RunbookFile, keep: Record<string, string>, runId: string): KeepResult {
+  const rows = parsedFor(runId);
+  // JSON with no objects in it says so; otherwise the default (no JSON at all).
+  const why = rows === null && hadJson(runId) ? "notList" : undefined;
+  const values: Record<string, string> = {};
+  for (const [name, field] of Object.entries(keep)) {
+    if (ownVariable(rb, name)?.list === true) {
+      const r = extractList(rows, field, why);
+      if ("error" in r) return r;
+      values[name] = r.items.join("\n");
+    } else {
+      const r = extractOne(rows, field, why);
+      if ("error" in r) return r;
+      values[name] = r.value;
+    }
+  }
+  return { values };
+}
+
+/** A run is starting: the step's old kept values and its note go, so no later step uses a stale value. */
+function clearKept(i: number, keep: Record<string, string> | undefined) {
   const s = useRunbook.getState();
-  if (s.open?.slug === slug) s.setStepStatus(i, code === 0 ? "done" : "failed");
+  for (const name of Object.keys(keep ?? {})) s.setValue(name, "");
+  s.setStepNote(i, null);
 }
 
-type Started = { outcome: GateOutcome; exit: Promise<number | null> };
+/** Records a step's exit and fills in its kept values, but only on the runbook it ran from. */
+function onExit(slug: string, i: number, code: number | null, kept: KeepResult | null) {
+  const s = useRunbook.getState();
+  if (s.open?.slug !== slug) return;
+  if (code !== 0) return s.setStepStatus(i, "failed");
+  if (kept && "error" in kept) {
+    s.setStepNote(i, kept.error);
+    return s.setStepStatus(i, "attention");
+  }
+  for (const [name, value] of Object.entries(kept?.values ?? {})) s.setValue(name, value);
+  s.setStepStatus(i, "done");
+}
 
-/** Gates and runs step `i`. `exit` resolves with the exit code once a started run ends. */
+/** How a started run ended. `note` is set when the step exited 0 but its keep needs attention. */
+type Exit = { code: number | null; note: string | null };
+type Started = { outcome: GateOutcome; exit: Promise<Exit> };
+
+/** Gates and runs step `i`. `exit` resolves once a started run ends. */
 async function start(open: LoadedRunbook, i: number, p: Prepared, armConfirm: boolean, extraCheck?: () => boolean): Promise<Started> {
   let exited = false;
-  let resolveExit: (code: number | null) => void = () => {};
-  const exit = new Promise<number | null>((r) => (resolveExit = r));
+  let resolveExit: (e: Exit) => void = () => {};
+  const exit = new Promise<Exit>((r) => (resolveExit = r));
+  const keep = open.runbook.steps[i]?.keep ?? {};
+  const keeps = Object.keys(keep).length > 0;
+  clearKept(i, keep);
   const outcome = await gateAndRun({
     built: p.built,
     commandId: p.commandId,
     runbook: { name: open.runbook.name, step: i + 1 },
     isCurrent: () => p.isCurrent() && (extraCheck?.() ?? true),
     armConfirm,
-    afterExit: (code) => {
+    source: p.source,
+    afterExit: (code, runId) => {
       exited = true;
-      statusOnExit(open.slug, i, code);
-      resolveExit(code);
+      // First, before any await: the parsed rows last only until the next run starts.
+      const kept = keeps && code === 0 ? keepValues(open.runbook, keep, runId) : null;
+      onExit(open.slug, i, code, kept);
+      resolveExit({ code, note: kept && "error" in kept ? kept.error : null });
     },
   });
   // The exit event can arrive before run_command resolves; never overwrite its status.
@@ -129,8 +187,10 @@ export async function runAll(): Promise<void> {
     if (outcome === "notStarted") return update({ message: before(n, "it didn't start") });
     if (typeof outcome === "object") return update({ message: before(n, outcome.error) });
 
-    const code = await exit;
+    const { code, note } = await exit;
     if (!live()) return;
+    // Later steps would lack the value, so this stops run all whatever stopOnFailure says.
+    if (note !== null) return update({ message: `Run all stopped after step ${n}: ${lowerFirst(note)}` });
     if (code !== 0 && open.runbook.steps[i]?.stopOnFailure !== false) {
       return update({ message: `Run all stopped after step ${n}: it failed.` });
     }
