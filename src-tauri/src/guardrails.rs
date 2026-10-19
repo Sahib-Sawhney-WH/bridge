@@ -46,7 +46,8 @@ fn target(argv: &[String]) -> Option<(String, String)> {
     None
 }
 
-/// Risk when no catalog entry is known: the verb heuristic on the last path token.
+/// The verb heuristic on the last path token. `effective_risk` uses it only when the catalog knows
+/// argv's own path (so the path is trusted to end there); an unknown path reads every word instead.
 pub fn risk_for_argv(argv: &[String]) -> Risk {
     argv.iter().skip(1).take_while(|a| !a.starts_with('-')).last().map(|v| risk_for_verb(v)).unwrap_or(Risk::Low)
 }
