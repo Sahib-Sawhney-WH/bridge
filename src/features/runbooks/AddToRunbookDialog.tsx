@@ -8,11 +8,8 @@ import { useBridge } from "../../lib/store";
 import { Preview } from "../form/Preview";
 import { type Capture, planCapture } from "./capture";
 import { stepBuilt } from "./placeholders";
-import { errorText, useRunbook } from "./store";
+import { errorText, RUNBOOKS_KEY, useRunbook } from "./store";
 import { addStep } from "./yamlEdit";
-
-/** The TanStack Query key for `ipc.listRunbooks()`. The palette's Runbooks tab reuses it. */
-export const RUNBOOKS_KEY = ["runbooks"] as const;
 
 type Added = { slug: string; name: string; step: number };
 

@@ -1,9 +1,10 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, BracketsCurly, Play, Stop, Trash, X } from "@phosphor-icons/react";
+import { ArrowDown, ArrowUp, BracketsCurly, Export, Play, Stop, Trash, X } from "@phosphor-icons/react";
 import type { LoadedRunbook, RunbookStep } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { Preview } from "../form/Preview";
 import { RiskTag } from "../guardrails/RiskTag";
+import { ExportDialog } from "./ExportDialog";
 import { MakeVariableDialog, type MakeTarget } from "./MakeVariableDialog";
 import { stepBuilt, substitute } from "./placeholders";
 import { HIGH_RISK_TEXT, RunAllDialog } from "./RunAllDialog";
@@ -26,6 +27,7 @@ export function RunbookView() {
   const [target, setTarget] = useState<MakeTarget | null>(null);
   const [focusAfter, setFocusAfter] = useState<FocusAfter | null>(null);
   const [runAllOpen, setRunAllOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const runAllState = useRunbook((s) => s.runAllState);
   const running = useBridge((s) => s.run?.status === "running");
   const repeatUntil = useBridge((s) => (s.confirm?.kind === "repeat" ? s.confirm.until : null));
@@ -118,6 +120,10 @@ export function RunbookView() {
             </h2>
             {rb.description && <p className="mt-1 max-w-[65ch] whitespace-pre-line text-muted">{rb.description}</p>}
           </div>
+          <button type="button" onClick={() => setExportOpen(true)} className={iconButton}>
+            <Export size={14} weight="regular" aria-hidden />
+            Export…
+          </button>
           <button type="button" onClick={closeRunbook} aria-label="Close runbook" title="Close runbook (Esc)" className="rounded-ctl p-1 text-faint hover:bg-raised hover:text-muted">
             <X size={16} weight="regular" aria-hidden />
           </button>
@@ -205,6 +211,7 @@ export function RunbookView() {
           </ol>
         )}
       </div>
+      <ExportDialog slug={open.slug} name={rb.name} modified={open.modified} open={exportOpen} onClose={() => setExportOpen(false)} />
       <RunAllDialog open={runAllOpen} onClose={() => setRunAllOpen(false)} />
       <MakeVariableDialog
         target={target}

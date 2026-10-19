@@ -3,6 +3,9 @@ import { ipc } from "../../lib/ipc";
 import type { LoadedRunbook } from "../../lib/schema";
 import type { Capture } from "./capture";
 
+/** The TanStack Query key for `ipc.listRunbooks()`. The palette's Runbooks tab and the add dialog share it. */
+export const RUNBOOKS_KEY = ["runbooks"] as const;
+
 /** What the runbook view shows while a step runs. Used by the run buttons. */
 export type StepStatus = "running" | "done" | "failed";
 
@@ -27,6 +30,8 @@ type RunbookState = {
   saveError: string | null;
   clearSaveError: () => void;
   openRunbook: (slug: string) => Promise<void>;
+  /** Shows a runbook the caller already loaded (an import). */
+  showLoaded: (loaded: LoadedRunbook) => void;
   closeRunbook: () => void;
   /** Queued: each edit runs on the text the previous save returned. */
   applyEdit: (change: (text: string) => string) => Promise<void>;
@@ -71,7 +76,9 @@ export const useRunbook = create<RunbookState>((set, get) => ({
   setOnSaved: (fn) => set({ onSaved: fn }),
 
   openRunbook: async (slug) => {
-    const loaded = await ipc.getRunbook(slug);
+    get().showLoaded(await ipc.getRunbook(slug));
+  },
+  showLoaded: (loaded) => {
     const values: Record<string, string> = {};
     for (const [name, def] of Object.entries(loaded.runbook.variables)) {
       if (!def.secret && def.default !== undefined) values[name] = def.default;

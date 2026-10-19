@@ -9,6 +9,11 @@ import { useRunbook } from "../runbooks/store";
 import { Palette } from "./Palette";
 
 const missing = vi.hoisted(() => ({ on: false, history: [] as unknown[] }));
+const rb = vi.hoisted(() => ({
+  list: { runbooks: [] as unknown[], skipped: [] as string[] },
+  get: vi.fn((..._a: unknown[]) => Promise.resolve({})),
+  imp: vi.fn((..._a: unknown[]) => Promise.resolve(null as unknown)),
+}));
 const resolver = vi.hoisted(() => ({ on: false, resolve: vi.fn((..._a: unknown[]) => Promise.resolve({ options: [] })) }));
 vi.mock("../../lib/ipc", () => ({
   ipc: {
@@ -22,6 +27,9 @@ vi.mock("../../lib/ipc", () => ({
     // With resolver.on, every command is the fixture under its own id, with --name backed by a resolver.
     getCommand: (id: string) => Promise.resolve(resolver.on ? withNameResolver(id) : fixture),
     resolve: (...a: unknown[]) => resolver.resolve(...a),
+    listRunbooks: () => Promise.resolve(rb.list),
+    getRunbook: (...a: unknown[]) => rb.get(...a),
+    importRunbook: (...a: unknown[]) => rb.imp(...a),
   },
 }));
 
@@ -173,5 +181,109 @@ test("the row button captures a history row with a command id and is not a tab s
     expect(useBridge.getState().paletteOpen).toBe(false);
   } finally {
     missing.history = [];
+  }
+});
+
+const SECRETS = { slug: "secrets", name: "Secrets", description: "Rotate keys", stepCount: 2, hasHighRisk: true };
+const loadedSecrets = (warnings: string[] = []) => ({
+  slug: "secrets",
+  text: "",
+  runbook: { name: "Secrets", variables: {}, steps: [] },
+  steps: [],
+  warnings,
+  modified: 1,
+});
+
+test("Tab cycles commands, history, runbooks", async () => {
+  useBridge.setState({ paletteOpen: true });
+  const user = userEvent.setup();
+  render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+  await user.click(await screen.findByRole("textbox", { name: "Search commands" }));
+  const selected = () => screen.getAllByRole("tab").filter((t) => t.getAttribute("aria-selected") === "true").map((t) => t.textContent);
+  expect(screen.getAllByRole("tab")).toHaveLength(3);
+  expect(selected()).toEqual(["commands"]);
+  await user.keyboard("{Tab}");
+  expect(selected()).toEqual(["history"]);
+  await user.keyboard("{Tab}");
+  expect(selected()).toEqual(["runbooks"]);
+  expect(screen.getByRole("textbox", { name: "Search runbooks" })).toHaveAttribute("placeholder", "Search runbooks");
+  expect(await screen.findByText("No runbooks yet. Use Add to runbook in the form, or import a YAML file.")).toBeInTheDocument();
+  await user.keyboard("{Tab}");
+  expect(selected()).toEqual(["commands"]);
+});
+
+test("searching runbooks by description", async () => {
+  rb.list = { runbooks: [SECRETS, { slug: "envs", name: "Environments", stepCount: 1, hasHighRisk: false }], skipped: ["bad.yaml: not a runbook", "x.yaml: oops"] };
+  try {
+    useBridge.setState({ paletteOpen: true });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "runbooks" }));
+    expect(await screen.findAllByRole("option")).toHaveLength(2);
+    expect(screen.getByText("2 files skipped")).toHaveAttribute("title", ["bad.yaml: not a runbook", "x.yaml: oops"].join("\n"));
+    await user.type(screen.getByRole("textbox", { name: "Search runbooks" }), "rotate");
+    const options = await screen.findAllByRole("option");
+    expect(options).toHaveLength(1);
+    expect(options[0]).toHaveTextContent("Secrets");
+    expect(options[0]).toHaveTextContent("Rotate keys");
+    expect(options[0]).toHaveTextContent("2 steps");
+    expect(options[0]).toHaveTextContent("High risk");
+  } finally {
+    rb.list = { runbooks: [], skipped: [] };
+  }
+});
+
+test("Enter opens the runbook in place of the form", async () => {
+  rb.list = { runbooks: [SECRETS], skipped: [] };
+  rb.get.mockResolvedValue(loadedSecrets());
+  try {
+    useRunbook.setState({ open: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "runbooks" }));
+    await screen.findByRole("option");
+    await user.click(screen.getByRole("textbox", { name: "Search runbooks" }));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(useRunbook.getState().open?.slug).toBe("secrets"));
+    expect(rb.get).toHaveBeenCalledWith("secrets");
+    expect(useBridge.getState().paletteOpen).toBe(false);
+  } finally {
+    rb.list = { runbooks: [], skipped: [] };
+    useRunbook.getState().closeRunbook();
+  }
+});
+
+test("Import opens the imported runbook and shows its warnings", async () => {
+  rb.imp.mockResolvedValue(loadedSecrets(["Step 1: --bogus isn't a flag of az group list."]));
+  try {
+    useRunbook.setState({ open: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    const { RunbookView } = await import("../runbooks/RunbookView");
+    render(<QueryClientProvider client={new QueryClient()}><Palette /><RunbookView /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "runbooks" }));
+    await user.click(screen.getByRole("button", { name: "Import…" }));
+    expect(await screen.findByText("Step 1: --bogus isn't a flag of az group list.")).toBeInTheDocument();
+    expect(useRunbook.getState().open?.slug).toBe("secrets");
+    expect(useBridge.getState().paletteOpen).toBe(false);
+  } finally {
+    rb.imp.mockReset();
+    useRunbook.getState().closeRunbook();
+  }
+});
+
+test("a failed import shows its reason in the footer", async () => {
+  rb.imp.mockRejectedValue("That file isn't a runbook.");
+  try {
+    useBridge.setState({ paletteOpen: true });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "runbooks" }));
+    await user.click(screen.getByRole("button", { name: "Import…" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That file isn't a runbook.");
+    expect(useBridge.getState().paletteOpen).toBe(true);
+  } finally {
+    rb.imp.mockReset();
   }
 });

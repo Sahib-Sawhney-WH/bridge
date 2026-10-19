@@ -30,6 +30,8 @@ const pairs: [string, string][] = [
   ["danger", "bg-raised"], ["accent-text", "bg-raised"],
   // The runbook view: load warnings and risk tags on the pane background.
   ["warn", "bg"],
+  // The export dialog: cmd warnings on bg-raised.
+  ["warn", "bg-raised"],
 ];
 
 test.each(pairs)("%s on %s meets WCAG AA (4.5:1)", (fg, bg) => {

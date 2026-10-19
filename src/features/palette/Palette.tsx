@@ -1,20 +1,27 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClockCounterClockwise, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
+import { BookOpen, ClockCounterClockwise, DownloadSimple, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
 import { formatCount } from "../../lib/format";
 import { ipc } from "../../lib/ipc";
-import type { CatalogStatus, HistoryEntry, IndexEntry } from "../../lib/schema";
+import type { CatalogStatus, HistoryEntry, IndexEntry, RunbookSummary } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { CopyButton, INSTALL_COMMAND } from "../contexts/install";
 import { RiskTag } from "../guardrails/RiskTag";
 import { captureFromHistory } from "../runbooks/capture";
-import { useRunbook } from "../runbooks/store";
+import { searchRunbooks } from "../runbooks/search";
+import { errorText, RUNBOOKS_KEY, useRunbook } from "../runbooks/store";
 import { openCommand } from "./openCommand";
 import { groupByCli, prepareTargets, recentCommands, search } from "./search";
 
-type Mode = "commands" | "history";
-type Item = { kind: "command"; entry: IndexEntry } | { kind: "history"; entry: HistoryEntry };
+type Mode = "commands" | "history" | "runbooks";
+type Item =
+  | { kind: "command"; entry: IndexEntry }
+  | { kind: "history"; entry: HistoryEntry }
+  | { kind: "runbook"; entry: RunbookSummary };
+
+const MODES: Mode[] = ["commands", "history", "runbooks"];
+const nextMode = (m: Mode): Mode => MODES[(MODES.indexOf(m) + 1) % MODES.length] ?? "commands";
 
 function relativeDate(ts: number, now = Date.now()): string {
   const days = Math.max(0, Math.floor((startOfDay(now) - startOfDay(ts)) / 86_400_000));
@@ -54,6 +61,7 @@ export function Palette() {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<Mode>("commands");
   const [active, setActive] = useState(0);
+  const [footerError, setFooterError] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
   const index = useQuery({ queryKey: ["index"], queryFn: ipc.searchIndex, staleTime: Infinity });
@@ -64,15 +72,18 @@ export function Palette() {
     queryFn: () => ipc.listHistory(historyQuery || null, 50),
     enabled: open,
   });
+  const runbookList = useQuery({ queryKey: RUNBOOKS_KEY, queryFn: ipc.listRunbooks, enabled: open && mode === "runbooks" });
   const targets = useMemo(() => prepareTargets(index.data ?? []), [index.data]);
 
   const items: Item[] = useMemo(() => {
     if (mode === "history") return (history.data ?? []).map((entry) => ({ kind: "history", entry }));
+    if (mode === "runbooks") return searchRunbooks(runbookList.data?.runbooks ?? [], query).map((entry) => ({ kind: "runbook", entry }));
     const found = query.trim() ? groupByCli(search(targets, query)) : recentCommands(history.data ?? [], index.data ?? [], 6);
     return found.map((entry) => ({ kind: "command", entry }));
-  }, [mode, query, targets, history.data, index.data]);
+  }, [mode, query, targets, history.data, index.data, runbookList.data]);
 
   useEffect(() => setActive(0), [query, mode]);
+  useEffect(() => setFooterError(null), [mode, open]);
   useEffect(() => {
     if (!open) {
       setQuery("");
@@ -85,8 +96,29 @@ export function Palette() {
 
   const choose = async (item: Item | undefined) => {
     if (!item) return;
-    if (item.kind === "command") await openCommand(queryClient, item.entry.id);
+    if (item.kind === "runbook") {
+      // Opening only shows the runbook. Nothing runs.
+      try {
+        await useRunbook.getState().openRunbook(item.entry.slug);
+        setOpen(false);
+      } catch (e) {
+        setFooterError(errorText(e, "Couldn't open that runbook."));
+      }
+    } else if (item.kind === "command") await openCommand(queryClient, item.entry.id);
     else if (item.entry.commandId) await openCommand(queryClient, item.entry.commandId, item.entry.argv);
+  };
+
+  const importFile = async () => {
+    setFooterError(null);
+    try {
+      const loaded = await ipc.importRunbook();
+      if (!loaded) return;
+      void queryClient.invalidateQueries({ queryKey: RUNBOOKS_KEY });
+      useRunbook.getState().showLoaded(loaded);
+      setOpen(false);
+    } catch (e) {
+      setFooterError(errorText(e, "Couldn't import that file."));
+    }
   };
 
   /** Alt+Enter and the row button: turn a past run into a runbook step. Never runs anything. */
@@ -112,13 +144,18 @@ export function Palette() {
       void choose(items[active]);
     } else if (e.key === "Tab" && !e.shiftKey) {
       e.preventDefault();
-      setMode((m) => (m === "commands" ? "history" : "commands"));
+      setMode(nextMode);
     }
   };
 
-  const heading = mode === "history" ? "History" : query.trim() ? "Results" : "Recent";
+  const skipped = runbookList.data?.skipped ?? [];
+  const heading = mode === "history" ? "History" : mode === "runbooks" ? "Runbooks" : query.trim() ? "Results" : "Recent";
   const empty =
-    mode === "history"
+    mode === "runbooks"
+      ? query.trim()
+        ? "No runbooks match. Try part of a name or description."
+        : "No runbooks yet. Use Add to runbook in the form, or import a YAML file."
+      : mode === "history"
       ? query.trim()
         ? "No past runs match. Try part of a command, like \"keyvault\"."
         : "Nothing has run yet. Commands you run appear here, with secrets removed."
@@ -136,21 +173,27 @@ export function Palette() {
         >
           <Dialog.Title className="sr-only">Search commands</Dialog.Title>
           <div className="flex items-center gap-3 border-b border-line px-4">
-            {mode === "history" ? <ClockCounterClockwise size={16} className="text-faint" /> : <MagnifyingGlass size={16} className="text-faint" />}
+            {mode === "history" ? (
+              <ClockCounterClockwise size={16} className="text-faint" />
+            ) : mode === "runbooks" ? (
+              <BookOpen size={16} className="text-faint" />
+            ) : (
+              <MagnifyingGlass size={16} className="text-faint" />
+            )}
             <input
               autoFocus
               onKeyDown={onKeyDown}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={mode === "history" ? "Search what you've run" : "What do you want to do?"}
-              aria-label={mode === "history" ? "Search history" : "Search commands"}
+              placeholder={mode === "history" ? "Search what you've run" : mode === "runbooks" ? "Search runbooks" : "What do you want to do?"}
+              aria-label={mode === "history" ? "Search history" : mode === "runbooks" ? "Search runbooks" : "Search commands"}
               aria-controls="palette-results"
               aria-keyshortcuts={mode === "history" ? "Alt+Enter" : undefined}
               aria-activedescendant={items.length ? `palette-item-${active}` : undefined}
               className="h-12 flex-1 bg-transparent text-[14px] text-fg outline-none placeholder:text-faint"
             />
             <div role="tablist" aria-label="Search in" className="flex rounded-ctl border border-line p-0.5 text-[12px]">
-              {(["commands", "history"] as const).map((m) => (
+              {MODES.map((m) => (
                 <button
                   key={m}
                   role="tab"
@@ -169,7 +212,7 @@ export function Palette() {
             {items.length === 0 && <li className="px-2 py-6 text-center text-muted">{empty}</li>}
             {items.map((item, i) => {
               const selected = i === active;
-              const key = item.kind === "command" ? item.entry.id : String(item.entry.id);
+              const key = item.kind === "command" ? item.entry.id : item.kind === "runbook" ? `rb-${item.entry.slug}` : String(item.entry.id);
               const prev = items[i - 1];
               const showGroup =
                 mode === "commands" && !!query.trim() && item.kind === "command" && (prev?.kind !== "command" || prev.entry.cli !== item.entry.cli);
@@ -187,7 +230,16 @@ export function Palette() {
                   onClick={() => void choose(item)}
                   className={`flex cursor-default items-baseline gap-4 rounded-ctl px-3 py-2 ${selected ? "bg-bg" : ""}`}
                 >
-                  {item.kind === "command" ? (
+                  {item.kind === "runbook" ? (
+                    <>
+                      <span className="min-w-0 flex-1 truncate">
+                        <span className="text-fg">{item.entry.name}</span>
+                        {item.entry.description && <span className="ml-3 text-muted">{item.entry.description}</span>}
+                      </span>
+                      {item.entry.hasHighRisk && <RiskTag risk="high" />}
+                      <span className="shrink-0 text-[12px] text-faint">{item.entry.stepCount === 1 ? "1 step" : `${item.entry.stepCount} steps`}</span>
+                    </>
+                  ) : item.kind === "command" ? (
                     <>
                       <span className="min-w-0 flex-1 truncate text-fg">{item.entry.summary}</span>
                       {item.entry.status === "preview" && <span className="text-[12px] text-warn">Preview</span>}
@@ -230,7 +282,27 @@ export function Palette() {
               </span>
             ))}
             {mode === "history" && <span>Alt+Enter adds to a runbook</span>}
-            <span className="ml-auto">Tab switches to {mode === "commands" ? "history" : "commands"}</span>
+            {mode === "runbooks" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void importFile()}
+                  className="flex items-center gap-1 rounded-ctl px-1.5 py-0.5 text-muted hover:bg-bg hover:text-fg"
+                >
+                  <DownloadSimple size={14} weight="regular" aria-hidden />
+                  Import…
+                </button>
+                {skipped.length > 0 && (
+                  <span title={skipped.slice(0, 20).join("\n")}>{skipped.length === 1 ? "1 file skipped" : `${skipped.length} files skipped`}</span>
+                )}
+                {footerError && (
+                  <span role="alert" className="min-w-0 truncate text-danger">
+                    {footerError}
+                  </span>
+                )}
+              </>
+            )}
+            <span className="ml-auto shrink-0">Tab switches to {nextMode(mode)}</span>
           </footer>
           {(statuses.data ?? []).filter((s) => s.state === "missing").map((s) => (
             <div key={`install-${s.cli}`} className="flex items-center gap-2 border-t border-line px-4 py-2 text-[12px]">
