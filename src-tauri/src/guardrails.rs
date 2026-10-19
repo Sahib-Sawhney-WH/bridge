@@ -82,11 +82,11 @@ pub fn path_is_clean(argv: &[String], known: impl Fn(&str) -> bool) -> bool {
 /// for the command `argv` itself names, and the verb heuristic on `argv`. A caller can't lower it
 /// by sending a low-risk id with a high-risk argv.
 pub fn effective_risk(command_id: Option<&str>, argv: &[String], catalog_risk: impl Fn(&str) -> Option<Risk>) -> Risk {
-    let catalog = [command_id.and_then(&catalog_risk), catalog_risk(&id_from_argv(argv))];
-    // With no catalog entry, a flag before the path can hide the verb from the last-token reading,
-    // so every word counts. Known commands keep the last-token reading.
-    let verb = if catalog.iter().any(Option::is_some) { risk_for_argv(argv) } else { risk_for_any_word(argv) };
-    catalog.into_iter().flatten().chain(Some(verb)).max().unwrap_or(Risk::Low)
+    let argv_risk = catalog_risk(&id_from_argv(argv));
+    // An argv path the catalog doesn't know can hide its verb behind a flag, so every word counts.
+    // A known argv path keeps the last-token reading. A known command_id never vouches for an unknown argv path.
+    let verb = if argv_risk.is_some() { risk_for_argv(argv) } else { risk_for_any_word(argv) };
+    [command_id.and_then(&catalog_risk), argv_risk, Some(verb)].into_iter().flatten().max().unwrap_or(Risk::Low)
 }
 
 /// The highest verb-heuristic risk of any non-flag word after the program.
@@ -194,6 +194,13 @@ mod tests {
         let risk = effective_risk(None, &argv, |_| None);
         assert_eq!(risk, Risk::High);
         assert_eq!(gate(risk, true, &argv, "C"), Gate::TypeName { expected: "x".into(), hint: "-n".into() });
+    }
+
+    #[test]
+    fn a_known_low_command_id_cannot_vouch_for_an_unknown_argv_path() {
+        let catalog = |id: &str| if id == "az group list" { Some(Risk::Low) } else { None };
+        let argv = v(&["az", "group", "--only-show-errors", "delete", "-n", "x"]);
+        assert_eq!(effective_risk(Some("az group list"), &argv, catalog), Risk::High);
     }
 
     #[test]
