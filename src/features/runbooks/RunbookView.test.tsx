@@ -7,6 +7,7 @@ import { parse } from "yaml";
 import { SECRET_MASK } from "../../lib/argv";
 import type { CommandSchema, LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
+import { ConfirmDialog } from "../guardrails/ConfirmDialog";
 import { handleRunExit } from "../terminal/runInTerminal";
 import { RunbookView } from "./RunbookView";
 import { useRunbook } from "./store";
@@ -339,4 +340,47 @@ test("make-variable reports an error when another runbook opened during the save
   await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("The variable wasn't saved");
   expect(useRunbook.getState().values.vault_name).toBeUndefined();
+});
+
+test("a step confirmed in the PROD dialog gets its status when it exits", async () => {
+  m.runGate.mockResolvedValue({ kind: "typeName", expected: "kv-contoso-prod", hint: "--vault-name" });
+  await mount(COMMENTED);
+  render(<ConfirmDialog />);
+  // An old result from an earlier run.
+  act(() => useRunbook.getState().setStepStatus(1, "failed"));
+  expect(screen.getByText("Failed")).toBeInTheDocument();
+  await userEvent.click(runButtons()[1]!);
+  const dialog = await screen.findByRole("dialog");
+  // While the confirm is pending, the old result is gone.
+  expect(screen.queryByText("Failed")).not.toBeInTheDocument();
+  expect(useRunbook.getState().stepStatus[1]).toBeUndefined();
+  await userEvent.type(within(dialog).getByLabelText(/to confirm/), "kv-contoso-prod");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(1));
+  const call = m.runCommand.mock.calls[0]!;
+  expect(call[5]).toBe("kv-contoso-prod");
+  expect(call[6]).toEqual({ name: "Rotate a key vault secret", step: 2 });
+  act(() => handleRunExit(call[0] as string, 0, 5));
+  expect(screen.getByText("Done")).toBeInTheDocument();
+  expect(useRunbook.getState().stepStatus[1]).toBe("done");
+});
+
+test("a pending repeat confirm clears the step's old status", async () => {
+  m.runGate.mockResolvedValue({ kind: "repeat" });
+  await mount(COMMENTED);
+  act(() => useRunbook.getState().setStepStatus(1, "done"));
+  expect(screen.getByText("Done")).toBeInTheDocument();
+  await userEvent.click(runButtons()[1]!);
+  await waitFor(() => expect(runButtons()[1]).toHaveTextContent("Run again to confirm"));
+  expect(screen.queryByText("Done")).not.toBeInTheDocument();
+});
+
+test("running a single step clears an old run-all message", async () => {
+  await mount(COMMENTED);
+  act(() => useRunbook.getState().setRunAllState({ step: 1, stopping: false, message: "Run all stopped after step 1." }));
+  expect(screen.getByText("Run all stopped after step 1.")).toBeInTheDocument();
+  await userEvent.click(runButtons()[1]!);
+  await waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText("Run all stopped after step 1.")).not.toBeInTheDocument();
+  expect(useRunbook.getState().runAllState).toBeNull();
 });

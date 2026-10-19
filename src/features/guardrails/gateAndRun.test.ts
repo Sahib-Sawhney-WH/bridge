@@ -115,3 +115,11 @@ test("armConfirm: false returns repeat and typeName without setting a confirm or
 test("armConfirm: false still runs when the gate is clear", async () => {
   expect(await gateAndRun({ ...req, armConfirm: false })).toBe("started");
 });
+
+test("typeName keeps afterExit for the confirmed run", async () => {
+  gate = { kind: "typeName", expected: "rg-x", hint: "--name" };
+  const afterExit = vi.fn();
+  await gateAndRun({ ...req, afterExit });
+  const c = useBridge.getState().confirm;
+  expect(c?.kind === "typeName" && c.afterExit).toBe(afterExit);
+});

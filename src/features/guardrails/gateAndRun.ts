@@ -45,7 +45,7 @@ export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
   }
   if (gate.kind === "typeName") {
     if (armConfirm) {
-      now.setConfirm({ kind: "typeName", argv: built.argv, display, built, commandId, expected: gate.expected, hint: gate.hint, runbook });
+      now.setConfirm({ kind: "typeName", argv: built.argv, display, built, commandId, expected: gate.expected, hint: gate.hint, runbook, afterExit });
     }
     return "typeName";
   }

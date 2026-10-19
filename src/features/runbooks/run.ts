@@ -65,9 +65,16 @@ async function start(open: LoadedRunbook, i: number, p: Prepared, armConfirm: bo
 export async function runStep(i: number): Promise<GateOutcome | { error: string }> {
   const open = useRunbook.getState().open;
   if (!open) return { error: "This runbook is closed." };
+  // A single run makes an old run-all message out of date.
+  if (!isRunAllActive()) useRunbook.getState().setRunAllState(null);
   const p = prepare(open, i);
   if ("error" in p) return p;
-  return (await start(open, i, p, true)).outcome;
+  const { outcome } = await start(open, i, p, true);
+  // A confirm is pending: no old Done or Failed may show for this step meanwhile.
+  if ((outcome === "repeat" || outcome === "typeName") && useRunbook.getState().open?.slug === open.slug) {
+    useRunbook.getState().setStepStatus(i, null);
+  }
+  return outcome;
 }
 
 /** The run that may write `runAllState`. */

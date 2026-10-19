@@ -36,7 +36,7 @@ function ConfirmBody({ confirm }: { confirm: TypeName }) {
     e.preventDefault();
     if (!matches) return;
     setConfirm(null);
-    void runInTerminal(confirm.argv, confirm.display, { commandId: confirm.commandId, confirmation: typed, runbook: confirm.runbook });
+    void runInTerminal(confirm.argv, confirm.display, { commandId: confirm.commandId, confirmation: typed, runbook: confirm.runbook, afterExit: confirm.afterExit });
   };
 
   return (

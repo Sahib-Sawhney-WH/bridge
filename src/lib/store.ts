@@ -14,6 +14,8 @@ export type Confirm =
       expected: string;
       hint: string;
       runbook?: RunbookTag;
+      /** Called with the exit code when the confirmed run ends, so a runbook step gets its status. */
+      afterExit?: (code: number | null) => void;
     };
 
 export type RunState = {
