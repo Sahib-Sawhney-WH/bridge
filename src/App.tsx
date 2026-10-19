@@ -3,6 +3,7 @@ import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useQueryClient } from "@tanstack/react-query";
 import { ContextBar } from "./features/contexts/ContextBar";
 import { ConfirmDialog } from "./features/guardrails/ConfirmDialog";
+import { AddToRunbookDialog } from "./features/runbooks/AddToRunbookDialog";
 import { Palette } from "./features/palette/Palette";
 import { runCurrentCommand } from "./features/form/CommandForm";
 import { FormPane } from "./features/form/FormPane";
@@ -79,6 +80,7 @@ export function App() {
       </PanelGroup>
       <Palette />
       <ConfirmDialog />
+      <AddToRunbookDialog />
     </div>
   );
 }

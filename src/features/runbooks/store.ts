@@ -1,0 +1,94 @@
+import { create } from "zustand";
+import { ipc } from "../../lib/ipc";
+import type { LoadedRunbook } from "../../lib/schema";
+import type { Capture } from "./capture";
+
+/** What the runbook view shows while a step runs. Used by the run buttons. */
+export type StepStatus = "running" | "done" | "failed";
+
+type RunbookState = {
+  /** A captured step waiting for the user to pick a runbook. Holds placeholders, never secret values. */
+  pending: Capture | null;
+  startCapture: (c: Capture) => void;
+  cancelCapture: () => void;
+  /** The runbook being viewed. Its `text` is the file's exact content. */
+  open: LoadedRunbook | null;
+  /** Values for the open runbook's variables. Memory only, cleared on close. */
+  values: Record<string, string>;
+  setValue: (name: string, value: string) => void;
+  stepStatus: Record<number, StepStatus>;
+  setStepStatus: (index: number, status: StepStatus | null) => void;
+  saveError: string | null;
+  clearSaveError: () => void;
+  openRunbook: (slug: string) => Promise<void>;
+  closeRunbook: () => void;
+  /** Queued: each edit runs on the text the previous save returned. */
+  applyEdit: (change: (text: string) => string) => Promise<void>;
+  /** Runs after every successful save, so the runbook list can refresh. */
+  onSaved: (() => void) | null;
+  setOnSaved: (fn: (() => void) | null) => void;
+};
+
+/** One chain for all edits, so a quick sequence never loses one (ruling 7). */
+let chain: Promise<void> = Promise.resolve();
+/** Bumped when a failure drops the queue, so edits queued before it are skipped. */
+let epoch = 0;
+
+function messageOf(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e instanceof Error) return e.message;
+  if (e && typeof e === "object" && "message" in e && typeof e.message === "string") return e.message;
+  return "Couldn't save the runbook.";
+}
+
+export const useRunbook = create<RunbookState>((set, get) => ({
+  pending: null,
+  startCapture: (c) => set({ pending: c }),
+  cancelCapture: () => set({ pending: null }),
+  open: null,
+  values: {},
+  setValue: (name, value) => set((s) => ({ values: { ...s.values, [name]: value } })),
+  stepStatus: {},
+  setStepStatus: (index, status) =>
+    set((s) => {
+      const next = { ...s.stepStatus };
+      if (status === null) delete next[index];
+      else next[index] = status;
+      return { stepStatus: next };
+    }),
+  saveError: null,
+  clearSaveError: () => set({ saveError: null }),
+  onSaved: null,
+  setOnSaved: (fn) => set({ onSaved: fn }),
+
+  openRunbook: async (slug) => {
+    const loaded = await ipc.getRunbook(slug);
+    const values: Record<string, string> = {};
+    for (const [name, def] of Object.entries(loaded.runbook.variables)) {
+      if (!def.secret && def.default !== undefined) values[name] = def.default;
+    }
+    set({ open: loaded, values, stepStatus: {}, saveError: null });
+  },
+  closeRunbook: () => set({ open: null, values: {}, stepStatus: {}, saveError: null }),
+
+  applyEdit: (change) => {
+    const mine = epoch;
+    const run = async () => {
+      if (mine !== epoch) return; // an earlier edit failed and dropped the queue
+      const current = get().open;
+      if (!current) return;
+      try {
+        const next = change(current.text);
+        if (next === current.text) return;
+        const saved = await ipc.saveRunbook(current.slug, next, current.modified);
+        set({ open: saved, saveError: null });
+        get().onSaved?.();
+      } catch (e) {
+        epoch++;
+        set({ saveError: messageOf(e) });
+      }
+    };
+    chain = chain.then(run, run);
+    return chain;
+  },
+}));

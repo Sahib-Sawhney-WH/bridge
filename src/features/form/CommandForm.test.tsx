@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
 import type { CommandSchema, Gate } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
+import { useRunbook } from "../runbooks/store";
 import { CommandForm, runCurrentCommand } from "./CommandForm";
 
 const run = vi.fn((..._args: unknown[]) => Promise.resolve());
@@ -317,4 +318,30 @@ test("the table switch is hidden when the command has its own --output", () => {
   });
   render(<CommandForm />);
   expect(screen.queryByRole("switch", { name: "Show results as a table" })).not.toBeInTheDocument();
+});
+
+test("Add to runbook captures the form without its secret", async () => {
+  useRunbook.setState({ pending: null });
+  useBridge.setState({ values: { ...filled, "--value": "hunter2" } });
+  render(<CommandForm />);
+  await userEvent.click(screen.getByRole("button", { name: "Add to runbook" }));
+  const pending = useRunbook.getState().pending;
+  expect(pending?.argv.slice(-2)).toEqual(["--value", "${value}"]);
+  expect(JSON.stringify(pending)).not.toContain("hunter2");
+  expect(run).not.toHaveBeenCalled();
+});
+
+test("Add to runbook is disabled while a required non-secret field is empty", () => {
+  useBridge.setState({ values: { "--vault-name": "kv" } });
+  render(<CommandForm />);
+  expect(screen.getByRole("button", { name: "Add to runbook" })).toBeDisabled();
+});
+
+test("Add to runbook is disabled while a command is running", () => {
+  useBridge.setState({
+    values: filled,
+    run: { runId: "r", display: "", commandId: null, startedAt: 0, status: "running" },
+  });
+  render(<CommandForm />);
+  expect(screen.getByRole("button", { name: "Add to runbook" })).toBeDisabled();
 });

@@ -5,6 +5,7 @@ import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
 import type { CommandSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { CommandForm } from "../form/CommandForm";
+import { useRunbook } from "../runbooks/store";
 import { Palette } from "./Palette";
 
 const missing = vi.hoisted(() => ({ on: false, history: [] as unknown[] }));
@@ -123,5 +124,54 @@ test("picking a command hands focus to its first field without loading that fiel
     expect(resolver.resolve).not.toHaveBeenCalled();
   } finally {
     resolver.on = false;
+  }
+});
+
+test("Alt+Enter on a history row opens the picker", async () => {
+  missing.history = [
+    { id: 1, ts: 1, cli: "az", commandId: "az group list", argv: ["az", "group", "list", "--password", "***"], context: { runbook: { name: "Ops", step: 3 } }, exitCode: 0, durationMs: 1 },
+  ];
+  try {
+    useRunbook.setState({ pending: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    const search = await screen.findByRole("textbox", { name: "Search commands" });
+    await user.click(search);
+    await user.keyboard("{Tab}");
+    expect(await screen.findByRole("textbox", { name: "Search history" })).toHaveAttribute("aria-keyshortcuts", "Alt+Enter");
+    expect(await screen.findByText("Ops · step 3")).toBeInTheDocument();
+    expect(screen.getByText("Alt+Enter adds to a runbook")).toBeInTheDocument();
+    await screen.findByRole("option");
+    await user.keyboard("{Alt>}{Enter}{/Alt}");
+    expect(useBridge.getState().paletteOpen).toBe(false);
+    const argv = useRunbook.getState().pending?.argv ?? [];
+    expect(argv).toContain("${password}");
+    expect(argv).not.toContain("***");
+    expect(useBridge.getState().command).toBeNull();
+  } finally {
+    missing.history = [];
+  }
+});
+
+test("the row button captures a history row with a command id and is not a tab stop", async () => {
+  missing.history = [
+    { id: 1, ts: 1, cli: "az", commandId: "az group list", argv: ["az", "group", "list"], context: {}, exitCode: 0, durationMs: 1 },
+    { id: 2, ts: 2, cli: "az", commandId: null, argv: ["az", "x"], context: {}, exitCode: 0, durationMs: 1 },
+  ];
+  try {
+    useRunbook.setState({ pending: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "history" }));
+    const buttons = await screen.findAllByRole("button", { name: "Add to runbook" });
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveAttribute("tabindex", "-1");
+    await user.click(buttons[0]!);
+    expect(useRunbook.getState().pending?.argv).toEqual(["az", "group", "list"]);
+    expect(useBridge.getState().paletteOpen).toBe(false);
+  } finally {
+    missing.history = [];
   }
 });

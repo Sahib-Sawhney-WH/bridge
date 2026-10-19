@@ -26,6 +26,8 @@ const pairs: [string, string][] = [
   ["text", "bg-raised"], ["text", "border"], ["text-muted", "border"], ["danger", "bg"], ["accent-text", "bg"],
   // The results table and output tabs: counts, hints and headers on bg-sunken, the 5,000-row notice.
   ["text-muted", "bg-sunken"], ["text-faint", "bg-sunken"], ["warn", "bg-sunken"],
+  // The Add to runbook dialog: the inline error and the "New runbook" link on bg-raised.
+  ["danger", "bg-raised"], ["accent-text", "bg-raised"],
 ];
 
 test.each(pairs)("%s on %s meets WCAG AA (4.5:1)", (fg, bg) => {

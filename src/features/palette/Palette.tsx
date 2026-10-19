@@ -1,13 +1,15 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClockCounterClockwise, MagnifyingGlass } from "@phosphor-icons/react";
+import { ClockCounterClockwise, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
 import { formatCount } from "../../lib/format";
 import { ipc } from "../../lib/ipc";
 import type { CatalogStatus, HistoryEntry, IndexEntry } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { CopyButton, INSTALL_COMMAND } from "../contexts/install";
 import { RiskTag } from "../guardrails/RiskTag";
+import { captureFromHistory } from "../runbooks/capture";
+import { useRunbook } from "../runbooks/store";
 import { openCommand } from "./openCommand";
 import { groupByCli, prepareTargets, recentCommands, search } from "./search";
 
@@ -87,8 +89,19 @@ export function Palette() {
     else if (item.entry.commandId) await openCommand(queryClient, item.entry.commandId, item.entry.argv);
   };
 
+  /** Alt+Enter and the row button: turn a past run into a runbook step. Never runs anything. */
+  const capture = (item: Item | undefined) => {
+    if (!item || item.kind !== "history" || !item.entry.commandId) return;
+    const summary = (index.data ?? []).find((c) => c.id === item.entry.commandId)?.summary ?? null;
+    useRunbook.getState().startCapture(captureFromHistory(item.entry, summary));
+    setOpen(false);
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown") {
+    if (e.key === "Enter" && e.altKey) {
+      e.preventDefault();
+      if (mode === "history") capture(items[active]);
+    } else if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((a) => Math.max(0, Math.min(a + 1, items.length - 1)));
     } else if (e.key === "ArrowUp") {
@@ -132,6 +145,7 @@ export function Palette() {
               placeholder={mode === "history" ? "Search what you've run" : "What do you want to do?"}
               aria-label={mode === "history" ? "Search history" : "Search commands"}
               aria-controls="palette-results"
+              aria-keyshortcuts={mode === "history" ? "Alt+Enter" : undefined}
               aria-activedescendant={items.length ? `palette-item-${active}` : undefined}
               className="h-12 flex-1 bg-transparent text-[14px] text-fg outline-none placeholder:text-faint"
             />
@@ -184,6 +198,21 @@ export function Palette() {
                     <>
                       <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-fg">{item.entry.argv.join(" ")}</span>
                       <HistoryContext context={item.entry.context} />
+                      {item.entry.commandId && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label="Add to runbook"
+                          title="Add to runbook (Alt+Enter)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            capture(item);
+                          }}
+                          className="shrink-0 rounded-ctl p-1 text-faint hover:bg-raised hover:text-muted"
+                        >
+                          <ListPlus size={14} weight="regular" aria-hidden />
+                        </button>
+                      )}
                       <span className={`shrink-0 text-[12px] ${item.entry.exitCode === 0 ? "text-faint" : "text-danger"}`}>
                         {item.entry.exitCode === 0 ? when(item.entry.ts) : `exit ${item.entry.exitCode ?? "?"}`}
                       </span>
@@ -200,6 +229,7 @@ export function Palette() {
                 {statusLine(s)}
               </span>
             ))}
+            {mode === "history" && <span>Alt+Enter adds to a runbook</span>}
             <span className="ml-auto">Tab switches to {mode === "commands" ? "history" : "commands"}</span>
           </footer>
           {(statuses.data ?? []).filter((s) => s.state === "missing").map((s) => (
@@ -218,10 +248,16 @@ export function Palette() {
 /** The context a run happened in. Older rows have none, so everything is narrowed. */
 function HistoryContext({ context }: { context: Record<string, unknown> }) {
   const name = typeof context.contextName === "string" && context.contextName ? context.contextName : null;
-  if (!name) return null;
+  const rb = context.runbook;
+  const tag =
+    rb && typeof rb === "object" && "name" in rb && "step" in rb && typeof rb.name === "string" && typeof rb.step === "number"
+      ? `${rb.name} · step ${rb.step}`
+      : null;
+  if (!name && !tag) return null;
   return (
     <>
-      <span className="max-w-[10rem] shrink-0 truncate text-[12px] text-faint">{name}</span>
+      {tag && <span className="max-w-[12rem] shrink-0 truncate text-[12px] text-faint">{tag}</span>}
+      {name && <span className="max-w-[10rem] shrink-0 truncate text-[12px] text-faint">{name}</span>}
       {context.production === true && (
         <span className="rounded-ctl bg-danger px-1.5 text-[11px] font-semibold tracking-wide text-on-danger">PROD</span>
       )}

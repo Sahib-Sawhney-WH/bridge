@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import * as Collapsible from "@radix-ui/react-collapsible";
 import { create } from "zustand";
-import { CaretRight, Play, X } from "@phosphor-icons/react";
+import { CaretRight, ListPlus, Play, X } from "@phosphor-icons/react";
 import { buildCommand, canShowTable, exampleToValues, formatForDisplay } from "../../lib/argv";
 import type { ParamSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
@@ -9,6 +9,8 @@ import { firstError, validate } from "../../lib/validate";
 import { whatIfArgv, whatIfFor } from "../../lib/whatif";
 import { gateAndRun } from "../guardrails/gateAndRun";
 import { RiskTag } from "../guardrails/RiskTag";
+import { canCapture, captureFromForm } from "../runbooks/capture";
+import { useRunbook } from "../runbooks/store";
 import { runInTerminal } from "../terminal/runInTerminal";
 import { Field } from "./Field";
 import { Preview } from "./Preview";
@@ -273,6 +275,15 @@ export function CommandForm() {
               Preview changes <code className="ml-1 font-mono text-[12px] text-faint">what-if</code>
             </button>
           )}
+          <button
+            type="button"
+            disabled={running || !canCapture(command, values)}
+            onClick={() => useRunbook.getState().startCapture(captureFromForm(command, values, asTable))}
+            className="flex items-center gap-1.5 rounded-ctl border border-line-strong px-3 py-1.5 text-muted hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <ListPlus size={14} weight="regular" aria-hidden />
+            Add to runbook
+          </button>
           {!running && error ? (
             <span role="alert" className="min-w-0 truncate text-[12px] text-danger" title={error}>
               {error}
