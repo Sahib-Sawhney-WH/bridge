@@ -1,0 +1,96 @@
+import { useEffect, useRef } from "react";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { events, ipc } from "../../lib/ipc";
+import { StatusStrip } from "./StatusStrip";
+import { terminalBus } from "./terminalBus";
+
+function cssVar(name: string): string {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+export function TerminalPane() {
+  const host = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    const term = new Terminal({
+      fontFamily: '"Geist Mono Variable", "Cascadia Mono", Consolas, monospace',
+      fontSize: 13,
+      lineHeight: 1.35,
+      cursorBlink: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      scrollback: 10_000,
+      theme: {
+        background: cssVar("--bg-sunken"),
+        foreground: cssVar("--text"),
+        cursor: cssVar("--accent"),
+        cursorAccent: cssVar("--bg-sunken"),
+        selectionBackground: "rgba(63, 184, 163, 0.3)",
+        black: "#1d1f23", brightBlack: "#5d6168",
+        red: "#f2a7a5", brightRed: "#f7c1bf",
+        green: "#5fd0bb", brightGreen: "#86e0cf",
+        yellow: "#e0b45c", brightYellow: "#ecc983",
+        blue: "#7fa7e8", brightBlue: "#a3c0f0",
+        magenta: "#c49be0", brightMagenta: "#d6b8ea",
+        cyan: "#6fc6d6", brightCyan: "#98d8e3",
+        white: "#c9cbd0", brightWhite: "#e7e8ea",
+      },
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.loadAddon(new WebLinksAddon());
+    term.open(el);
+    fit.fit();
+    terminalBus.attach(term);
+
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown") return true;
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
+        if (term.hasSelection()) void navigator.clipboard.writeText(term.getSelection());
+        return false;
+      }
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "v") {
+        void navigator.clipboard.readText().then((t) => terminalBus.input(t));
+        return false;
+      }
+      // App-level shortcuts (Ctrl+K, Ctrl+Enter, Ctrl+backtick) are handled in App.
+      if (e.ctrlKey && !e.shiftKey && ["k", "Enter", "`"].includes(e.key)) return false;
+      return true;
+    });
+    const onData = term.onData((d) => terminalBus.input(d));
+
+    const ro = new ResizeObserver(() => {
+      fit.fit();
+      terminalBus.resized(term.cols, term.rows);
+    });
+    ro.observe(el);
+
+    const startShell = () => void ipc.shellStart(term.cols, term.rows).catch((err) => term.write(`\r\n${String(err)}\r\n`));
+    const subs = [
+      events.onShellOutput((p) => term.write(p.data)),
+      events.onRunOutput((p) => term.write(p.data)),
+      events.onShellExit(() => {
+        term.write("\r\n\x1b[2mPowerShell exited. Restarting...\x1b[0m\r\n");
+        startShell();
+      }),
+    ];
+    startShell();
+
+    return () => {
+      ro.disconnect();
+      onData.dispose();
+      subs.forEach((p) => void p.then((off) => off()));
+      terminalBus.detach();
+      term.dispose();
+    };
+  }, []);
+
+  return (
+    <section aria-label="Terminal" className="flex h-full flex-col bg-sunken">
+      <StatusStrip />
+      <div ref={host} className="min-h-0 flex-1 px-3 py-2" />
+    </section>
+  );
+}

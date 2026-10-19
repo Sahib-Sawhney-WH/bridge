@@ -3,6 +3,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { App } from "./App";
 import { useBridge } from "./lib/store";
 
+// xterm needs a real canvas, so the terminal pane is stubbed here.
+vi.mock("./features/terminal/TerminalPane", () => ({ TerminalPane: () => <div /> }));
+
 vi.mock("./lib/ipc", () => ({
   ipc: {
     searchIndex: () => Promise.resolve([]),
