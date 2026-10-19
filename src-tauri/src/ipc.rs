@@ -977,7 +977,7 @@ mod tests {
         use crate::runbooks::inspect::StepInfo;
         use crate::runbooks::store::LoadedRunbook;
         use crate::runbooks::{RunbookFile, Step};
-        let step = |stop| Step { title: "T".into(), argv: v(&["az", "group", "delete"]), stop_on_failure: stop };
+        let step = |stop| Step { title: "T".into(), argv: v(&["az", "group", "delete"]), stop_on_failure: stop, keep: Default::default(), for_each: None };
         let loaded = LoadedRunbook {
             slug: "s".into(),
             text: "name: R

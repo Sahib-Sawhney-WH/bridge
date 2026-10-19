@@ -87,9 +87,20 @@ export type ResolveResult = { options: ResolverOption[]; error?: string };
 
 // Mirror of src-tauri/src/runbooks (mod.rs, inspect.rs, store.rs, export.rs) and ipc.rs (RunbookTag).
 // Optional fields are absent from the JSON when unset; Rust skips `None`.
-export type RunbookVariable = { label?: string; default?: string; secret?: boolean; resolver?: string };
+/** `list` is present only when true: the value is a list of items (one per line in the app). */
+export type RunbookVariable = { label?: string; default?: string; secret?: boolean; resolver?: string; list?: boolean };
 /** `stopOnFailure` is present only when it is `false`. Absent means `true`. */
-export type RunbookStep = { title: string; argv: string[]; stopOnFailure?: boolean };
+/**
+ * `keep` maps a variable to the field of this step's JSON result it takes (absent when empty).
+ * `forEach` names the list variable this step runs once for each item of.
+ */
+export type RunbookStep = {
+  title: string;
+  argv: string[];
+  stopOnFailure?: boolean;
+  keep?: Record<string, string>;
+  forEach?: string;
+};
 export type RunbookFile = {
   name: string;
   description?: string;

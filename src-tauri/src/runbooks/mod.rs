@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub mod export;
+pub mod flow;
 pub mod inspect;
 pub mod store;
 
@@ -20,7 +21,7 @@ pub const RESERVED: &[&str] = &[
     "erroractionpreference", "psnativecommandargumentpassing", "verbosepreference", "confirmpreference",
     "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest", "iswindows",
     "islinux", "ismacos", "iscoreclr", "switch", "stacktrace", "pscmdlet", "psboundparameters", "psscriptroot",
-    "pscommandpath",
+    "pscommandpath", "rb_out", "rb_item", "rb_failed", "rb_total", "rb_status",
 ];
 
 const MAX_LINE: usize = 200;
@@ -36,6 +37,9 @@ pub struct Variable {
     pub secret: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolver: Option<String>,
+    /// A list of items (one per line in the app). Written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub list: bool,
 }
 
 fn default_true() -> bool {
@@ -53,6 +57,12 @@ pub struct Step {
     pub argv: Vec<String>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub stop_on_failure: bool,
+    /// Variable <- field of this step's JSON result.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub keep: IndexMap<String, String>,
+    /// The list variable this step runs once for each item of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_each: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -138,6 +148,12 @@ fn check_variables(rb: &RunbookFile) -> Result<(), String> {
         }
         if var.secret && var.default.is_some() {
             return Err(format!("Variable {name}: a secret can't have a default."));
+        }
+        if var.list && var.secret {
+            return Err(format!("Variable {name}: a list can't be secret."));
+        }
+        if var.list && var.default.is_some() {
+            return Err(format!("Variable {name}: a list can't have a default."));
         }
         for (what, text) in [("label", &var.label), ("default", &var.default)] {
             if text.as_ref().is_some_and(|t| !one_line(t)) {
@@ -247,6 +263,7 @@ pub fn validate(rb: &RunbookFile) -> Result<(), String> {
     for (i, step) in rb.steps.iter().enumerate() {
         check_step(rb, i + 1, step)?;
     }
+    flow::check_flow(rb)?;
     Ok(())
 }
 

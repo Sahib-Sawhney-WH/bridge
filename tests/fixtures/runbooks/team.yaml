@@ -1,0 +1,14 @@
+name: Add a team
+variables:
+  name: { label: Environment name }
+  env: { label: Environment, list: false }
+  members: { label: Team members, list: true }
+steps:
+  - title: Create the environment
+    argv: ["pac", "admin", "create", "--name", "${name}", "--type", "Sandbox", "--json"]
+    keep:
+      env: EnvironmentId          # variable <- field in the JSON result
+  - title: Add each team member
+    argv: ["pac", "admin", "assign-user", "--environment", "${env}", "--user", "${members}", "--role", "Basic User"]
+    forEach: members
+    stopOnFailure: false

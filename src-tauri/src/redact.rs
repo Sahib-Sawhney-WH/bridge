@@ -7,6 +7,17 @@ const SECRET_FLAGS: [&str; 10] = [
     "--certificate-password", "--token", "--sas-token", "--connection-string",
 ];
 
+/// Words that make a result field look secret. Mirrored in `src/features/runbooks/keep.ts`.
+pub const SECRET_FIELD_WORDS: &[&str] = &["secret", "password", "passwd", "token", "credential", "connectionstring"];
+
+/// True when a result field (a dotted path, judged by its last segment) looks like it holds a secret:
+/// lowercased with `_` and `-` removed, it contains a secret word or ends with `key` or `keys`.
+pub fn is_secret_field(field: &str) -> bool {
+    let last = field.rsplit('.').next().unwrap_or(field);
+    let name: String = last.chars().filter(|c| *c != '_' && *c != '-').collect::<String>().to_lowercase();
+    SECRET_FIELD_WORDS.iter().any(|w| name.contains(w)) || name.ends_with("key") || name.ends_with("keys")
+}
+
 /// Flag-name heuristic, used when the schema doesn't say (or isn't known).
 pub fn is_secret_flag(flag: &str, path: &[String]) -> bool {
     let f = flag.to_ascii_lowercase();
@@ -112,6 +123,16 @@ mod tests {
     use super::*;
     use crate::catalog::schema::{Cli, GeneratedFrom, ParamSchema, Risk, Source};
     use crate::paths::fixtures_dir;
+
+    #[test]
+    fn secret_looking_fields() {
+        for f in ["password", "clientSecret", "properties.primaryKey", "accessToken", "connection_string", "sasKeys", "tokenExpiry"] {
+            assert!(is_secret_field(f), "{f}");
+        }
+        for f in ["EnvironmentId", "keyVaultId", "userPrincipalName", "monkeyName", "displayName"] {
+            assert!(!is_secret_field(f), "{f}");
+        }
+    }
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
