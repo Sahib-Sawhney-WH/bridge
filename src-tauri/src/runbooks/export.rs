@@ -471,7 +471,7 @@ fn block(text: &str, indent: usize) -> String {
 fn secret_guards(rb: &RunbookFile, p: &[Vec<Part>], target: Target) -> Vec<String> {
     rb.variables
         .iter()
-        .filter(|(name, v)| v.secret && uses(p, name))
+        .filter(|(name, v)| v.secret && uses(p, name) && crate::runbooks::flow::keeper(rb, name).is_none())
         .map(|(name, _)| {
             let x = env_name(name);
             let (test, kind) = match target {
@@ -552,9 +552,7 @@ fn github(rb: &RunbookFile) -> Result<String, String> {
         }
         out.push("        run: |".to_string());
         out.push(block(&script, 10));
-        return Ok(out.join("
-") + "
-");
+        return Ok(out.join("\n") + "\n");
     }
     for (i, step) in rb.steps.iter().enumerate() {
         let p = parsed(step, i + 1)?;
@@ -570,16 +568,13 @@ fn github(rb: &RunbookFile) -> Result<String, String> {
         }
         out.push("        run: |".to_string());
         let script = if step.for_each.is_some() {
-            format!("set -euo pipefail
-{}", flow::ci_loop_script(rb, i + 1, step, &p, Target::GitHubActions))
+            format!("set -euo pipefail\n{}", flow::ci_loop_script(rb, i + 1, step, &p, Target::GitHubActions))
         } else {
             ci_script(rb, &p, Target::GitHubActions)
         };
         out.push(block(&script, 10));
     }
-    Ok(out.join("
-") + "
-")
+    Ok(out.join("\n") + "\n")
 }
 
 fn ado_env(rb: &RunbookFile, wanted: impl Fn(&str) -> bool) -> Vec<String> {
@@ -625,9 +620,7 @@ fn azure_devops(rb: &RunbookFile) -> Result<String, String> {
             out.push("    env:".to_string());
             out.extend(env);
         }
-        return Ok(out.join("
-") + "
-");
+        return Ok(out.join("\n") + "\n");
     }
     for (i, step) in rb.steps.iter().enumerate() {
         let p = parsed(step, i + 1)?;
@@ -637,8 +630,7 @@ fn azure_devops(rb: &RunbookFile) -> Result<String, String> {
         } else {
             ci_script(rb, &p, Target::AzureDevOps)
         };
-        out.push(block(&format!("set -euo pipefail
-{script}"), 6));
+        out.push(block(&format!("set -euo pipefail\n{script}"), 6));
         out.push(format!("    displayName: {}", yaml_str(&step.title)));
         let env = ado_env(rb, |name| uses(&p, name));
         if !env.is_empty() {
@@ -649,9 +641,7 @@ fn azure_devops(rb: &RunbookFile) -> Result<String, String> {
             out.push("    continueOnError: true".to_string());
         }
     }
-    Ok(out.join("
-") + "
-")
+    Ok(out.join("\n") + "\n")
 }
 
 /// Exports a runbook. Only the PowerShell export carries warnings (cmd metacharacters, ruling 20).

@@ -273,8 +273,12 @@ pub(super) fn ci_loop_script(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<P
     }
     lines.extend(bash_step(rb, n, step, p));
     lines.push("exit \"$rb_status\"".to_string());
-    lines.join("
-")
+    lines.join("\n")
+}
+
+/// A plain step that may fail without stopping the run.
+fn continues_in_ci(step: &Step) -> bool {
+    step.for_each.is_none() && step.keep.is_empty() && !step.stop_on_failure
 }
 
 /// A runbook with `keep` as the script of ONE CI step (a kept value lives in a script variable, so it
@@ -284,7 +288,8 @@ pub(super) fn ci_one_step_script(rb: &RunbookFile, target: Target) -> Result<Str
     let all: Vec<Vec<Vec<Part>>> =
         rb.steps.iter().enumerate().map(|(i, s)| parsed(s, i + 1)).collect::<Result<_, _>>()?;
     let mut lines = vec!["set -euo pipefail".to_string(), BASH_HELPERS.to_string()];
-    if uses_loop(rb) {
+    let status = uses_loop(rb) || rb.steps.iter().any(continues_in_ci);
+    if status {
         lines.push("rb_status=0".to_string());
     }
     let flat: Vec<Vec<Part>> = all.iter().flatten().cloned().collect();
@@ -294,13 +299,22 @@ pub(super) fn ci_one_step_script(rb: &RunbookFile, target: Target) -> Result<Str
     }
     lines.extend(typed(rb).filter(|(_, v)| v.list).map(|(name, _)| ci_list_conversion(name)));
     for ((i, step), p) in rb.steps.iter().enumerate().zip(&all) {
-        lines.extend(bash_step(rb, i + 1, step, p));
+        if continues_in_ci(step) {
+            // A failure the runbook says to continue past still turns the job red at the end.
+            let n = i + 1;
+            lines.push(comment(&format!("Step {n}: {}", step.title)));
+            lines.push(format!(
+                "{} || {{ rb_status=1; echo 'Step {n} failed; continuing.' >&2; }}",
+                bash_line_in(p, None)
+            ));
+        } else {
+            lines.extend(bash_step(rb, i + 1, step, p));
+        }
     }
-    if uses_loop(rb) {
+    if status {
         lines.push("exit \"$rb_status\"".to_string());
     }
-    Ok(lines.join("
-"))
+    Ok(lines.join("\n"))
 }
 
 /// The bash lines for the typed variables: a default, or a check that stops when it's missing.
@@ -1020,5 +1034,60 @@ mod tests {
         assert_eq!(run.code, 0, "{}", run.stderr);
         assert_eq!(run.calls[1], v(&["az", "vm", "user", "update", "--password", "p@ss", "--name", ENV_ID]));
         assert!(!run.stdout.contains("p@ss"));
+    }
+
+    #[test]
+    fn a_kept_secret_has_no_guard_in_the_ci_one_step_layout() {
+        let sp = rb(SP);
+        let reply = [Reply { path: "az ad sp create-for-rbac", stdout: SP_JSON, reads_stdin: false, prints_env: false }];
+        for t in [Target::GitHubActions, Target::AzureDevOps] {
+            let doc = ci_yaml(&sp, t);
+            let (step, key) = if t == Target::GitHubActions { (doc["jobs"]["run"]["steps"][0].clone(), "run") } else { (doc["steps"][0].clone(), "bash") };
+            assert_eq!(keys(&step["env"]), ["RB_SP_NAME"], "{t:?}");
+            let Some(run) = run_ci_step(&step, key, &[("RB_SP_NAME", Some("bridge-e2e"))], &reply) else {
+                println!("skipped: bash with jq not found");
+                return;
+            };
+            assert_eq!(run.code, 0, "{t:?}: {}", run.stderr);
+            assert_eq!(run.calls.len(), 2, "{t:?}: {:?}", run.calls);
+            assert_eq!(run.calls[1][5..7], v(&["--password", "Fake-Pw-c2e2e-NotReal"]), "{t:?}");
+            assert!(!run.stdout.contains("Fake-Pw") && !run.stderr.contains("Fake-Pw"), "{t:?}: the password leaked");
+        }
+    }
+
+    #[test]
+    fn a_failed_step_that_continues_still_turns_the_ci_job_red() {
+        let rb = rb(concat!(
+            "name: Keep then tolerate\nvariables:\n  name: { label: Environment name }\n  env: { label: Environment }\nsteps:\n",
+            "  - title: Create the environment\n    argv: [\"pac\", \"admin\", \"create\", \"--name\", \"${name}\", \"--json\"]\n    keep:\n      env: EnvironmentId\n",
+            "  - title: Tidy up\n    argv: [\"az\", \"ad\", \"user\", \"show\", \"--id\", \"casey@fail.example\"]\n    stopOnFailure: false\n",
+            "  - title: Show it\n    argv: [\"az\", \"ad\", \"user\", \"show\", \"--id\", \"${env}\"]\n",
+        ));
+        for t in [Target::GitHubActions, Target::AzureDevOps] {
+            let doc = ci_yaml(&rb, t);
+            let (step, key) = if t == Target::GitHubActions { (doc["jobs"]["run"]["steps"][0].clone(), "run") } else { (doc["steps"][0].clone(), "bash") };
+            let Some(run) = run_ci_step(&step, key, &[("RB_NAME", Some("c2-sandbox"))], &[create()]) else {
+                println!("skipped: bash with jq not found");
+                return;
+            };
+            assert_eq!(run.calls, vec![v(&["pac", "admin", "create", "--name", "c2-sandbox", "--json"]), show("casey@fail.example"), show(ENV_ID)], "{t:?}: {}", run.stderr);
+            assert_eq!(run.code, 1, "{t:?}");
+            assert!(err(&run).ends_with("Step 2 failed; continuing.\n"), "{t:?}: {}", run.stderr);
+        }
+    }
+
+    #[test]
+    fn a_whitespace_only_ci_list_runs_no_items_and_succeeds() {
+        let rb = rb(CI_LOOP);
+        let gh = ci_yaml(&rb, Target::GitHubActions);
+        let ado = ci_yaml(&rb, Target::AzureDevOps);
+        for (shell, step, key) in [("GitHub", &gh["jobs"]["run"]["steps"][1], "run"), ("Azure DevOps", &ado["steps"][1], "bash")] {
+            let Some(run) = run_ci_step(step, key, &[("RB_MEMBERS", Some(" , "))], &[]) else {
+                println!("skipped: no bash");
+                return;
+            };
+            assert!(run.calls.is_empty(), "{shell}: {:?}", run.calls);
+            assert_eq!(run.code, 0, "{shell}: {}", run.stderr);
+        }
     }
 }
