@@ -3,6 +3,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { events, ipc } from "../../lib/ipc";
+import { useBridge } from "../../lib/store";
+import { createShellRestarter } from "./shellRestart";
 import { StatusStrip } from "./StatusStrip";
 import { terminalBus } from "./terminalBus";
 
@@ -59,7 +61,13 @@ export function TerminalPane() {
       if (e.ctrlKey && !e.shiftKey && ["k", "Enter", "`"].includes(e.key)) return false;
       return true;
     });
-    const onData = term.onData((d) => terminalBus.input(d));
+    const startShell = () => void ipc.shellStart(term.cols, term.rows).catch((err) => term.write(`\r\n${String(err)}\r\n`));
+    const restarter = createShellRestarter({ start: startShell, write: (t) => term.write(t) });
+    const onData = term.onData((d) => {
+      // A running command gets every keystroke; otherwise a stopped PowerShell may claim Enter.
+      if (useBridge.getState().run?.status !== "running" && restarter.onInput(d)) return;
+      terminalBus.input(d);
+    });
 
     const ro = new ResizeObserver(() => {
       fit.fit();
@@ -67,14 +75,10 @@ export function TerminalPane() {
     });
     ro.observe(el);
 
-    const startShell = () => void ipc.shellStart(term.cols, term.rows).catch((err) => term.write(`\r\n${String(err)}\r\n`));
     const subs = [
       events.onShellOutput((p) => term.write(p.data)),
       events.onRunOutput((p) => term.write(p.data)),
-      events.onShellExit(() => {
-        term.write("\r\n\x1b[2mPowerShell exited. Restarting...\x1b[0m\r\n");
-        startShell();
-      }),
+      events.onShellExit(() => restarter.onExit()),
     ];
     startShell();
 
