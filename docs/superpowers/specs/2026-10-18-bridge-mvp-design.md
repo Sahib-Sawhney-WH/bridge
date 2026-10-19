@@ -45,7 +45,7 @@ az (bundled Python dump script) · pac (help text) · PowerShell session
 
 | Module | Responsibility | Public surface |
 |---|---|---|
-| `catalog/` | `trait CliAdapter { id(); locate() -> Option<PathBuf>; version() -> String; dump() -> Vec<CommandSchema> }`. `az.rs` runs `scripts/az_dump_commands.py` with az's Python (`-I`), and the script writes JSON to stdout. `pac.rs` recursively walks `pac help` / `pac <noun> help` / `pac <noun> <verb> help`. `overlay.rs` merges `catalog/overlays/*.yaml`. `cache.rs` reads and writes `~/.bridge/catalog/<cli>-<version>.json`. | `get_catalog(cli)`, `catalog_status()`, event `catalog://updated` |
+| `catalog/` | `trait CliAdapter { id(); locate() -> Option<PathBuf>; version() -> String; dump() -> Vec<CommandSchema> }`. `az.rs` runs `scripts/az_dump_commands.py` with az's Python (`-I`), and the script writes JSON to stdout. `pac.rs` recursively walks `pac help` / `pac <noun> help` / `pac <noun> <verb> help`. `overlay.rs` merges `catalog/overlays/*.yaml`. `cache.rs` reads and writes `~/.bridge/catalog/<cli>-<version>.json`. | `search_index() -> IndexEntry[]` (id, cli, summary, status, risk; small enough to send whole), `get_command(id) -> CommandSchema` (full schema on demand, because the az catalog is several MB), `catalog_status()`, event `catalog://updated` |
 | `runner/` | Validates `argv[0]` is a located adapter binary, spawns it through `portable-pty`, streams `runner://output` chunks, and emits `runner://exit {code, duration_ms}`. Cancel sends Ctrl+C, then kills after 3 s. Also owns the persistent PowerShell session for typing directly into the terminal. | `run_command(run_id, argv)`, `cancel(run_id)`, `shell_write(bytes)`, `shell_resize(cols, rows)` |
 | `contexts/` | Reads state from `az account show -o json` and `pac auth list` / `pac env who`. Switches with `az account set`, `pac auth select` and `pac env select`. Sign-in flows run through the runner so they're visible. | `get_context()`, `list_subscriptions()`, `set_subscription(id)`, `list_pac_profiles()`, `select_pac_profile(i)`, `select_environment(url)` |
 | `redact/` | `redact(argv, schema) -> Vec<String>`. Masks any value whose param is `secret`, or whose flag name matches `--password`, `--client-secret`, `--secret`, `--value` under `keyvault secret`, or `*-key`. The only path to logs or history. | function only |
@@ -102,8 +102,8 @@ The split is resizable (drag handle, min 360 px per pane), and the split positio
 | `--border` | `#26282d` | hairlines |
 | `--border-strong` | `#2c2f35` | input borders |
 | `--text` | `#e7e8ea` | primary |
-| `--text-muted` | `#8a8e96` | descriptions |
-| `--text-faint` | `#6f737b` | flag names, meta |
+| `--text-muted` | `#9a9ea6` | descriptions (6.7:1 on `--bg`) |
+| `--text-faint` | `#858a93` | flag names, meta (5.2:1 on `--bg`, 4.8:1 on `--bg-raised`) |
 | `--accent` | `#3fb8a3` | Run, focus ring, active |
 | `--accent-text` | `#5fd0bb` | flags in preview, success |
 | `--on-accent` | `#0b1f1b` | text on accent |
@@ -159,7 +159,8 @@ Every pane has designed empty, loading (skeletons shaped like the content) and e
 ## 8. Testing
 - **Rust**: parsers against `tests/fixtures/catalog/` (a recorded az dump subset, recorded pac help trees), redaction cases, argv validation, history repository on in-memory SQLite. Live tests are `#[ignore]` unless `BRIDGE_LIVE=1`.
 - **TypeScript (Vitest + Testing Library)**: `buildArgv` and `formatForDisplay` (exhaustive: bools, lists, enums, quoting, secrets), form rendering from fixture schemas, palette ranking, keyboard flow at component level.
-- **E2E (Playwright via tauri-driver)**: Ctrl+K → pick → fill → Ctrl+Enter, with a fake runner adapter selected by an env var.
+- **E2E (Playwright)**: Playwright attaches to the real app's WebView2 over the Chrome DevTools Protocol (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223`, then `chromium.connectOverCDP`). This is the supported way to drive WebView2 with Playwright; tauri-driver speaks WebDriver, which Playwright doesn't use. Flow: Ctrl+K → pick → fill → Ctrl+Enter, with `BRIDGE_FAKE_RUNNER=1` swapping in a fixture catalog and an echo runner.
+- **Copy button** copies the command with secret values replaced by `'<secret>'`, so secrets never reach the clipboard.
 - `pnpm lint && pnpm typecheck` and `clippy -D warnings` must pass.
 
 ## 9. Repo layout
