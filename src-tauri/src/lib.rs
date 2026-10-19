@@ -54,6 +54,7 @@ impl CliAdapter for FakeAdapter {
 
 pub fn run() {
     let result = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let (adapters, snapshot): (Vec<Arc<dyn CliAdapter>>, PathBuf) = if fake_mode() {
                 (vec![Arc::new(FakeAdapter)], paths::fixtures_dir().join("catalog").join("snapshot"))
@@ -82,7 +83,7 @@ pub fn run() {
             let contexts = Arc::new(contexts::Contexts::new());
             let history = tauri::async_runtime::block_on(open_history(&paths::bridge_home().join("history.db")))?;
             let store = Arc::new(tauri::async_runtime::block_on(open_contexts(&paths::bridge_home()))?);
-            app.manage(ipc::AppState { catalog, runner, contexts, history, store, switching: tokio::sync::Mutex::new(()), resolver_cache: Arc::new(resolvers::cache::ResolverCache::new()), resolver_epoch: std::sync::atomic::AtomicU64::new(0) });
+            app.manage(ipc::AppState { catalog, runner, contexts, history, store, switching: tokio::sync::Mutex::new(()), resolver_cache: Arc::new(resolvers::cache::ResolverCache::new()), resolver_epoch: std::sync::atomic::AtomicU64::new(0), runbooks: runbooks::store::RunbookStore::new(paths::bridge_home().join("runbooks")) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -112,6 +113,13 @@ pub fn run() {
             ipc::switch_context,
             ipc::environment_type,
             ipc::resolve,
+            ipc::list_runbooks,
+            ipc::get_runbook,
+            ipc::create_runbook,
+            ipc::save_runbook,
+            ipc::export_runbook,
+            ipc::save_export,
+            ipc::import_runbook,
         ])
         .run(tauri::generate_context!());
     if let Err(err) = result {

@@ -35,6 +35,16 @@ impl Target {
     }
 }
 
+/// The bytes written to disk. PowerShell 5.1 reads a BOM-less file as ANSI, so `.ps1` gets a UTF-8 BOM.
+pub fn export_bytes(target: Target, text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 3);
+    if target == Target::PowerShell {
+        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportPreview {

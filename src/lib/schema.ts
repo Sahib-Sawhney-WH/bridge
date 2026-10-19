@@ -84,3 +84,33 @@ export type EnvironmentType = "production" | "sandbox" | "developer" | "trial" |
 export type ResolverOption = { value: string; label?: string };
 /** `error` is plain, redacted text shown after "Couldn't load: ". */
 export type ResolveResult = { options: ResolverOption[]; error?: string };
+
+// Mirror of src-tauri/src/runbooks (mod.rs, inspect.rs, store.rs, export.rs) and ipc.rs (RunbookTag).
+// Optional fields are absent from the JSON when unset; Rust skips `None`.
+export type RunbookVariable = { label?: string; default?: string; secret?: boolean; resolver?: string };
+/** `stopOnFailure` is present only when it is `false`. Absent means `true`. */
+export type RunbookStep = { title: string; argv: string[]; stopOnFailure?: boolean };
+export type RunbookFile = {
+  name: string;
+  description?: string;
+  variables: Record<string, RunbookVariable>;
+  steps: RunbookStep[];
+};
+/** `commandId` is absent when no catalog command matches the step. Risk is computed on every load. */
+export type StepInfo = { commandId?: string; risk: Risk };
+/** `text` is the file's exact content. `modified` is its mtime in ms. */
+export type LoadedRunbook = {
+  slug: string;
+  text: string;
+  runbook: RunbookFile;
+  steps: StepInfo[];
+  warnings: string[];
+  modified: number;
+};
+export type ExportPreview = { text: string; warnings: string[] };
+export type RunbookSummary = { slug: string; name: string; description?: string; stepCount: number; hasHighRisk: boolean };
+/** `skipped` holds "file: reason" for each file that couldn't be read as a runbook. */
+export type RunbookList = { runbooks: RunbookSummary[]; skipped: string[] };
+export type ExportTarget = "powerShell" | "bash" | "gitHubActions" | "azureDevOps";
+/** Which runbook step a run came from. `step` is 1-based; the name is capped at 200 characters. */
+export type RunbookTag = { name: string; step: number };

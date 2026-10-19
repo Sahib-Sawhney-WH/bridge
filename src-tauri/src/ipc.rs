@@ -2,8 +2,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::catalog::schema::{Cli, CommandSchema, IndexEntry};
 use crate::catalog::service::{CatalogService, CatalogStatus};
@@ -22,6 +23,26 @@ pub struct AppState {
     pub resolver_cache: Arc<crate::resolvers::cache::ResolverCache>,
     /// Bumped at the end of every switch. A resolve that started before the bump doesn't cache.
     pub resolver_epoch: AtomicU64,
+    pub runbooks: crate::runbooks::store::RunbookStore,
+}
+
+/// Which runbook step a run came from. Stored in history as `context.runbook`.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+pub struct RunbookTag {
+    pub name: String,
+    /// 1-based step number.
+    pub step: u32,
+}
+
+const TAG_NAME_MAX: usize = 200;
+
+/// Adds the runbook tag (name capped at 200 characters) to the history context.
+pub fn with_runbook(mut context: serde_json::Value, tag: Option<&RunbookTag>) -> serde_json::Value {
+    if let (Some(tag), Some(obj)) = (tag, context.as_object_mut()) {
+        let name: String = tag.name.chars().take(TAG_NAME_MAX).collect();
+        obj.insert("runbook".into(), serde_json::json!({ "name": name, "step": tag.step }));
+    }
+    context
 }
 
 #[tauri::command]
@@ -72,6 +93,7 @@ pub fn run_command(
     cols: u16,
     rows: u16,
     confirmation: Option<String>,
+    runbook: Option<RunbookTag>,
 ) -> AppResult<()> {
     let cli = argv
         .first()
@@ -89,6 +111,7 @@ pub fn run_command(
         obj.insert("contextName".into(), ctx.name.clone().into());
         obj.insert("production".into(), ctx.production.into());
     }
+    let context = with_runbook(context, runbook.as_ref());
     // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
     let base = build_entry(crate::catalog::cache::now_ms() as i64, cli, command_id, &argv, schema.as_ref(), context);
     let started = Instant::now();
@@ -463,6 +486,97 @@ pub async fn resolve(state: State<'_, AppState>, resolver_id: String, command_id
     Ok(result)
 }
 
+// ---- Runbooks ----
+
+use crate::runbooks::export::{export, export_bytes, ExportPreview, Target};
+use crate::runbooks::store::{LoadedRunbook, RunbookList};
+
+#[tauri::command]
+pub async fn list_runbooks(state: State<'_, AppState>) -> AppResult<RunbookList> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || Ok(store.list(&|id| catalog.command(id)))).await
+}
+
+#[tauri::command]
+pub async fn get_runbook(state: State<'_, AppState>, slug: String) -> AppResult<LoadedRunbook> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || store.get(&slug, &|id| catalog.command(id))).await
+}
+
+#[tauri::command]
+pub async fn create_runbook(state: State<'_, AppState>, name: String) -> AppResult<LoadedRunbook> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || store.create(&name, &|id| catalog.command(id))).await
+}
+
+/// `text` is the whole edited YAML. It is validated, then written byte for byte.
+#[tauri::command]
+pub async fn save_runbook(state: State<'_, AppState>, slug: String, text: String, expected_modified: u64) -> AppResult<LoadedRunbook> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || store.save(&slug, &text, expected_modified, &|id| catalog.command(id))).await
+}
+
+/// Exports a runbook that already passed validation (it is loaded through the store first).
+fn export_loaded(store: &crate::runbooks::store::RunbookStore, catalog: &CatalogService, slug: &str, target: Target) -> AppResult<ExportPreview> {
+    let loaded = store.get(slug, &|id| catalog.command(id))?;
+    export(&loaded.runbook, target).map_err(AppError::Invalid)
+}
+
+#[tauri::command]
+pub async fn export_runbook(state: State<'_, AppState>, slug: String, target: Target) -> AppResult<ExportPreview> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || export_loaded(&store, &catalog, &slug, target)).await
+}
+
+fn target_label(target: Target) -> &'static str {
+    match target {
+        Target::PowerShell => "PowerShell script",
+        Target::Bash => "Shell script",
+        Target::GitHubActions | Target::AzureDevOps => "YAML file",
+    }
+}
+
+/// Saves the export through a native dialog (or straight into `<bridge_home>/exports` in fake mode).
+/// Returns the saved path, or `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn save_export(app: AppHandle, state: State<'_, AppState>, slug: String, target: Target) -> AppResult<Option<String>> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || {
+        let preview = export_loaded(&store, &catalog, &slug, target)?;
+        let ext = target.extension();
+        let file_name = format!("{slug}.{ext}");
+        let path = if crate::fake_mode() {
+            let dir = crate::paths::bridge_home().join("exports");
+            std::fs::create_dir_all(&dir)?;
+            dir.join(&file_name)
+        } else {
+            let filter_ext = ext.rsplit('.').next().unwrap_or(ext);
+            let picked = app.dialog().file().set_file_name(&file_name).add_filter(target_label(target), &[filter_ext]).blocking_save_file();
+            match picked {
+                Some(p) => p.into_path().map_err(|e| AppError::Process(e.to_string()))?,
+                None => return Ok(None),
+            }
+        };
+        std::fs::write(&path, export_bytes(target, &preview.text))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+/// Picks a YAML file with a native dialog and imports it. `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn import_runbook(app: AppHandle, state: State<'_, AppState>) -> AppResult<Option<LoadedRunbook>> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || {
+        let Some(picked) = app.dialog().file().add_filter("Runbook (YAML)", &["yaml", "yml"]).blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| AppError::Process(e.to_string()))?;
+        store.import_file(&path, &|id| catalog.command(id)).map(Some)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,5 +817,57 @@ mod tests {
         let started = epoch.load(Ordering::SeqCst);
         cache_if_current(&cache, &epoch, started, "c1", "environment", &ResolveResult::failed("x"));
         assert_eq!(cache.get("c1", "environment"), None);
+    }
+
+    #[test]
+    fn a_runbook_tag_lands_in_the_history_context() {
+        let tag = RunbookTag { name: "x".repeat(300), step: 2 };
+        let out = with_runbook(serde_json::json!({"contextName": "C"}), Some(&tag));
+        assert_eq!(out["runbook"], serde_json::json!({"name": "x".repeat(200), "step": 2}));
+        assert_eq!(out["contextName"], "C");
+        let v = serde_json::json!({"contextName": "C"});
+        assert_eq!(with_runbook(v.clone(), None), v);
+    }
+
+    #[test]
+    fn runbook_types_serialize_for_the_ui() {
+        use crate::runbooks::export::Target;
+        use crate::runbooks::inspect::StepInfo;
+        use crate::runbooks::store::LoadedRunbook;
+        use crate::runbooks::{RunbookFile, Step};
+        let step = |stop| Step { title: "T".into(), argv: v(&["az", "group", "delete"]), stop_on_failure: stop };
+        let loaded = LoadedRunbook {
+            slug: "s".into(),
+            text: "name: R
+".into(),
+            runbook: RunbookFile { name: "R".into(), description: None, variables: Default::default(), steps: vec![step(false), step(true)] },
+            steps: vec![
+                StepInfo { command_id: Some("az group delete".into()), risk: Risk::High },
+                StepInfo { command_id: None, risk: Risk::Low },
+            ],
+            warnings: vec![],
+            modified: 5,
+        };
+        let j = serde_json::to_value(&loaded).unwrap_or_default();
+        assert_eq!((j["slug"].as_str(), j["modified"].as_u64()), (Some("s"), Some(5)));
+        assert!(j["text"].is_string());
+        let steps = &j["runbook"]["steps"];
+        assert_eq!(steps[0]["stopOnFailure"], serde_json::json!(false));
+        assert!(steps[1].get("stopOnFailure").is_none(), "a default step omits stopOnFailure");
+        assert!(j["runbook"].get("description").is_none(), "absent keys are missing, not null");
+        assert_eq!(j["steps"][0]["commandId"], "az group delete");
+        assert_eq!(j["steps"][0]["risk"], "high");
+        assert!(j["steps"][1].get("commandId").is_none());
+        assert_eq!(serde_json::to_value(Target::GitHubActions).unwrap_or_default(), "gitHubActions");
+    }
+
+    #[test]
+    fn ps1_exports_are_written_with_a_bom() {
+        use crate::runbooks::export::Target;
+        let bom = [0xEF, 0xBB, 0xBF];
+        assert_eq!(crate::runbooks::export::export_bytes(Target::PowerShell, "hi"), [&bom[..], b"hi"].concat());
+        for t in [Target::Bash, Target::GitHubActions, Target::AzureDevOps] {
+            assert_eq!(crate::runbooks::export::export_bytes(t, "hi"), b"hi".to_vec());
+        }
     }
 }

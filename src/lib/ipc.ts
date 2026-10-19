@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, Gate, HistoryEntry, IndexEntry,
-  PacProfile, ResolveResult, Subscription, SwitchResult,
+  AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
+  HistoryEntry, IndexEntry, LoadedRunbook, PacProfile, ResolveResult, RunbookList, RunbookTag, Subscription, SwitchResult,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -12,8 +12,8 @@ export const ipc = {
   getCommand: (id: string) => invoke<CommandSchema>("get_command", { id }),
   catalogStatus: () => invoke<CatalogStatus[]>("catalog_status"),
 
-  runCommand: (runId: string, commandId: string | null, argv: string[], cols: number, rows: number, confirmation: string | null = null) =>
-    invoke<void>("run_command", { runId, commandId, argv, cols, rows, confirmation }),
+  runCommand: (runId: string, commandId: string | null, argv: string[], cols: number, rows: number, confirmation: string | null = null, runbook: RunbookTag | null = null) =>
+    invoke<void>("run_command", { runId, commandId, argv, cols, rows, confirmation, runbook }),
   runGate: (commandId: string | null, argv: string[]) => invoke<Gate>("run_gate", { commandId, argv }),
   runWrite: (runId: string, data: string) => invoke<void>("run_write", { runId, data }),
   runResize: (runId: string, cols: number, rows: number) => invoke<void>("run_resize", { runId, cols, rows }),
@@ -50,6 +50,18 @@ export type RunExit = { runId: string; code: number | null; durationMs: number }
 
 export const events = {
   onRunOutput: (cb: (p: RunOutput) => void): Promise<Unlisten> => listen<RunOutput>("runner://output", (e) => cb(e.payload)),
+  listRunbooks: () => invoke<RunbookList>("list_runbooks"),
+  getRunbook: (slug: string) => invoke<LoadedRunbook>("get_runbook", { slug }),
+  createRunbook: (name: string) => invoke<LoadedRunbook>("create_runbook", { name }),
+  /** Writes the whole edited YAML text. Refused when the file changed since `expectedModified`. */
+  saveRunbook: (slug: string, text: string, expectedModified: number) =>
+    invoke<LoadedRunbook>("save_runbook", { slug, text, expectedModified }),
+  exportRunbook: (slug: string, target: ExportTarget) => invoke<ExportPreview>("export_runbook", { slug, target }),
+  /** Opens a native save dialog. Resolves to the saved path, or null if the user cancelled. */
+  saveExport: (slug: string, target: ExportTarget) => invoke<string | null>("save_export", { slug, target }),
+  /** Opens a native file picker. Resolves to the imported runbook, or null if the user cancelled. */
+  importRunbook: () => invoke<LoadedRunbook | null>("import_runbook"),
+
   onRunExit: (cb: (p: RunExit) => void): Promise<Unlisten> => listen<RunExit>("runner://exit", (e) => cb(e.payload)),
   onShellOutput: (cb: (p: { data: string }) => void): Promise<Unlisten> =>
     listen<{ data: string }>("shell://output", (e) => cb(e.payload)),
