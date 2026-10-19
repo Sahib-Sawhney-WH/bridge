@@ -129,8 +129,12 @@ pub fn check_confirmation(gate: &crate::guardrails::Gate, confirmation: Option<&
 }
 
 fn gate_for(state: &AppState, command_id: Option<&str>, argv: &[String]) -> crate::guardrails::Gate {
-    let risk = command_id.and_then(|id| state.catalog.command(id)).map(|c| c.risk).unwrap_or_else(|| crate::guardrails::risk_for_argv(argv));
-    let ctx = state.store.active();
+    gate_with(&state.catalog, &state.store.active(), command_id, argv)
+}
+
+/// The gate for `argv` in `ctx`. Testable without Tauri state.
+fn gate_with(catalog: &CatalogService, ctx: &Context, command_id: Option<&str>, argv: &[String]) -> crate::guardrails::Gate {
+    let risk = crate::guardrails::effective_risk(command_id, argv, |id| catalog.command(id).map(|c| c.risk));
     crate::guardrails::gate(risk, ctx.production, argv, &ctx.name)
 }
 
@@ -422,6 +426,76 @@ mod tests {
         }
         assert!(check_confirmation(&Gate::Repeat, None).is_ok());
         assert!(check_confirmation(&Gate::None, None).is_ok());
+    }
+
+    struct OfflineAz;
+    impl crate::catalog::adapter::CliAdapter for OfflineAz {
+        fn cli(&self) -> Cli {
+            Cli::Az
+        }
+        fn locate(&self) -> Option<crate::catalog::adapter::Launcher> {
+            None
+        }
+        fn version(&self, _: &crate::catalog::adapter::Launcher) -> AppResult<String> {
+            Err(AppError::Process("offline".into()))
+        }
+        fn dump(&self, _: &crate::catalog::adapter::Launcher, _: &str) -> AppResult<crate::catalog::adapter::DumpResult> {
+            Err(AppError::Process("offline".into()))
+        }
+    }
+
+    fn cmd(id: &str, risk: Risk) -> CommandSchema {
+        CommandSchema { id: id.into(), path: id.split(' ').skip(1).map(String::from).collect(), risk, params: vec![], ..schema() }
+    }
+
+    /// A cached az catalog with the repo's real overlays applied, as the app loads it.
+    fn catalog(dir: &std::path::Path) -> CatalogService {
+        let commands = vec![
+            cmd("az group list", Risk::Low),
+            cmd("az group delete", Risk::High),
+            cmd("az keyvault secret show", Risk::Low),
+        ];
+        let file = crate::catalog::cache::CatalogFile { cli: Cli::Az, version: "1".into(), generated_at: 1, commands, skipped: vec![] };
+        crate::catalog::cache::write(dir, &file).unwrap();
+        let overlays = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("catalog").join("overlays");
+        let svc = CatalogService::new(vec![Arc::new(OfflineAz)], dir.to_path_buf(), None, Some(overlays));
+        svc.load_cached();
+        svc
+    }
+
+    fn prod() -> Context {
+        Context {
+            id: "c1".into(),
+            name: "Contoso".into(),
+            production: true,
+            az_config_dir: None,
+            pac_profile: None,
+            pac_environment: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_low_risk_id_cannot_hide_a_delete_argv() {
+        use crate::guardrails::Gate;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        let argv = v(&["az", "group", "delete", "--name", "rg-x"]);
+        assert_eq!(gate_with(&svc, &prod(), Some("az group list"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+        // An id the catalog doesn't know falls back to the argv's own command.
+        assert_eq!(gate_with(&svc, &prod(), Some("az nope"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+    }
+
+    #[test]
+    fn without_an_id_the_argv_command_keeps_its_overlay_risk() {
+        use crate::guardrails::Gate;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        assert_eq!(svc.command("az keyvault secret show").map(|c| c.risk), Some(Risk::High), "overlay must apply");
+        let argv = v(&["az", "keyvault", "secret", "show", "--vault-name", "kv", "--name", "s1"]);
+        assert_eq!(gate_with(&svc, &prod(), None, &argv), Gate::TypeName { expected: "s1".into(), hint: "--name".into() });
+        // A low-risk command still runs without a gate.
+        assert_eq!(gate_with(&svc, &prod(), Some("az group list"), &v(&["az", "group", "list"])), Gate::None);
     }
 
     #[test]

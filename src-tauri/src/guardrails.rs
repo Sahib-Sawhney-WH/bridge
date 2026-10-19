@@ -51,6 +51,22 @@ pub fn risk_for_argv(argv: &[String]) -> Risk {
     argv.iter().skip(1).take_while(|a| !a.starts_with('-')).last().map(|v| risk_for_verb(v)).unwrap_or(Risk::Low)
 }
 
+/// The catalog id `argv` names: the program plus the path tokens before the first flag.
+pub fn id_from_argv(argv: &[String]) -> String {
+    argv.iter().take(1).chain(argv.iter().skip(1).take_while(|a| !a.starts_with('-'))).cloned().collect::<Vec<_>>().join(" ")
+}
+
+/// The risk a run is gated on: the highest of the catalog risk for `command_id`, the catalog risk
+/// for the command `argv` itself names, and the verb heuristic on `argv`. A caller can't lower it
+/// by sending a low-risk id with a high-risk argv.
+pub fn effective_risk(command_id: Option<&str>, argv: &[String], catalog_risk: impl Fn(&str) -> Option<Risk>) -> Risk {
+    [command_id.and_then(&catalog_risk), catalog_risk(&id_from_argv(argv)), Some(risk_for_argv(argv))]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(Risk::Low)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +123,34 @@ mod tests {
         let j = serde_json::to_value(Gate::TypeName { expected: "a".into(), hint: "--name".into() }).unwrap();
         assert_eq!(j, serde_json::json!({"kind": "typeName", "expected": "a", "hint": "--name"}));
         assert_eq!(serde_json::to_value(Gate::Repeat).unwrap(), serde_json::json!({"kind": "repeat"}));
+    }
+
+    #[test]
+    fn id_from_argv_stops_at_the_first_flag() {
+        assert_eq!(id_from_argv(&v(&["az", "keyvault", "secret", "show", "--name", "s"])), "az keyvault secret show");
+        assert_eq!(id_from_argv(&v(&["pac", "env", "list"])), "pac env list");
+        assert_eq!(id_from_argv(&v(&["az"])), "az");
+        assert_eq!(id_from_argv(&[]), "");
+    }
+
+    #[test]
+    fn effective_risk_takes_the_highest_reading() {
+        let catalog = |id: &str| match id {
+            "az group list" => Some(Risk::Low),
+            "az group delete" => Some(Risk::High),
+            "az keyvault secret show" => Some(Risk::High),
+            "az demo frob" => Some(Risk::Medium),
+            _ => None,
+        };
+        // A low-risk id can't hide a high-risk argv.
+        assert_eq!(effective_risk(Some("az group list"), &v(&["az", "group", "delete", "-n", "x"]), catalog), Risk::High);
+        // Without an id, the argv's own catalog entry (overlays included) counts.
+        assert_eq!(effective_risk(None, &v(&["az", "keyvault", "secret", "show", "-n", "s"]), catalog), Risk::High);
+        // Medium beats Low.
+        assert_eq!(effective_risk(Some("az group list"), &v(&["az", "demo", "frob"]), catalog), Risk::Medium);
+        assert_eq!(effective_risk(Some("az group list"), &v(&["az", "group", "list"]), catalog), Risk::Low);
+        // Unknown everywhere: the verb heuristic alone.
+        assert_eq!(effective_risk(None, &v(&["az", "x", "purge"]), |_| None), Risk::High);
     }
 
     #[test]
