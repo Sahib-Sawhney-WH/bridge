@@ -14,7 +14,7 @@ export default tseslint.config(
     rules: {
       ...reactHooks.configs.recommended.rules,
       "no-restricted-imports": ["error", {
-        patterns: [{ group: ["@tauri-apps/api/*"], message: "Use src/lib/ipc.ts instead." }],
+        patterns: [{ group: ["@tauri-apps/api", "@tauri-apps/api/*", "@tauri-apps/plugin-*"], message: "Use src/lib/ipc.ts instead." }],
       }],
     },
   },
