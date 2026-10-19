@@ -127,7 +127,12 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
       setError(after.saveError);
       return;
     }
-    if (after.open && ownVariable(after.open.runbook, name)) setValue(name, value);
+    // Success only when the same runbook is still open and now declares the variable.
+    if (after.open?.slug !== loaded.slug || !ownVariable(after.open.runbook, name)) {
+      setError("The variable wasn't saved, because the runbook changed. Close this and try again.");
+      return;
+    }
+    setValue(name, value);
     onCreated();
   };
 

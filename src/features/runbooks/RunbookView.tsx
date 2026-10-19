@@ -1,12 +1,14 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, BracketsCurly, Play, Trash, X } from "@phosphor-icons/react";
+import { ArrowDown, ArrowUp, BracketsCurly, Play, Stop, Trash, X } from "@phosphor-icons/react";
 import type { LoadedRunbook, RunbookStep } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { Preview } from "../form/Preview";
 import { RiskTag } from "../guardrails/RiskTag";
 import { MakeVariableDialog, type MakeTarget } from "./MakeVariableDialog";
-import { stepBuilt } from "./placeholders";
-import { useRunbook } from "./store";
+import { stepBuilt, substitute } from "./placeholders";
+import { HIGH_RISK_TEXT, RunAllDialog } from "./RunAllDialog";
+import { runStep, stopRunAll } from "./run";
+import { type StepStatus, useRunbook } from "./store";
 import { VariablePanel } from "./VariablePanel";
 import { deleteStep, literalText, moveStep, renameStep, setStopOnFailure, variableCandidates } from "./yamlEdit";
 
@@ -23,11 +25,39 @@ export function RunbookView() {
   const closeRunbook = useRunbook((s) => s.closeRunbook);
   const [target, setTarget] = useState<MakeTarget | null>(null);
   const [focusAfter, setFocusAfter] = useState<FocusAfter | null>(null);
+  const [runAllOpen, setRunAllOpen] = useState(false);
+  const runAllState = useRunbook((s) => s.runAllState);
+  const running = useBridge((s) => s.run?.status === "running");
+  const repeatUntil = useBridge((s) => (s.confirm?.kind === "repeat" ? s.confirm.until : null));
   const listRef = useRef<HTMLOListElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  // Structural edits use the indexes on screen. Ignore a second one until the first is saved.
+  const stopRef = useRef<HTMLButtonElement>(null);
+  // Structural edits use the indexes on screen. Ignore a second one until the first is saved,
+  // and lock every per-step control meanwhile, so a stale index can't edit or run the wrong step.
   const pending = useRef(false);
+  const [moving, setMoving] = useState(false);
   const slug = open?.slug;
+  const runAllActive = runAllState !== null && runAllState.message === null;
+
+  // The repeat window closes on its own after 5 seconds. CommandForm isn't mounted while the runbook shows.
+  useEffect(() => {
+    if (repeatUntil === null) return;
+    const t = window.setTimeout(() => {
+      const { confirm, setConfirm } = useBridge.getState();
+      if (confirm?.kind === "repeat" && confirm.until === repeatUntil) setConfirm(null);
+    }, Math.max(0, repeatUntil - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [repeatUntil]);
+
+  // Run all hands focus to its Stop button, and back to the heading once that button goes away.
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (runAllActive) stopRef.current?.focus();
+    else if (wasActive.current && (document.activeElement === document.body || document.activeElement === null)) {
+      headingRef.current?.focus();
+    }
+    wasActive.current = runAllActive;
+  }, [runAllActive]);
 
   // A newly opened runbook takes focus, so Esc and Tab work from the start.
   useEffect(() => {
@@ -53,14 +83,17 @@ export function RunbookView() {
 
   if (!open) return null;
   const rb = open.runbook;
+  const highRisk = open.steps.some((s) => s.risk === "high");
 
   const structural = async (change: (text: string) => string, next: FocusAfter) => {
     if (pending.current) return;
     pending.current = true;
+    setMoving(true);
     try {
       await useRunbook.getState().applyEdit(change);
     } finally {
       pending.current = false;
+      setMoving(false);
     }
     setFocusAfter(next);
   };
@@ -107,7 +140,44 @@ export function RunbookView() {
           <VariablePanel runbook={rb} />
         </div>
 
-        <h3 className="mt-6 mb-3 text-[12px] text-faint">Steps</h3>
+        <div className="mt-6 mb-3 flex flex-wrap items-center gap-3">
+          <h3 className="text-[12px] text-faint">Steps</h3>
+          <span className="flex-1" />
+          {runAllActive ? (
+            <>
+              <span className="text-[12px] text-fg">
+                Running step {runAllState.step} of {rb.steps.length}
+              </span>
+              <button
+                ref={stopRef}
+                type="button"
+                disabled={runAllState.stopping}
+                onClick={stopRunAll}
+                className="flex items-center gap-1.5 rounded-ctl border border-line-strong px-3 py-1 text-[12px] text-fg hover:bg-raised disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Stop size={12} weight="regular" aria-hidden />
+                {runAllState.stopping ? "Stopping after this step" : "Stop after this step"}
+              </button>
+            </>
+          ) : (
+            <>
+              {highRisk && <span className="text-[12px] text-muted">{HIGH_RISK_TEXT}</span>}
+              <button
+                type="button"
+                disabled={highRisk || rb.steps.length === 0 || running || moving}
+                title={highRisk ? HIGH_RISK_TEXT : undefined}
+                onClick={() => setRunAllOpen(true)}
+                className="flex items-center gap-1.5 rounded-ctl border border-line-strong px-3 py-1 text-[12px] text-fg hover:bg-raised disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Play size={12} weight="regular" aria-hidden />
+                Run all…
+              </button>
+            </>
+          )}
+        </div>
+        <p aria-live="polite" className="mb-3 text-[12px] text-fg empty:hidden">
+          {runAllState?.message ?? ""}
+        </p>
         {rb.steps.length === 0 ? (
           <p className="text-muted">No steps yet. Use Add to runbook in the form or in history.</p>
         ) : (
@@ -120,6 +190,8 @@ export function RunbookView() {
                 step={step}
                 loaded={open}
                 values={values}
+                locked={moving}
+                runDisabled={moving || running || runAllActive}
                 onMake={(element) => setTarget({ step: i, element })}
                 onMove={(to) => void structural((t) => moveStep(t, i, to), { step: to, control: to < i ? "up" : "down" })}
                 onDelete={() =>
@@ -133,6 +205,7 @@ export function RunbookView() {
           </ol>
         )}
       </div>
+      <RunAllDialog open={runAllOpen} onClose={() => setRunAllOpen(false)} />
       <MakeVariableDialog
         target={target}
         onClose={(created) => {
@@ -151,25 +224,45 @@ type StepProps = {
   step: RunbookStep;
   loaded: LoadedRunbook;
   values: Record<string, string>;
+  /** A move or delete is saving: this row's index may be stale. */
+  locked: boolean;
+  runDisabled: boolean;
   onMake: (element: number) => void;
   onMove: (to: number) => void;
   onDelete: () => void;
 };
 
-function StepItem({ index, count, step, loaded, values, onMake, onMove, onDelete }: StepProps) {
+const STATUS_TEXT: Record<StepStatus, string> = { running: "Running", done: "Done", failed: "Failed" };
+
+function StepItem({ index, count, step, loaded, values, locked, runDisabled, onMake, onMove, onDelete }: StepProps) {
   const n = index + 1;
   const headingId = `runbook-step-${n}`;
   const info = loaded.steps[index];
   const candidates = variableCandidates(loaded.runbook, index);
   const stopOnFailure = step.stopOnFailure !== false;
   const [draft, setDraft] = useState(step.title);
+  const [runError, setRunError] = useState<string | null>(null);
+  const status = useRunbook((s) => s.stepStatus[index]);
+  const repeat = useBridge((s) => (s.confirm?.kind === "repeat" ? s.confirm.argv : null));
+  const sub = substitute(step, loaded.runbook, values);
+  // Ruling 17: matched by argv, exactly as the form does.
+  const arming = repeat !== null && "argv" in sub && repeat.length === sub.argv.length && repeat.every((x, k) => x === sub.argv[k]);
 
   // A save (or a move) can change the title under this row.
   useEffect(() => setDraft(step.title), [step.title]);
+  // A changed value or step makes an old refusal out of date.
+  useEffect(() => setRunError(null), [values, step]);
+
+  const run = async () => {
+    setRunError(null);
+    const outcome = await runStep(index);
+    if (typeof outcome === "object") setRunError(outcome.error);
+  };
 
   const commitTitle = () => {
     const title = draft.replace(/\s+/g, " ").trim();
-    if (!title || title === step.title) {
+    // While a move or delete saves, this index may point at another step: drop the edit.
+    if (locked || !title || title === step.title) {
       setDraft(step.title);
       return;
     }
@@ -187,6 +280,7 @@ function StepItem({ index, count, step, loaded, values, onMake, onMove, onDelete
           aria-label={`Step ${n} title`}
           value={draft}
           maxLength={200}
+          readOnly={locked}
           autoComplete="off"
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commitTitle}
@@ -202,6 +296,7 @@ function StepItem({ index, count, step, loaded, values, onMake, onMove, onDelete
           }}
           className="min-w-0 flex-1 rounded-ctl border border-transparent bg-transparent px-1.5 py-0.5 font-medium text-fg hover:border-line-strong focus:border-line-strong"
         />
+        {status && <span className="shrink-0 text-[12px] text-muted">{STATUS_TEXT[status]}</span>}
         {info && <RiskTag risk={info.risk} />}
       </div>
 
@@ -216,10 +311,11 @@ function StepItem({ index, count, step, loaded, values, onMake, onMove, onDelete
               <button
                 key={j}
                 type="button"
+                disabled={locked}
                 onClick={() => onMake(j)}
                 aria-label={`Make ${value} a variable`}
                 title={`Make ${value} a variable`}
-                className="flex max-w-[24ch] items-center gap-1 rounded-ctl border border-line-strong px-1.5 py-0.5 font-mono text-[12px] text-fg hover:border-accent/60"
+                className="flex max-w-[24ch] items-center gap-1 rounded-ctl border border-line-strong px-1.5 py-0.5 font-mono text-[12px] text-fg hover:border-accent/60 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <BracketsCurly size={12} weight="regular" aria-hidden className="shrink-0 text-faint" />
                 <span className="truncate">{value}</span>
@@ -242,9 +338,11 @@ function StepItem({ index, count, step, loaded, values, onMake, onMove, onDelete
           <input
             type="checkbox"
             checked={stopOnFailure}
+            disabled={locked}
             onChange={(e) => {
               // Read now: the edit runs later, after React has reset this controlled box.
               const on = e.target.checked;
+              if (locked) return;
               void useRunbook.getState().applyEdit((t) => setStopOnFailure(t, index, on));
             }}
             className="accent-accent"
@@ -256,12 +354,26 @@ function StepItem({ index, count, step, loaded, values, onMake, onMove, onDelete
           <Trash size={14} weight="regular" aria-hidden />
           Delete step
         </button>
-        {/* Wired to the gate and the terminal in Task 9. */}
-        <button type="button" disabled className="flex items-center gap-1.5 rounded-ctl bg-accent px-3 py-1 text-[12px] font-medium text-on-accent disabled:cursor-not-allowed disabled:opacity-45">
+        <button
+          type="button"
+          disabled={runDisabled}
+          onClick={() => void run()}
+          className={`flex items-center gap-1.5 rounded-ctl px-3 py-1 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+            arming ? "bg-danger text-on-danger" : "bg-accent text-on-accent"
+          }`}
+        >
           <Play size={12} weight="regular" aria-hidden />
-          Run
+          {arming ? "Run again to confirm" : "Run"}
         </button>
       </div>
+      {runError ? (
+        <p role="alert" className="text-[12px] text-danger">
+          {runError}
+        </p>
+      ) : (
+        arming &&
+        info && <p className="text-[12px] text-muted">This is a {info.risk}-risk command. Press Run again within 5 seconds to run it.</p>
+      )}
     </li>
   );
 }

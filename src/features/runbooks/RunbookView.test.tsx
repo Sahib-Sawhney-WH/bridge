@@ -6,16 +6,20 @@ import userEvent from "@testing-library/user-event";
 import { parse } from "yaml";
 import { SECRET_MASK } from "../../lib/argv";
 import type { CommandSchema, LoadedRunbook, RunbookFile } from "../../lib/schema";
+import { useBridge } from "../../lib/store";
+import { handleRunExit } from "../terminal/runInTerminal";
 import { RunbookView } from "./RunbookView";
 import { useRunbook } from "./store";
 
-const m = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), command: vi.fn(), resolve: vi.fn() }));
+const m = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), command: vi.fn(), resolve: vi.fn(), runGate: vi.fn(), runCommand: vi.fn() }));
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     getRunbook: (...a: unknown[]) => m.get(...a),
     saveRunbook: (...a: unknown[]) => m.save(...a),
     getCommand: (...a: unknown[]) => m.command(...a),
     resolve: (...a: unknown[]) => m.resolve(...a),
+    runGate: (...a: unknown[]) => m.runGate(...a),
+    runCommand: (...a: unknown[]) => m.runCommand(...a),
   },
 }));
 
@@ -46,8 +50,8 @@ const showVault: CommandSchema = {
   source: { generatedFrom: "knack", cliVersion: "2.70.0" },
 };
 
-async function mount(text: string) {
-  m.get.mockResolvedValue(loadedFrom(text, 1));
+async function mount(text: string, edit: (l: LoadedRunbook) => LoadedRunbook = (l) => l) {
+  m.get.mockResolvedValue(edit(loadedFrom(text, 1)));
   await act(() => useRunbook.getState().openRunbook("r"));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -64,6 +68,9 @@ beforeEach(() => {
   m.save.mockImplementation((_slug: string, text: string, expected: number) => Promise.resolve(loadedFrom(text, expected + 1)));
   m.command.mockResolvedValue(showVault);
   m.resolve.mockResolvedValue({ options: [] });
+  m.runGate.mockResolvedValue({ kind: "none" });
+  m.runCommand.mockResolvedValue(undefined);
+  useBridge.setState(useBridge.getInitialState());
   useRunbook.getState().closeRunbook();
 });
 
@@ -194,4 +201,142 @@ test("an empty runbook says how to add steps", async () => {
   expect(screen.getByText("No steps yet. Use Add to runbook in the form or in history.")).toBeInTheDocument();
   expect(screen.queryByRole("group", { name: "Variables" })).not.toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Empty" })).toHaveFocus();
+});
+
+const runButtons = () => screen.getAllByRole("button", { name: /^Run( again to confirm)?$/ });
+
+test("Run all is disabled with high-risk steps", async () => {
+  await mount(COMMENTED, (l) => ({ ...l, steps: l.steps.map((s, i) => (i === 1 ? { ...s, risk: "high" as const } : s)) }));
+  const runAll = screen.getByRole("button", { name: "Run all…" });
+  expect(runAll).toBeDisabled();
+  expect(runAll).toHaveAttribute("title", "This runbook has high-risk steps. Run it step by step.");
+  expect(screen.getByText("This runbook has high-risk steps. Run it step by step.")).toBeVisible();
+  // Each step can still run on its own.
+  expect(runButtons()[1]).toBeEnabled();
+});
+
+test("a step's Run button runs its substituted argv with the runbook tag", async () => {
+  await mount(COMMENTED);
+  await userEvent.type(screen.getByLabelText("New value"), "hunter2");
+  await userEvent.click(runButtons()[0]!);
+  await waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(1));
+  const call = m.runCommand.mock.calls[0]!;
+  expect(call[2]).toEqual(["az", "keyvault", "secret", "set", "--vault-name", "kv-contoso-prod", "--name", "app-key", "--value", "hunter2"]);
+  expect(call[6]).toEqual({ name: "Rotate a key vault secret", step: 1 });
+  expect(await screen.findByText("Running")).toBeInTheDocument();
+  for (const b of runButtons()) expect(b).toBeDisabled();
+  act(() => handleRunExit(call[0] as string, 0, 5));
+  expect(screen.getByText("Done")).toBeInTheDocument();
+  expect(runButtons()[0]).toBeEnabled();
+});
+
+test("a step with an empty variable shows why it can't run", async () => {
+  await mount(COMMENTED);
+  await userEvent.click(runButtons()[0]!);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Fill in New value.");
+  expect(m.runGate).not.toHaveBeenCalled();
+});
+
+test("a repeat confirm shows Run again to confirm on the matching step", async () => {
+  m.runGate.mockResolvedValue({ kind: "repeat" });
+  await mount(COMMENTED);
+  await userEvent.click(runButtons()[1]!);
+  await waitFor(() => expect(runButtons()[1]).toHaveTextContent("Run again to confirm"));
+  expect(runButtons()[0]).toHaveTextContent(/^Run$/);
+  expect(runButtons()[2]).toHaveTextContent(/^Run$/);
+  // The second press runs without asking the gate again.
+  await userEvent.click(runButtons()[1]!);
+  await waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(1));
+  expect(m.runGate).toHaveBeenCalledTimes(1);
+});
+
+test("the repeat label clears when its 5 seconds are up", async () => {
+  await mount(COMMENTED);
+  const argv = ["az", "keyvault", "secret", "list-versions", "--vault-name", "kv-contoso-prod", "--name", "app-key"];
+  act(() => useBridge.getState().setConfirm({ kind: "repeat", argv, until: Date.now() + 50 }));
+  expect(runButtons()[1]).toHaveTextContent("Run again to confirm");
+  await waitFor(() => expect(runButtons()[1]).toHaveTextContent(/^Run$/));
+  expect(useBridge.getState().confirm).toBeNull();
+});
+
+test("Run all lists every step, runs from its Run button and stops after this step", async () => {
+  await mount(COMMENTED);
+  await userEvent.click(screen.getByRole("button", { name: "Run all…" }));
+  const dialog = await screen.findByRole("dialog");
+  const items = within(within(dialog).getByRole("list", { name: "Steps to run" })).getAllByRole("listitem");
+  expect(items).toHaveLength(3);
+  expect(items[0]).toHaveTextContent("Set the new version");
+  expect(within(dialog).getByRole("button", { name: "Run" })).toBeDisabled();
+  expect(within(dialog).getByText("Fill in New value.")).toBeInTheDocument();
+  expect(m.runGate).not.toHaveBeenCalled();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+  await userEvent.type(screen.getByLabelText("New value"), "hunter2");
+  await userEvent.click(screen.getByRole("button", { name: "Run all…" }));
+  const again = await screen.findByRole("dialog");
+  expect(within(again).getAllByLabelText("Command preview")[0]).not.toHaveTextContent("hunter2");
+  await userEvent.click(within(again).getByRole("button", { name: "Run" }));
+  await waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByText("Running step 1 of 3")).toBeInTheDocument();
+  const stop = screen.getByRole("button", { name: "Stop after this step" });
+  await waitFor(() => expect(stop).toHaveFocus());
+  await userEvent.click(stop);
+  act(() => handleRunExit(m.runCommand.mock.calls[0]![0] as string, 0, 5));
+  const line = await screen.findByText("Run all stopped after step 1.");
+  expect(line).toHaveAttribute("aria-live", "polite");
+  expect(m.runCommand).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Run all…" })).toBeEnabled();
+});
+
+test("step controls are locked while a move is saving", async () => {
+  await mount(COMMENTED);
+  let finish: () => void = () => {};
+  m.save.mockImplementationOnce(
+    (_slug: string, text: string, expected: number) =>
+      new Promise((r) => {
+        finish = () => r(loadedFrom(text, expected + 1));
+      }),
+  );
+  const title = screen.getByLabelText("Step 3 title");
+  await userEvent.click(screen.getAllByRole("button", { name: "Move down" })[0]!);
+  await waitFor(() => expect(m.save).toHaveBeenCalledTimes(1));
+  for (const b of runButtons()) expect(b).toBeDisabled();
+  for (const box of screen.getAllByLabelText("Stop if this step fails")) expect(box).toBeDisabled();
+  expect(title).toHaveAttribute("readonly");
+  // A title commit with the old index is dropped, not saved onto whichever step moved there.
+  fireEvent.change(title, { target: { value: "Renamed" } });
+  fireEvent.keyDown(title, { key: "Enter" });
+  await act(async () => finish());
+  await waitFor(() => expect(runButtons()[0]).toBeEnabled());
+  expect(m.save).toHaveBeenCalledTimes(1);
+  expect((parse(lastSaved()) as RunbookFile).steps.map((s) => s.title)).toEqual(["List versions", "Set the new version", "Show the secret"]);
+  expect(screen.getByLabelText("Step 3 title")).toHaveValue("Show the secret");
+});
+
+test("make-variable reports an error when the saved runbook lacks the variable", async () => {
+  await mount(LITERAL);
+  // The save lands, but the file that comes back doesn't declare the variable.
+  m.save.mockImplementation((_slug: string, _text: string, expected: number) => Promise.resolve(loadedFrom(LITERAL + "# changed\n", expected + 1)));
+  await userEvent.click(screen.getByRole("button", { name: "Make kv a variable" }));
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(m.command).toHaveBeenCalled());
+  await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("The variable wasn't saved, because the runbook changed.");
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(useRunbook.getState().values.vault_name).toBeUndefined();
+});
+
+test("make-variable reports an error when another runbook opened during the save", async () => {
+  await mount(LITERAL);
+  m.save.mockImplementation((_slug: string, text: string, expected: number) => {
+    useRunbook.setState({ open: { ...loadedFrom(LITERAL, 9), slug: "other" } });
+    return Promise.resolve(loadedFrom(text, expected + 1));
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Make kv a variable" }));
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(m.command).toHaveBeenCalled());
+  await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("The variable wasn't saved");
+  expect(useRunbook.getState().values.vault_name).toBeUndefined();
 });

@@ -1,0 +1,105 @@
+import { useEffect, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { Play } from "@phosphor-icons/react";
+import type { LoadedRunbook } from "../../lib/schema";
+import { useBridge } from "../../lib/store";
+import { Preview } from "../form/Preview";
+import { RiskTag } from "../guardrails/RiskTag";
+import { stepBuilt, substitute } from "./placeholders";
+import { runAll } from "./run";
+import { useRunbook } from "./store";
+
+export const HIGH_RISK_TEXT = "This runbook has high-risk steps. Run it step by step.";
+
+/** Why run all can't start, or null. High risk first, then the first empty variable in step order. */
+export function runAllBlocked(open: LoadedRunbook, values: Record<string, string>): string | null {
+  if (open.steps.some((s) => s.risk === "high")) return HIGH_RISK_TEXT;
+  if (open.runbook.steps.length === 0) return "This runbook has no steps yet.";
+  for (const step of open.runbook.steps) {
+    const sub = substitute(step, open.runbook, values);
+    if ("error" in sub) return sub.error;
+  }
+  return null;
+}
+
+type Props = { open: boolean; onClose: (ran: boolean) => void };
+
+/** Ruling 19: the one confirmation for run all. Lists every step; Run is the only way to start it. */
+export function RunAllDialog({ open, onClose }: Props) {
+  const loaded = useRunbook((s) => s.open);
+  const values = useRunbook((s) => s.values);
+  const running = useBridge((s) => s.run?.status === "running");
+  const setModalOpen = useBridge((s) => s.setModalOpen);
+  const visible = open && loaded !== null;
+  const [ran, setRan] = useState(false);
+
+  useEffect(() => {
+    if (!visible) return;
+    setRan(false);
+    setModalOpen(true);
+    return () => setModalOpen(false);
+  }, [visible, setModalOpen]);
+
+  if (!loaded) return null;
+  const blocked = runAllBlocked(loaded, values) ?? (running ? "A command is running. Wait for it to finish." : null);
+
+  const run = () => {
+    if (blocked) return;
+    setRan(true);
+    // Closed before step 1, so run all's "a dialog was open" check sees no dialog.
+    setModalOpen(false);
+    onClose(true);
+    void runAll();
+  };
+
+  return (
+    <Dialog.Root open={visible} onOpenChange={(o) => !o && onClose(false)}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 bg-scrim data-[state=open]:animate-[fade_120ms_ease-out]" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          // After Run, the view moves focus to "Stop after this step" itself.
+          onCloseAutoFocus={(e) => ran && e.preventDefault()}
+          className="fixed top-[10vh] left-1/2 flex max-h-[80vh] w-[min(640px,calc(100vw-48px))] -translate-x-1/2 flex-col overflow-hidden rounded-pop border border-line-strong bg-raised text-[13px] shadow-pop data-[state=open]:animate-[palette-in_140ms_cubic-bezier(0.16,1,0.3,1)]"
+        >
+          <div className="border-b border-line px-4 py-3">
+            <Dialog.Title className="flex items-center gap-2 text-[14px] font-medium text-fg">
+              <Play size={16} weight="regular" aria-hidden className="text-faint" />
+              Run all steps of {loaded.runbook.name}
+            </Dialog.Title>
+            <p className="mt-1 text-[12px] text-muted">
+              You're about to run these steps in order. Run all stops at the first failed step unless that step says otherwise.
+            </p>
+          </div>
+          <ol aria-label="Steps to run" className="grid min-h-0 gap-3 overflow-y-auto p-4">
+            {loaded.runbook.steps.map((step, i) => (
+              <li key={i} className="grid gap-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="shrink-0 text-[12px] text-faint">Step {i + 1}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium text-fg">{step.title}</span>
+                  {loaded.steps[i] && <RiskTag risk={loaded.steps[i].risk} />}
+                </div>
+                <Preview built={stepBuilt(step, loaded.runbook, values)} />
+              </li>
+            ))}
+          </ol>
+          <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">
+            {blocked && <span className="mr-auto min-w-0 text-[12px] text-muted">{blocked}</span>}
+            <Dialog.Close className="rounded-ctl px-3 py-1.5 text-muted hover:text-fg">Cancel</Dialog.Close>
+            <button
+              type="button"
+              autoFocus
+              disabled={blocked !== null}
+              title={blocked ?? undefined}
+              onClick={run}
+              className="flex items-center gap-1.5 rounded-ctl bg-accent px-3.5 py-1.5 font-medium text-on-accent disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Play size={14} weight="regular" aria-hidden />
+              Run
+            </button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

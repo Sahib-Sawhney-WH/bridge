@@ -6,6 +6,9 @@ import type { Capture } from "./capture";
 /** What the runbook view shows while a step runs. Used by the run buttons. */
 export type StepStatus = "running" | "done" | "failed";
 
+/** Run all's progress (ruling 19). `message` is set once it ends; until then it is active. */
+export type RunAllState = { step: number; stopping: boolean; message: string | null };
+
 type RunbookState = {
   /** A captured step waiting for the user to pick a runbook. Holds placeholders, never secret values. */
   pending: Capture | null;
@@ -18,6 +21,9 @@ type RunbookState = {
   setValue: (name: string, value: string) => void;
   stepStatus: Record<number, StepStatus>;
   setStepStatus: (index: number, status: StepStatus | null) => void;
+  /** Null when run all has not run since the runbook opened. */
+  runAllState: RunAllState | null;
+  setRunAllState: (state: RunAllState | null) => void;
   saveError: string | null;
   clearSaveError: () => void;
   openRunbook: (slug: string) => Promise<void>;
@@ -57,6 +63,8 @@ export const useRunbook = create<RunbookState>((set, get) => ({
       else next[index] = status;
       return { stepStatus: next };
     }),
+  runAllState: null,
+  setRunAllState: (runAllState) => set({ runAllState }),
   saveError: null,
   clearSaveError: () => set({ saveError: null }),
   onSaved: null,
@@ -68,9 +76,9 @@ export const useRunbook = create<RunbookState>((set, get) => ({
     for (const [name, def] of Object.entries(loaded.runbook.variables)) {
       if (!def.secret && def.default !== undefined) values[name] = def.default;
     }
-    set({ open: loaded, values, stepStatus: {}, saveError: null });
+    set({ open: loaded, values, stepStatus: {}, runAllState: null, saveError: null });
   },
-  closeRunbook: () => set({ open: null, values: {}, stepStatus: {}, saveError: null }),
+  closeRunbook: () => set({ open: null, values: {}, stepStatus: {}, runAllState: null, saveError: null }),
 
   applyEdit: (change) => {
     const mine = epoch;
