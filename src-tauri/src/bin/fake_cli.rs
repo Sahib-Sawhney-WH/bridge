@@ -20,7 +20,7 @@ fn json_fixture(args: &[String]) -> Option<&'static str> {
         .collect();
     match path.as_slice() {
         ["group", "list"] => Some(GROUP_LIST),
-        _ if args.iter().any(|a| a.starts_with("list")) => Some("[]"),
+        _ if path.last().is_some_and(|w| w.starts_with("list")) => Some("[]"),
         _ => None,
     }
 }
@@ -62,6 +62,7 @@ mod tests {
     #[test]
     fn other_list_commands_with_json_output_print_an_empty_list() {
         assert_eq!(json_fixture(&args(&["keyvault", "list", "-o", "json"])), Some("[]"));
+        assert_eq!(json_fixture(&args(&["keyvault", "list", "--output", "json"])), Some("[]"));
     }
 
     #[test]
@@ -69,5 +70,6 @@ mod tests {
         assert!(json_fixture(&args(&["group", "list"])).is_none());
         assert!(json_fixture(&args(&["group", "list", "-o", "table"])).is_none());
         assert!(json_fixture(&args(&["keyvault", "secret", "set", "-o", "json"])).is_none());
+        assert!(json_fixture(&args(&["keyvault", "secret", "set", "--name", "list-x", "-o", "json"])).is_none());
     }
 }
