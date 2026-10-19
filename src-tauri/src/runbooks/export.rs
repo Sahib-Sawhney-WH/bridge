@@ -57,7 +57,10 @@ pub struct ExportPreview {
 }
 
 const SIGN_IN: &str = "# Exported from Bridge. Sign in first (az login / pac auth create).";
-const CMD_META: [char; 6] = ['&', '|', '<', '>', '^', '%'];
+/// What cmd runs or changes when PowerShell starts `az.cmd` or `pac.cmd`: its operators, `%` and `!`,
+/// `"`, a `)` that closes the `IF EXIST (...)` block around `%*`, and line breaks (the rest of the
+/// command line is dropped) and carriage returns (dropped). Mirrored by `Assert-RbValue` in `export/flow.rs`.
+const CMD_META: [char; 12] = ['&', '|', '<', '>', '^', '%', '"', '!', '(', ')', '\r', '\n'];
 /// PowerShell adds these to every advanced script (one with `[Parameter(Mandatory)]`), with their aliases.
 const PS_COMMON: &[&str] = &[
     "verbose", "vb", "debug", "db", "erroraction", "ea", "warningaction", "wa", "informationaction", "infa",
@@ -296,8 +299,22 @@ fn metachars(s: &str) -> Vec<char> {
     found
 }
 
+/// The characters for a message. A line break or carriage return can't be printed, so it is named.
 fn joined(chars: &[char]) -> String {
-    chars.iter().map(char::to_string).collect::<Vec<_>>().join(" ")
+    chars
+        .iter()
+        .map(|c| match c {
+            '\n' => "a line break".to_string(),
+            '\r' => "a carriage return".to_string(),
+            c => c.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A value shown inside backticks in a warning, with line breaks written as `\n` and `\r`.
+fn shown(s: &str) -> String {
+    s.replace('\r', "\\r").replace('\n', "\\n")
 }
 
 /// Values that cmd could split or change when PowerShell starts `az.cmd` or `pac.cmd` (ruling 20).
@@ -318,15 +335,16 @@ pub fn cmd_warnings(rb: &RunbookFile) -> Vec<String> {
         }
         let who = var.label.as_ref().map_or_else(|| format!("Variable {name}"), |l| format!("Variable {name} ({l})"));
         let program = steps.iter().find(|(_, _, p)| uses(p, name)).map_or_else(|| "az".to_string(), |(_, s, _)| cli(s));
-        out.push(format!("{who}: the default `{default}` contains {}. {}", joined(&found), tail(&program)));
+        out.push(format!("{who}: the default `{}` contains {}. {}", shown(default), joined(&found), tail(&program)));
     }
     for (n, step, p) in &steps {
         for (el, part) in step.argv.iter().zip(p) {
             let found = metachars(&lits(part).collect::<String>());
             if !found.is_empty() {
                 out.push(format!(
-                    "Step {n} ({}): `{el}` contains {}. {}",
+                    "Step {n} ({}): `{}` contains {}. {}",
                     step.title,
+                    shown(el),
                     joined(&found),
                     tail(&cli(step))
                 ));
@@ -783,6 +801,8 @@ mod tests {
             "  - title: Safe\n    argv: [ \"az\", \"group\", \"list\" ]\n",
             "  - title: Tag it\n    argv: [ \"az\", \"tag\", \"create\", \"--tag-name\", \"a&b\", \"--value\", \"c|d<e>f^g\" ]\n",
             "  - title: Env\n    argv: [ \"pac\", \"env\", \"list\", \"--filter\", \"100%\" ]\n",
+            // A `)` closes the IF block around az.cmd's %*; a line break drops the rest of the line.
+            "  - title: Paren\n    argv: [ \"az\", \"group\", \"list\", \"--query\", \"x)\\ny(!\" ]\n",
         ))
         .unwrap();
         assert_eq!(cmd_warnings(&rb), vec![
@@ -790,8 +810,14 @@ mod tests {
             "Step 2 (Tag it): `a&b` contains &. On Windows, az runs through az.cmd, which can split or change this value.".to_string(),
             "Step 2 (Tag it): `c|d<e>f^g` contains | < > ^. On Windows, az runs through az.cmd, which can split or change this value.".to_string(),
             "Step 3 (Env): `100%` contains %. On Windows, pac runs through pac.cmd, which can split or change this value.".to_string(),
+            "Step 4 (Paren): `x)\\ny(!` contains ) a line break ( !. On Windows, az runs through az.cmd, which can split or change this value.".to_string(),
         ]);
-        assert_eq!(export(&rb, Target::PowerShell).unwrap().warnings.len(), 4);
+        assert_eq!(export(&rb, Target::PowerShell).unwrap().warnings.len(), 5);
+        // A carriage return (which the CI exports refuse outright) is named in words too.
+        let cr = parse_yaml("name: R\nsteps:\n  - title: T\n    argv: [ \"az\", \"group\", \"list\", \"--query\", \"a\\rb\" ]\n").unwrap();
+        assert_eq!(cmd_warnings(&cr), vec![
+            "Step 1 (T): `a\\rb` contains a carriage return. On Windows, az runs through az.cmd, which can split or change this value.".to_string(),
+        ]);
         for t in [Target::Bash, Target::GitHubActions, Target::AzureDevOps] {
             assert!(export(&rb, t).unwrap().warnings.is_empty());
         }

@@ -40,12 +40,16 @@ rb_list() {
 }"#;
 
 /// `Assert-RbValue`: written whenever a runbook keeps values or loops. On Windows, `az` and `pac` are
-/// `.cmd` files, so cmd parses `& | < > ^ % !` and Windows PowerShell splits on `"`: a kept value or
-/// loop item holding one is refused, without printing it (it may be secret).
+/// `.cmd` files: cmd parses `& | < > ^ % !`, a `)` closes the `IF EXIST (...)` block around `%*`, a
+/// line break silently drops the rest of the command line (exit 0), a CR is dropped, and Windows
+/// PowerShell splits on `"`. A kept value or loop item holding one is refused, without printing it
+/// (it may be secret). `$env:OS` comes first, so 5.1 under Set-StrictMode never reads `$IsWindows`.
 pub(super) const PS_CHECK: &str = r##"# Assert-RbValue stops before a value that cmd (az.cmd, pac.cmd) would run or change, or that would read as a flag.
 function Assert-RbValue([string]$At, [string]$What, [string]$Value, [switch]$NoFlag) {
-    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
-        $bad = @($Value.ToCharArray() | Where-Object { '&|<>^%"!'.Contains([string]$_) } | Select-Object -Unique)
+    if ($env:OS -eq 'Windows_NT' -or $IsWindows) {
+        $bad = @($Value.ToCharArray() | Where-Object { "&|<>^%`"!()`r`n".Contains([string]$_) } | Select-Object -Unique | ForEach-Object {
+            if ($_ -eq "`n") { 'a line break' } elseif ($_ -eq "`r") { 'a carriage return' } else { [string]$_ }
+        })
         if ($bad.Count -gt 0) { [Console]::Error.Write("${At}: $What contains $($bad -join ' '), which cmd would run or change.`n"); exit 1 }
     }
     if ($NoFlag -and $Value.StartsWith('-') -and $Value -notmatch '^-[0-9]+(\.[0-9]+)?$') {
@@ -655,6 +659,20 @@ mod tests {
                 "6a2f&calc",
             ),
             None => println!("skipped: no PowerShell"),
+        }
+        // `x)` closes az.cmd's IF block; a line break drops the rest of the command line with exit 0;
+        // a CR is dropped. None of them is printed.
+        let cases = [
+            ("{\"EnvironmentId\": \"x)\"}", "Step 1: EnvironmentId contains ), which cmd would run or change.\n", "x)"),
+            ("{\"EnvironmentId\": \"6a2f\\nrest\"}", "Step 1: EnvironmentId contains a line break, which cmd would run or change.\n", "rest"),
+            ("{\"EnvironmentId\": \"6a2f\\rrest\"}", "Step 1: EnvironmentId contains a carriage return, which cmd would run or change.\n", "rest"),
+        ];
+        for (json, want, hidden) in cases {
+            let reply = Reply { path: "pac admin create", stdout: json, reads_stdin: false, prints_env: false };
+            match run_flow_ps(&ps, "-name c2-sandbox -group team-c2", &[], &[reply, members()]) {
+                Some(run) => stopped(json, &run, &[create_call()], want, hidden),
+                None => println!("skipped: no PowerShell"),
+            }
         }
         // A loop item with `|` (and `&`): checked before any item runs, distinct characters in order.
         let team = text(&team(), Target::PowerShell);

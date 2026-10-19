@@ -8,8 +8,10 @@ param(
 $ErrorActionPreference = 'Stop'
 # Assert-RbValue stops before a value that cmd (az.cmd, pac.cmd) would run or change, or that would read as a flag.
 function Assert-RbValue([string]$At, [string]$What, [string]$Value, [switch]$NoFlag) {
-    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
-        $bad = @($Value.ToCharArray() | Where-Object { '&|<>^%"!'.Contains([string]$_) } | Select-Object -Unique)
+    if ($env:OS -eq 'Windows_NT' -or $IsWindows) {
+        $bad = @($Value.ToCharArray() | Where-Object { "&|<>^%`"!()`r`n".Contains([string]$_) } | Select-Object -Unique | ForEach-Object {
+            if ($_ -eq "`n") { 'a line break' } elseif ($_ -eq "`r") { 'a carriage return' } else { [string]$_ }
+        })
         if ($bad.Count -gt 0) { [Console]::Error.Write("${At}: $What contains $($bad -join ' '), which cmd would run or change.`n"); exit 1 }
     }
     if ($NoFlag -and $Value.StartsWith('-') -and $Value -notmatch '^-[0-9]+(\.[0-9]+)?$') {
