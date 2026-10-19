@@ -1,0 +1,67 @@
+import type { RunbookFile, RunbookVariable } from "../../lib/schema";
+import { parts, stepBuilt, substitute, usedVariables, variableNameFor } from "./placeholders";
+
+const file = (vars: Record<string, RunbookVariable>): RunbookFile => ({ name: "t", variables: vars, steps: [] });
+
+test("parts splits literals and placeholders like Rust", () => {
+  expect(parts("--tags=env=${env}")).toEqual([{ lit: "--tags=env=" }, { var: "env" }]);
+  expect(parts("${a}${b}")).toEqual([{ var: "a" }, { var: "b" }]);
+  expect(parts("cost $${x}")).toEqual([{ lit: "cost ${x}" }]);
+  expect(parts("")).toEqual([{ lit: "" }]);
+  expect(parts("a$b")).toEqual([{ lit: "a$b" }]);
+  expect(() => parts("${open")).toThrow();
+  expect(() => parts("${Bad}")).toThrow();
+  expect(() => parts("${}")).toThrow();
+});
+
+test("usedVariables lists each once, in order", () => {
+  expect(usedVariables({ title: "t", argv: ["az", "x", "${b}", "--q=${a}${b}"] })).toEqual(["b", "a"]);
+});
+
+test("substitutes per element, never joining", () => {
+  const rb = file({ rg: {}, env: {} });
+  expect(substitute({ title: "t", argv: ["az", "group", "show", "--name", "${rg}", "--tags=env=${env}"] }, rb, { rg: "a b", env: "p" }))
+    .toEqual({ argv: ["az", "group", "show", "--name", "a b", "--tags=env=p"] });
+});
+
+test("an empty variable refuses with its label", () => {
+  const rb = file({ rg: { label: "Resource group" } });
+  const step = { title: "t", argv: ["az", "group", "show", "--name", "${rg}"] };
+  expect(substitute(step, rb, { rg: "" })).toEqual({ error: "Fill in Resource group." });
+  expect(substitute(step, rb, {})).toEqual({ error: "Fill in Resource group." });
+});
+
+test("a value that would read as a flag is refused", () => {
+  const rb = file({ n: { label: "Secret name" }, env: {} });
+  const step = { title: "t", argv: ["az", "x", "--name", "${n}", "--tags=env=${env}"] };
+  expect(substitute(step, rb, { n: "--yes", env: "p" })).toEqual({ error: "Secret name can't start with '-' here." });
+  expect(substitute(step, rb, { n: "-5", env: "p" })).toEqual({ argv: ["az", "x", "--name", "-5", "--tags=env=p"] });
+  expect(substitute(step, rb, { n: "-1.5", env: "-x" })).toEqual({ argv: ["az", "x", "--name", "-1.5", "--tags=env=-x"] });
+});
+
+test("$${ stays a literal", () => {
+  expect(substitute({ title: "t", argv: ["az", "x", "--n", "cost $${x}"] }, file({}), {})).toEqual({ argv: ["az", "x", "--n", "cost ${x}"] });
+});
+
+test("stepBuilt masks secrets and shows unfilled names", () => {
+  const rb = file({ vault: {}, value: { secret: true } });
+  const step = { title: "t", argv: ["az", "keyvault", "secret", "set", "--vault-name", "${vault}", "--value", "${value}"] };
+  const b = stepBuilt(step, rb, { value: "hunter2" });
+  expect(b.kinds).toEqual(["program", "path", "path", "path", "flag", "value", "flag", "secret"]);
+  expect(b.argv[5]).toBe("${vault}");
+  expect(b.argv[7]).toBe("••••");
+  expect(JSON.stringify(b)).not.toContain("hunter2");
+  expect(stepBuilt(step, rb, { vault: "kv" }).argv[5]).toBe("kv");
+});
+
+test("variableNameFor derives, avoids reserved names and reuses identical definitions", () => {
+  const rb = file({ name: { label: "Name" } });
+  expect(variableNameFor("--vault-name", rb, {})).toBe("vault_name");
+  expect(variableNameFor("--Resource.Group", rb, {})).toBe("resource_group");
+  expect(variableNameFor("--path", rb, {})).toBe("path_2");
+  expect(variableNameFor("--confirm", rb, {})).toBe("confirm_2");
+  expect(variableNameFor("--name", rb, { label: "Name" })).toBe("name");
+  expect(variableNameFor("--name", rb, { label: "Other" })).toBe("name_2");
+  expect(variableNameFor("-9", rb, {})).toBe("v_9");
+  expect(variableNameFor("--constructor", rb, {})).toBe("constructor");
+});
