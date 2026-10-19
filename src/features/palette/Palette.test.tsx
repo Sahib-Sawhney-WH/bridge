@@ -5,6 +5,7 @@ import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
 import { useBridge } from "../../lib/store";
 import { Palette } from "./Palette";
 
+const missing = vi.hoisted(() => ({ on: false }));
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     searchIndex: () => Promise.resolve([
@@ -12,7 +13,7 @@ vi.mock("../../lib/ipc", () => ({
       { id: "az group list", cli: "az", summary: "List resource groups.", risk: "low" },
       { id: "pac env list", cli: "pac", summary: "List all Dataverse environments.", risk: "low" },
     ]),
-    catalogStatus: () => Promise.resolve([{ cli: "az", state: "ready", version: "2.81.0", commands: 6003, generatedAt: Date.now(), skipped: [], message: null }]),
+    catalogStatus: () => Promise.resolve(missing.on ? [{ cli: "pac", state: "missing", version: null, commands: 0, generatedAt: null, skipped: [], message: null }] : [{ cli: "az", state: "ready", version: "2.81.0", commands: 6003, generatedAt: Date.now(), skipped: [], message: null }]),
     listHistory: () => Promise.resolve([]),
     getCommand: () => Promise.resolve(fixture),
   },
@@ -46,4 +47,23 @@ test("results are grouped by CLI with a heading per group", async () => {
   expect(ids.slice(0, firstPac).every((t) => t.includes("az "))).toBe(true);
   expect(screen.getByText("Azure CLI (az)")).toBeInTheDocument();
   expect(screen.getByText("Power Platform CLI (pac)")).toBeInTheDocument();
+});
+
+test("Enter on the focused Copy button copies and does not open a command", async () => {
+  missing.on = true;
+  try {
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.type(await screen.findByRole("textbox", { name: "Search commands" }), "list");
+    expect(await screen.findAllByRole("option")).not.toHaveLength(0);
+    const copy = await screen.findByRole("button", { name: "Copy" });
+    copy.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(await navigator.clipboard.readText()).toBe("winget install Microsoft.PowerAppsCLI");
+    expect(useBridge.getState().command).toBeNull();
+  } finally {
+    missing.on = false;
+  }
 });

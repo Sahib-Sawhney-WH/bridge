@@ -89,7 +89,7 @@ export function Palette() {
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((a) => Math.min(a + 1, items.length - 1));
+      setActive((a) => Math.max(0, Math.min(a + 1, items.length - 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActive((a) => Math.max(a - 1, 0));
@@ -116,7 +116,6 @@ export function Palette() {
         <Dialog.Overlay className="fixed inset-0 bg-[rgb(5_6_7/0.55)] data-[state=open]:animate-[fade_120ms_ease-out]" />
         <Dialog.Content
           aria-label="Command palette"
-          onKeyDown={onKeyDown}
           className="fixed top-[12vh] left-1/2 flex max-h-[70vh] w-[min(680px,calc(100vw-48px))] -translate-x-1/2 flex-col overflow-hidden rounded-pop border border-line-strong bg-raised shadow-pop data-[state=open]:animate-[palette-in_140ms_cubic-bezier(0.16,1,0.3,1)]"
         >
           <Dialog.Title className="sr-only">Search commands</Dialog.Title>
@@ -124,6 +123,7 @@ export function Palette() {
             {mode === "history" ? <ClockCounterClockwise size={16} className="text-faint" /> : <MagnifyingGlass size={16} className="text-faint" />}
             <input
               autoFocus
+              onKeyDown={onKeyDown}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={mode === "history" ? "Search what you've run" : "What do you want to do?"}
