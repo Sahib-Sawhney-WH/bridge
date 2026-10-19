@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
-  HistoryEntry, IndexEntry, LoadedRunbook, PacProfile, ResolveResult, RunbookList, RunbookTag, Subscription, SwitchResult,
+  HistoryEntry, IndexEntry, LoadedRunbook, PacProfile, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -54,6 +54,9 @@ export const ipc = {
   saveExport: (slug: string, target: ExportTarget) => invoke<string | null>("save_export", { slug, target }),
   /** Opens a native file picker. Resolves to the imported runbook, or null if the user cancelled. */
   importRunbook: () => invoke<LoadedRunbook | null>("import_runbook"),
+
+  getSettings: () => invoke<Settings>("get_settings"),
+  setSettings: (patch: SettingsPatch) => invoke<Settings>("set_settings", { patch }),
 };
 
 export type RunOutput = { runId: string; data: string };

@@ -114,3 +114,8 @@ export type RunbookList = { runbooks: RunbookSummary[]; skipped: string[] };
 export type ExportTarget = "powerShell" | "bash" | "gitHubActions" | "azureDevOps";
 /** Which runbook step a run came from. `step` is 1-based; the name is capped at 200 characters. */
 export type RunbookTag = { name: string; step: number };
+
+export type Theme = "system" | "light" | "dark";
+export type Settings = { theme: Theme; updateUrl: string | null; updateUrlLocked: boolean; canUpdate: boolean; defaultShell: string | null };
+export type SettingsPatch = { theme?: Theme; updateUrl?: string };
+export type UpdateInfo = { version: string; notes: string | null };
