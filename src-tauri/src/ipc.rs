@@ -7,12 +7,14 @@ use tauri::{AppHandle, Emitter, State};
 use crate::catalog::schema::{Cli, CommandSchema, IndexEntry};
 use crate::catalog::service::{CatalogService, CatalogStatus};
 use crate::error::{AppError, AppResult};
+use crate::history::{History, NewEntry};
 use crate::runner::Runner;
 
 pub struct AppState {
     pub catalog: Arc<CatalogService>,
     pub runner: Arc<Runner>,
     pub contexts: Arc<crate::contexts::Contexts>,
+    pub history: crate::history::History,
 }
 
 #[tauri::command]
@@ -51,7 +53,7 @@ struct ShellOutput {
 }
 
 /// `argv` is the logical command (`["az", "group", "list"]`); the runner swaps `argv[0]` for the
-/// CLI's real launcher. Nothing here logs argv; history (Task 9) must redact the logical argv.
+/// CLI's real launcher. Nothing here logs argv; history stores only the redacted logical argv.
 #[allow(clippy::too_many_arguments)] // mirrors the IPC payload
 #[tauri::command]
 pub fn run_command(
@@ -68,11 +70,23 @@ pub fn run_command(
         .and_then(|p| Cli::from_program(p))
         .ok_or_else(|| AppError::Invalid("Only az and pac commands can run from Bridge.".into()))?;
     let launcher = state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))?;
-    let _ = command_id; // used for redaction once history lands (Task 9)
+    let schema = command_id.as_deref().and_then(|id| state.catalog.command(id));
+    // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
+    let base = NewEntry {
+        ts: crate::catalog::cache::now_ms() as i64,
+        cli: cli.program().into(),
+        command_id,
+        argv: crate::redact::redact(&argv, schema.as_ref()),
+        context: state.contexts.snapshot(),
+        exit_code: None,
+        duration_ms: 0,
+    };
     let started = Instant::now();
     let (out_app, out_id) = (app.clone(), run_id.clone());
-    let (exit_app, exit_id) = (app.clone(), run_id.clone());
-    state.runner.start_run(
+    let (exit_app, exit_id) = (app, run_id.clone());
+    let history = state.history.clone();
+    let on_exit_entry = base.clone();
+    let spawned = state.runner.start_run(
         &run_id,
         &launcher,
         &argv[1..],
@@ -83,9 +97,33 @@ pub fn run_command(
         },
         move |code| {
             let duration_ms = started.elapsed().as_millis() as u64;
-            let _ = exit_app.emit("runner://exit", ExitEvent { run_id: exit_id, code, duration_ms });
+            // The frontend refetches history on exit, so the row must exist before the event.
+            tauri::async_runtime::spawn(async move {
+                record_run(&history, on_exit_entry, code, duration_ms).await;
+                let _ = exit_app.emit("runner://exit", ExitEvent { run_id: exit_id, code, duration_ms });
+            });
         },
-    )
+    );
+    if let Err(err) = spawned {
+        let history = state.history.clone();
+        tauri::async_runtime::spawn(async move {
+            record_run(&history, base, Some(-1), 0).await;
+        });
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Single place a finished (or failed-to-start) run is written to history.
+async fn record_run(history: &History, base: NewEntry, exit_code: Option<i32>, duration_ms: u64) {
+    let entry = NewEntry { exit_code, duration_ms: duration_ms as i64, ..base };
+    // A history failure must never break the run itself.
+    let _ = history.record(entry).await;
+}
+
+#[tauri::command]
+pub async fn list_history(state: State<'_, AppState>, query: Option<String>, limit: i64) -> AppResult<Vec<crate::history::HistoryEntry>> {
+    state.history.list(query.as_deref().filter(|q| !q.is_empty()), limit.clamp(1, 500)).await
 }
 
 #[tauri::command]

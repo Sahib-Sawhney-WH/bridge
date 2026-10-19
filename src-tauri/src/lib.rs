@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod contexts;
 pub mod error;
+pub mod history;
 pub mod ipc;
 pub mod paths;
 pub mod redact;
@@ -73,7 +74,8 @@ pub fn run() {
             });
             let runner = Arc::new(runner::Runner::new());
             let contexts = Arc::new(contexts::Contexts::new());
-            app.manage(ipc::AppState { catalog, runner, contexts });
+            let history = tauri::async_runtime::block_on(history::History::open(&paths::bridge_home().join("history.db")))?;
+            app.manage(ipc::AppState { catalog, runner, contexts, history });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -93,6 +95,7 @@ pub fn run() {
             ipc::list_pac_profiles,
             ipc::select_pac_profile,
             ipc::select_environment,
+            ipc::list_history,
         ])
         .run(tauri::generate_context!());
     if let Err(err) = result {
