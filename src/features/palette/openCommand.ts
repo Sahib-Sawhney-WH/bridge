@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { argvToValues } from "../../lib/argv";
+import { argvToValues, canShowTable, requestsJson } from "../../lib/argv";
 import { ipc } from "../../lib/ipc";
 import { useBridge } from "../../lib/store";
 
@@ -10,5 +10,6 @@ export async function openCommand(queryClient: QueryClient, id: string, argv?: s
     queryFn: () => ipc.getCommand(id),
     staleTime: Infinity,
   });
-  useBridge.getState().selectCommand(schema, argv ? argvToValues(schema, argv) : undefined);
+  const asTable = !!argv && requestsJson(argv) && canShowTable(schema);
+  useBridge.getState().selectCommand(schema, argv ? argvToValues(schema, argv) : undefined, { asTable });
 }

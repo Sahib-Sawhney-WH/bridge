@@ -81,3 +81,17 @@ test("clearing the command clears a pending confirmation", () => {
   useBridge.getState().clearCommand();
   expect(useBridge.getState().confirm).toBeNull();
 });
+
+test("the table switch starts off and resets on every command selection", () => {
+  const s = useBridge.getState();
+  expect(s.asTable).toBe(false);
+  s.selectCommand(schema);
+  useBridge.getState().setAsTable(true);
+  expect(useBridge.getState().asTable).toBe(true);
+  useBridge.getState().selectCommand(schema);
+  expect(useBridge.getState().asTable).toBe(false);
+  useBridge.getState().selectCommand(schema, undefined, { asTable: true });
+  expect(useBridge.getState().asTable).toBe(true);
+  useBridge.getState().clearCommand();
+  expect(useBridge.getState().asTable).toBe(false);
+});

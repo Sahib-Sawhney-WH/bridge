@@ -24,6 +24,9 @@ type BridgeState = {
   paletteOpen: boolean;
   activeContext: Context | null;
   confirm: Confirm | null;
+  /** "Show results as a table": adds `-o json` to the argv. Off by default, reset per command. */
+  asTable: boolean;
+  setAsTable: (on: boolean) => void;
   /** A dialog or menu other than the form is open (the context menu or dialog): Ctrl+Enter must not run. */
   modalOpen: boolean;
   /** The active context's pac profile that couldn't be selected on the last switch. */
@@ -32,7 +35,7 @@ type BridgeState = {
   setPacProfileMissing: (name: string | null) => void;
   setActiveContext: (c: Context | null) => void;
   setConfirm: (c: Confirm | null) => void;
-  selectCommand: (command: CommandSchema, values?: FormValues) => void;
+  selectCommand: (command: CommandSchema, values?: FormValues, opts?: { asTable?: boolean }) => void;
   clearCommand: () => void;
   setValue: (name: string, value: FormValue) => void;
   setPaletteOpen: (open: boolean) => void;
@@ -72,6 +75,7 @@ function withContext(values: FormValues, command: CommandSchema, ctx: Context | 
 export const useBridge = create<BridgeState>()((set) => ({
   command: null,
   values: {},
+  asTable: false,
   run: null,
   paletteOpen: false,
   activeContext: null,
@@ -82,9 +86,16 @@ export const useBridge = create<BridgeState>()((set) => ({
   setPacProfileMissing: (pacProfileMissing) => set({ pacProfileMissing }),
   setActiveContext: (activeContext) => set({ activeContext }),
   setConfirm: (confirm) => set({ confirm }),
-  selectCommand: (command, values) =>
-    set((s) => ({ command, values: values ?? withContext(defaults(command), command, s.activeContext), paletteOpen: false, confirm: null })),
-  clearCommand: () => set({ command: null, values: {}, confirm: null }),
+  setAsTable: (asTable) => set({ asTable }),
+  selectCommand: (command, values, opts) =>
+    set((s) => ({
+      command,
+      values: values ?? withContext(defaults(command), command, s.activeContext),
+      asTable: opts?.asTable ?? false,
+      paletteOpen: false,
+      confirm: null,
+    })),
+  clearCommand: () => set({ command: null, values: {}, asTable: false, confirm: null }),
   setValue: (name, value) => set((s) => ({ values: { ...s.values, [name]: value } })),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   startRun: (run) => set({ run }),

@@ -10,7 +10,9 @@ const REDACTED = new Set(["***", SECRET_MASK]);
 // Characters PowerShell treats as plain inside a bare argument.
 const SAFE = /^[A-Za-z0-9_\-./:=+%\\]+$/;
 
-export function buildCommand(schema: CommandSchema, values: FormValues): BuiltCommand {
+export type BuildOptions = { asTable?: boolean };
+
+export function buildCommand(schema: CommandSchema, values: FormValues, opts: BuildOptions = {}): BuiltCommand {
   const argv: string[] = [schema.cli, ...schema.path];
   const kinds: ArgKind[] = ["program", ...schema.path.map((): ArgKind => "path")];
   const push = (text: string, kind: ArgKind) => {
@@ -33,7 +35,25 @@ export function buildCommand(schema: CommandSchema, values: FormValues): BuiltCo
       push(raw, p.secret ? "secret" : "value");
     }
   }
+  // Visible argv like any other flag: the preview, the gate and the run all see it.
+  if (opts.asTable && canShowTable(schema)) {
+    push("-o", "flag");
+    push("json", "value");
+  }
   return { argv, kinds };
+}
+
+/**
+ * Whether Bridge may add `-o json`: the CLI can print JSON and the command has no `-o`/`--output`
+ * of its own, which `-o json` would set instead of the output format.
+ */
+export function canShowTable(schema: CommandSchema): boolean {
+  return schema.supportsJsonOutput && !schema.params.some((p) => [p.name, ...p.aliases].some((n) => n === "-o" || n === "--output"));
+}
+
+/** True when argv asks the CLI for JSON output (`-o json` or `--output json`). */
+export function requestsJson(argv: string[]): boolean {
+  return argv.some((a, i) => (a === "-o" || a === "--output") && argv[i + 1] === "json");
 }
 
 export function quotePowerShell(s: string): string {

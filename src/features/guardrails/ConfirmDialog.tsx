@@ -30,11 +30,12 @@ export function ConfirmDialog() {
 function ConfirmBody({ confirm }: { confirm: TypeName }) {
   const command = useBridge((s) => s.command);
   const values = useBridge((s) => s.values);
+  const asTable = useBridge((s) => s.asTable);
   const contextName = useBridge((s) => s.activeContext?.name);
   const setConfirm = useBridge((s) => s.setConfirm);
   const [typed, setTyped] = useState("");
   // Same build as the form, so secrets are masked identically.
-  const built = useMemo(() => (command ? buildCommand(command, values) : null), [command, values]);
+  const built = useMemo(() => (command ? buildCommand(command, values, { asTable }) : null), [command, values, asTable]);
   const matches = typed === confirm.expected;
 
   const submit = (e: FormEvent) => {

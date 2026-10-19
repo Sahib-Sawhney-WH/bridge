@@ -1,8 +1,8 @@
 import fixture from "../../tests/fixtures/catalog/keyvault-secret-set.json";
 import type { CommandSchema } from "./schema";
 import {
-  argvToValues, buildCommand, displayTokens, exampleToValues, formatForDisplay,
-  quotePowerShell, SECRET_MASK, tokenize,
+  argvToValues, buildCommand, canShowTable, displayTokens, exampleToValues, formatForDisplay,
+  quotePowerShell, requestsJson, SECRET_MASK, tokenize,
 } from "./argv";
 
 const schema = fixture as CommandSchema;
@@ -107,4 +107,45 @@ describe("parsing back", () => {
     });
     expect(exampleToValues(schema, "az group list")).toBeNull();
   });
+});
+
+const groupList: CommandSchema = {
+  id: "az group list", cli: "az", path: ["group", "list"], summary: "List resource groups.", examples: [], risk: "low",
+  supportsJsonOutput: true,
+  params: [{ name: "--tag", aliases: [], type: "string", required: false, help: "" }],
+  source: { generatedFrom: "knack", cliVersion: "fixture" },
+};
+
+test("asTable appends -o json as two visible argv elements", () => {
+  const built = buildCommand(groupList, { "--tag": "env=prod" }, { asTable: true });
+  expect(built.argv).toEqual(["az", "group", "list", "--tag", "env=prod", "-o", "json"]);
+  expect(built.kinds.slice(-2)).toEqual(["flag", "value"]);
+  expect(formatForDisplay(built)).toBe("az group list --tag env=prod -o json");
+});
+
+test("without asTable nothing is added", () => {
+  expect(buildCommand(groupList, {}).argv).toEqual(["az", "group", "list"]);
+  expect(buildCommand(groupList, {}, { asTable: false }).argv).toEqual(["az", "group", "list"]);
+});
+
+test("asTable is ignored when the CLI can't print JSON or the command owns -o/--output", () => {
+  expect(canShowTable(groupList)).toBe(true);
+  const noJson = { ...groupList, supportsJsonOutput: false };
+  expect(canShowTable(noJson)).toBe(false);
+  expect(buildCommand(noJson, {}, { asTable: true }).argv).toEqual(["az", "group", "list"]);
+  const ownOutput = { ...groupList, params: [{ name: "--output-file", aliases: ["-o"], type: "file" as const, required: false, help: "" }] };
+  expect(canShowTable(ownOutput)).toBe(false);
+  expect(canShowTable({ ...groupList, params: [{ name: "--output", aliases: [], type: "string" as const, required: false, help: "" }] })).toBe(false);
+});
+
+test("requestsJson finds -o json or --output json", () => {
+  expect(requestsJson(["az", "group", "list", "-o", "json"])).toBe(true);
+  expect(requestsJson(["az", "group", "list", "--output", "json"])).toBe(true);
+  expect(requestsJson(["az", "group", "list", "-o", "table"])).toBe(false);
+  expect(requestsJson(["az", "group", "list", "json"])).toBe(false);
+  expect(requestsJson([])).toBe(false);
+});
+
+test("argvToValues ignores the -o json that the switch added", () => {
+  expect(argvToValues(groupList, ["az", "group", "list", "--tag", "a=b", "-o", "json"])).toEqual({ "--tag": "a=b" });
 });

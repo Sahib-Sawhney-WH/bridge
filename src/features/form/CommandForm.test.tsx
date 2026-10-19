@@ -24,7 +24,7 @@ beforeEach(() => {
   runGate.mockClear();
   resolve.mockClear();
   gate = { kind: "none" };
-  useBridge.setState({ command: schema, values: {}, run: null, confirm: null, paletteOpen: false, modalOpen: false });
+  useBridge.setState({ command: schema, values: {}, asTable: false, run: null, confirm: null, paletteOpen: false, modalOpen: false });
 });
 
 afterEach(() => {
@@ -278,4 +278,33 @@ test("Preview changes appears only for deployments and runs what-if", async () =
     "az deployment group what-if --resource-group rg-x --template-file main.bicep",
     { commandId: "az deployment group what-if" },
   );
+});
+
+test("the table switch adds -o json to the preview and to the run", async () => {
+  render(<CommandForm />);
+  const toggle = screen.getByRole("switch", { name: "Show results as a table" });
+  expect(toggle).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByText("-o json")).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("Name"), "s");
+  await userEvent.type(screen.getByLabelText("Vault name"), "kv");
+  await userEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByLabelText("Command preview")).toHaveTextContent("az keyvault secret set --name s --vault-name kv -o json");
+  await act(() => runCurrentCommand());
+  expect(run.mock.calls[0]![0]).toEqual([...argv, "-o", "json"]);
+  expect(runGate).toHaveBeenCalledWith(schema.id, [...argv, "-o", "json"]);
+});
+
+test("the table switch is hidden when the CLI can't print JSON", () => {
+  useBridge.setState({ command: { ...schema, supportsJsonOutput: false } });
+  render(<CommandForm />);
+  expect(screen.queryByRole("switch", { name: "Show results as a table" })).not.toBeInTheDocument();
+});
+
+test("the table switch is hidden when the command has its own --output", () => {
+  useBridge.setState({
+    command: { ...schema, params: [...schema.params, { name: "--output", aliases: ["-o"], type: "string", required: false, help: "" }] },
+  });
+  render(<CommandForm />);
+  expect(screen.queryByRole("switch", { name: "Show results as a table" })).not.toBeInTheDocument();
 });
