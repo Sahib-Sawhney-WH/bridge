@@ -1,6 +1,16 @@
 node_modules/
 dist/
 src-tauri/target/
+test-results/
+playwright-report/
 .superpowers/
 *.log
 .env*
+
+dist-ssr
+*.local
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo

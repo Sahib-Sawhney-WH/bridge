@@ -1,0 +1,17 @@
+Microsoft PowerPlatform CLI
+Version: 2.13.1+g251dee1 (.NET Framework 4.8.9345.0)
+Online documentation: https://aka.ms/PowerPlatformCLI
+Feedback, Suggestions, Issues: https://github.com/microsoft/powerplatform-build-tools/discussions
+
+Error: A required argument --user is missing.
+Error: A required argument --role is missing.
+
+Usage: pac admin assign-user [--environment] --user --role [--application-user] [--business-unit] [--async]
+
+  --environment               ID or URL of the environment to assign a user to. (alias: -env)
+  --user                      Object ID or user principal name (UPN) of Microsoft Entra ID user to be assigned to the environment or Application ID if assigning an Application User. (alias: -u)
+  --role                      Name or ID of security role to be applied to user (alias: -r)
+  --application-user          Specifies whether the input user is an application user. If a business unit isn't specified, the application user is added to the authenticated users business unit. (alias: -au)
+  --business-unit             ID of business unit to associate application user with. (alias: -bu)
+  --async                     (deprecated) Optional boolean argument to run pac verbs asynchronously, defaults to false. (alias: -a)
+

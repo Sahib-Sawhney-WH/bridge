@@ -1,0 +1,7 @@
+commands:
+  "az login":
+    summary: Sign in to Azure.
+  "az account set":
+    summary: Choose the subscription your commands run against.
+  "az keyvault secret set":
+    summary: Save a secret to a key vault, or add a new version if it exists.

@@ -1,0 +1,37 @@
+Microsoft PowerPlatform CLI
+Version: 2.13.1+g251dee1 (.NET Framework 4.8.9345.0)
+Online documentation: https://aka.ms/PowerPlatformCLI
+Feedback, Suggestions, Issues: https://github.com/microsoft/powerplatform-build-tools/discussions
+
+Error: Unneeded argument was passed.
+
+Usage: pac admin [list] [list-groups] [add-group] [query] [list-roles] [create] [backup] [set-backup-retention-period] [delete] [reset] [list-backups] [restore] [copy] [status] [assign-user] [self-elevate] [assign-group] [list-app-templates] [create-service-principal] [list-service-principal] [set-governance-config] [list-tenant-settings] [update-tenant-settings] [application] [set-runtime-state] [dlp-policy]
+
+  list                            List all environments from your tenant.
+  list-groups                     List environment groups from your tenant.
+  add-group                       Add environment to a group.
+  query                           Run tenant-level resource query.
+  list-roles                      List security roles from a Dataverse environment.
+  create                          Creates a Dataverse instance in your tenant.
+  backup                          Takes a manual backup of your environment.
+  set-backup-retention-period     Sets the backup retention period in days as provided. Valid values are: 7, 14, 21, 28.
+  delete                          Deletes the environment from your tenant.
+  reset                           Reset the environment from your tenant.
+  list-backups                    Lists all backups of your environment.
+  restore                         Restores an environment to a given backup.
+  copy                            Copy Source Environment to Destination Environment.
+  status                          This command lists the status of all the operations in progress.
+  assign-user                     Assign a user to a target Dataverse environment with specified security role.
+  self-elevate                    Self-elevate to System Administrator role in an environment (requires Global admin, Power Platform admin, or Dynamics 365 admin).
+  assign-group                    Assign group to target Dataverse environment with specified security role.
+  list-app-templates              Lists all supported Dataverse templates of model-driven apps in Dynamics 365.
+  create-service-principal        Add Microsoft Entra ID application and associated application user to the Dataverse environment.
+  list-service-principal          List Microsoft Entra ID applications which have access to Dataverse.
+  set-governance-config           Enable, disable, and edit managed environments.
+  list-tenant-settings            List tenant settings.
+  update-tenant-settings          Update tenant settings.
+  application                     Work with Microsoft Entra ID applications.
+  set-runtime-state               Update environment administration mode.
+  dlp-policy                      Work with Data Loss Prevention (DLP) policies.
+
+

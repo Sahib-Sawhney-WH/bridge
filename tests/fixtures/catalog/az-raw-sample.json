@@ -1,0 +1,40 @@
+{
+  "commands": [
+    {
+      "name": "keyvault secret set",
+      "summary": "Create a secret (if one doesn't exist) or update a secret in a KeyVault.",
+      "description": null,
+      "examples": [{ "title": "Create or update a secret", "command": "az keyvault secret set --vault-name Contoso --name SecretName --value hVFkk965BuUv" }],
+      "preview": false, "experimental": false, "deprecated": false,
+      "args": [
+        { "dest": "name", "options": ["--name", "-n"], "required": true, "choices": null, "default": null, "help": "Name of the secret.", "nargs": null, "action": null, "type_name": null, "group": null },
+        { "dest": "vault_base_url", "options": ["--vault-name"], "required": true, "choices": null, "default": null, "help": "Name of the Key Vault.", "nargs": null, "action": null, "type_name": null, "group": null },
+        { "dest": "value", "options": ["--value"], "required": false, "choices": null, "default": null, "help": "Plain text secret value.", "nargs": null, "action": null, "type_name": null, "group": null },
+        { "dest": "disabled", "options": ["--disabled"], "required": false, "choices": ["false", "true"], "default": null, "help": "Create secret in disabled state.", "nargs": null, "action": null, "type_name": null, "group": "Attributes" },
+        { "dest": "tags", "options": ["--tags"], "required": false, "choices": null, "default": null, "help": "Space-separated tags: key[=value].", "nargs": "*", "action": null, "type_name": null, "group": "Attributes" },
+        { "dest": "file_path", "options": ["--file", "-f"], "required": false, "choices": null, "default": null, "help": "Source file for secret.", "nargs": null, "action": null, "type_name": null, "group": null }
+      ]
+    },
+    {
+      "name": "group delete",
+      "summary": "Delete a resource group.",
+      "description": null, "examples": [],
+      "preview": false, "experimental": false, "deprecated": false,
+      "args": [
+        { "dest": "resource_group_name", "options": ["--name", "-n", "--resource-group", "-g"], "required": true, "choices": null, "default": null, "help": "Name of resource group.", "nargs": null, "action": null, "type_name": null, "group": null },
+        { "dest": "yes", "options": ["--yes", "-y"], "required": false, "choices": null, "default": false, "help": "Do not prompt for confirmation.", "nargs": null, "action": "store_true", "type_name": null, "group": null },
+        { "dest": "force_deletion_types", "options": ["--force-deletion-types", "-f"], "required": false, "choices": ["Microsoft.Compute/virtualMachines"], "default": null, "help": "The resource types you want to force delete.", "nargs": null, "action": null, "type_name": null, "group": null }
+      ]
+    },
+    {
+      "name": "vm list",
+      "summary": "List details of Virtual Machines.",
+      "description": "For more information on querying information about Virtual Machines, see https://learn.microsoft.com.",
+      "examples": [], "preview": true, "experimental": false, "deprecated": false,
+      "args": [
+        { "dest": "top", "options": ["--top"], "required": false, "choices": null, "default": null, "help": "Maximum number of results.", "nargs": null, "action": null, "type_name": "int", "group": null }
+      ]
+    }
+  ],
+  "skipped": ["storage account create: 'NoneType' object has no attribute 'data'"]
+}

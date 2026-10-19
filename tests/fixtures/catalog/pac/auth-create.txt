@@ -1,0 +1,26 @@
+Microsoft PowerPlatform CLI
+Version: 2.13.1+g251dee1 (.NET Framework 4.8.9345.0)
+Online documentation: https://aka.ms/PowerPlatformCLI
+Feedback, Suggestions, Issues: https://github.com/microsoft/powerplatform-build-tools/discussions
+
+Error: An unknown argument --help was passed.
+
+Usage: pac auth create [--name] [--username] [--password] [--applicationId] [--clientSecret] [--certificateDiskPath] [--certificatePassword] [--tenant] [--cloud] [--deviceCode] [--managedIdentity] [--githubFederated] [--azureDevOpsFederated] [--environment] [--url]
+
+  --name                      The name you want to give to this authentication profile (maximum 30 characters). (alias: -n)
+  --username                  Optional: The username to authenticate with; shows a Microsoft Entra ID dialog if not specified. (alias: -un)
+  --password                  Optional: The password to authenticate with (alias: -p)
+  --applicationId             Optional: The application ID to authenticate with. (alias: -id)
+  --clientSecret              Optional: The client secret to authenticate with (alias: -cs)
+  --certificateDiskPath       Optional: The certificate disk path to authenticate with (alias: -cdp)
+  --certificatePassword       Optional: The certificate password to authenticate with (alias: -cp)
+  --tenant                    Tenant ID if using application ID/client secret or application ID/client certificate. (alias: -t)
+  --cloud                     Optional: The cloud instance to authenticate with (alias: -ci)
+                              Values: Public, UsGov, UsGovHigh, UsGovDod, China
+  --deviceCode                Use the Microsoft Entra ID Device Code flow for interactive sign-in. (alias: -dc)
+  --managedIdentity           Use default Azure identity. (alias: -mi)
+  --githubFederated           Use GitHub Federation for Service Principal Auth; requires --tenant and --applicationId arguments (alias: -ghf)
+  --azureDevOpsFederated      Use Azure DevOps Federation for Service Principal Auth; requires --tenant and --applicationId arguments (alias: -adof)
+  --environment               Default environment (ID, url, unique name, or partial name). (alias: -env)
+  --url                       (deprecated) The resource URL to connect to (alias: -u)
+

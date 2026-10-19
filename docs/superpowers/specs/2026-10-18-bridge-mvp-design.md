@@ -45,7 +45,7 @@ az (bundled Python dump script) · pac (help text) · PowerShell session
 
 | Module | Responsibility | Public surface |
 |---|---|---|
-| `catalog/` | `trait CliAdapter { id(); locate() -> Option<PathBuf>; version() -> String; dump() -> Vec<CommandSchema> }`. `az.rs` runs `scripts/az_dump_commands.py` with az's Python (`-I`), and the script writes JSON to stdout. `pac.rs` recursively walks `pac help` / `pac <noun> help` / `pac <noun> <verb> help`. `overlay.rs` merges `catalog/overlays/*.yaml`. `cache.rs` reads and writes `~/.bridge/catalog/<cli>-<version>.json`. | `search_index() -> IndexEntry[]` (id, cli, summary, status, risk; small enough to send whole), `get_command(id) -> CommandSchema` (full schema on demand, because the az catalog is several MB), `catalog_status()`, event `catalog://updated` |
+| `catalog/` | `trait CliAdapter { fn cli(&self) -> Cli; fn locate(&self) -> Option<Launcher>; fn version(&self, launcher: &Launcher) -> AppResult<String>; fn dump(&self, launcher: &Launcher, version: &str) -> AppResult<DumpResult> }`. A `Launcher` is the program plus prefix args and env, so a CLI starts without its `.cmd` shim; `DumpResult` holds the commands and any skipped groups. `az.rs` runs `scripts/az_dump_commands.py` with az's Python (`-I`), and the script writes JSON to stdout. `pac.rs` recursively walks `pac help` / `pac <noun> help` / `pac <noun> <verb> help`. `overlay.rs` merges `catalog/overlays/*.yaml`. `cache.rs` reads and writes `~/.bridge/catalog/<cli>-<version>.json`. | `search_index() -> IndexEntry[]` (id, cli, summary, status, risk; small enough to send whole), `get_command(id) -> CommandSchema` (full schema on demand, because the az catalog is several MB), `catalog_status()`, event `catalog://updated` |
 | `runner/` | Validates `argv[0]` is a located adapter binary, spawns it through `portable-pty`, streams `runner://output` chunks, and emits `runner://exit {code, duration_ms}`. Cancel sends Ctrl+C, then kills after 3 s. Also owns the persistent PowerShell session for typing directly into the terminal. | `run_command(run_id, argv)`, `cancel(run_id)`, `shell_write(bytes)`, `shell_resize(cols, rows)` |
 | `contexts/` | Reads state from `az account show -o json` and `pac auth list` / `pac env who`. Switches with `az account set`, `pac auth select` and `pac env select`. Sign-in flows run through the runner so they're visible. | `get_context()`, `list_subscriptions()`, `set_subscription(id)`, `list_pac_profiles()`, `select_pac_profile(i)`, `select_environment(url)` |
 | `redact/` | `redact(argv, schema) -> Vec<String>`. Masks any value whose param is `secret`, or whose flag name matches `--password`, `--client-secret`, `--secret`, `--value` under `keyvault secret`, or `*-key`. The only path to logs or history. | function only |
@@ -66,7 +66,7 @@ Exactly as defined in `CLAUDE.md` (TypeScript type, Rust struct and fixtures cha
 
 ### 4.4 Frontend (`src/`)
 - `lib/ipc.ts`: typed wrappers for every command and event above. Components never import `@tauri-apps/api` directly.
-- `lib/argv.ts`: `buildArgv(schema, values): string[]` and `formatForDisplay(argv, shell = "powershell"): string`. Both the preview and Run use `buildArgv`. Secret values display as `••••` in the preview, and the real value goes only into the argv sent to Run.
+- `lib/argv.ts`: `buildCommand(schema, values): BuiltCommand` (the argv plus the kind of each token) and `formatForDisplay(built, secretText = "••••"): string` (PowerShell quoting). Both the preview and Run use `buildCommand`. Secret values display as `••••` in the preview, and the real value goes only into the argv sent to Run.
 - `features/palette`: Radix Dialog plus a fuzzy matcher (`fuzzysort`) over `summary + path + aliases`. Results are grouped by CLI, with keyboard navigation.
 - `features/form`: renders `ParamSchema[]`. Required params first; optional params under a "More options" disclosure, grouped by `group`. Each field shows its friendly label on the left and the mono flag name on the right.
 - `features/terminal`: xterm.js plus the fit and web-links addons, with a status strip above it (running spinner, exit code, duration, Stop).
@@ -138,7 +138,7 @@ Focus is always visible (2 px accent ring with 2 px offset).
 
 ## 6. Data flow: running a command
 1. Palette → `selectedCommand = schema`, form initialised from defaults.
-2. Every keystroke → `buildArgv(schema, values)` → preview re-renders.
+2. Every keystroke → `buildCommand(schema, values)` → preview re-renders.
 3. Ctrl+Enter → client-side validation → `ipc.runCommand(runId, argv)`.
 4. Rust: check `argv[0]`, spawn in the PTY, stream output to xterm, emit exit.
 5. Rust: `history.record(redact(argv, schema), context, exit, duration)`.
@@ -151,14 +151,14 @@ Focus is always visible (2 px accent ring with 2 px offset).
 | Catalog dump fails or is partial | Keep the last good cache or the bundled snapshot. Status line shows skipped groups, with details on click. |
 | Signed out / token expired | Context segment turns amber with a "Sign in" action that runs `az login` (optional `--use-device-code`, `--tenant`) or `pac auth create` in the terminal. |
 | Command exits non-zero | Status strip shows the exit code and duration in danger colour. Output stays in the terminal. No interpretation in the MVP. |
-| Invalid form input | Inline error under the field. Run is disabled, and its tooltip gives the first blocking reason. |
+| Invalid form input | Inline error under the field. Run is disabled, and the first blocking reason is shown inline next to it. |
 | PTY spawn failure | Status strip error with the OS message. History records exit code -1. |
 
 Every pane has designed empty, loading (skeletons shaped like the content) and error states.
 
 ## 8. Testing
 - **Rust**: parsers against `tests/fixtures/catalog/` (a recorded az dump subset, recorded pac help trees), redaction cases, argv validation, history repository on in-memory SQLite. Live tests are `#[ignore]` unless `BRIDGE_LIVE=1`.
-- **TypeScript (Vitest + Testing Library)**: `buildArgv` and `formatForDisplay` (exhaustive: bools, lists, enums, quoting, secrets), form rendering from fixture schemas, palette ranking, keyboard flow at component level.
+- **TypeScript (Vitest + Testing Library)**: `buildCommand` and `formatForDisplay` (exhaustive: bools, lists, enums, quoting, secrets), form rendering from fixture schemas, palette ranking, keyboard flow at component level.
 - **E2E (Playwright)**: Playwright attaches to the real app's WebView2 over the Chrome DevTools Protocol (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223`, then `chromium.connectOverCDP`). This is the supported way to drive WebView2 with Playwright; tauri-driver speaks WebDriver, which Playwright doesn't use. Flow: Ctrl+K → pick → fill → Ctrl+Enter, with `BRIDGE_FAKE_RUNNER=1` swapping in a fixture catalog and an echo runner.
 - **Copy button** copies the command with secret values replaced by `'<secret>'`, so secrets never reach the clipboard.
 - `pnpm lint && pnpm typecheck` and `clippy -D warnings` must pass.

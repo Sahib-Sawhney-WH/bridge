@@ -1,0 +1,13 @@
+{
+  "environmentName": "AzureCloud",
+  "homeTenantId": "6f1c2d8e-0000-4a7b-9c1d-2e3f4a5b6c7d",
+  "id": "a4b8c2d0-1111-4e5f-8a9b-0c1d2e3f4a5b",
+  "isDefault": true,
+  "managedByTenants": [],
+  "name": "Northwind-Prod-01",
+  "state": "Enabled",
+  "tenantDefaultDomain": "northwindtraders.onmicrosoft.com",
+  "tenantDisplayName": "Northwind Traders",
+  "tenantId": "6f1c2d8e-0000-4a7b-9c1d-2e3f4a5b6c7d",
+  "user": { "name": "ines.okafor@northwindtraders.com", "type": "user" }
+}

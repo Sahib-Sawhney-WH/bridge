@@ -1,0 +1,55 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { type Browser, chromium, type Page, test } from "@playwright/test";
+
+// package.json is "type": "module", so there is no __dirname. Playwright runs from the repo root.
+const EXE = resolve("src-tauri", "target", "debug", "bridge.exe");
+const PORT = 9223;
+
+/**
+ * Launches the debug build in fake-runner mode and connects to its WebView2 over CDP.
+ * Call it at the top level of a spec: it registers that spec's beforeAll/afterAll hooks
+ * (hooks in a shared module would only register for the first spec that imports it).
+ * Returns a getter, because the page only exists once beforeAll has run.
+ */
+export function launchApp(): () => Page {
+  let app: ChildProcess | undefined;
+  let browser: Browser | undefined;
+  let page: Page | undefined;
+
+  test.beforeAll(async () => {
+    app = spawn(EXE, [], {
+      env: {
+        ...process.env,
+        BRIDGE_FAKE_RUNNER: "1",
+        BRIDGE_HOME: mkdtempSync(join(tmpdir(), "bridge-e2e-")),
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
+      },
+      stdio: "ignore",
+    });
+    for (let i = 0; i < 60 && !browser; i++) {
+      try {
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+      } catch {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+    if (!browser) throw new Error(`Could not connect to WebView2 over CDP on port ${PORT}`);
+    const context = browser.contexts()[0];
+    if (!context) throw new Error("WebView2 exposed no browser context");
+    page = context.pages()[0] ?? (await context.waitForEvent("page"));
+    await page.waitForSelector("text=What do you want to do?");
+  });
+
+  test.afterAll(async () => {
+    await browser?.close();
+    app?.kill();
+  });
+
+  return () => {
+    if (!page) throw new Error("launchApp() page requested before beforeAll ran");
+    return page;
+  };
+}

@@ -1,0 +1,9 @@
+Connected as ines.okafor@northwindtraders.com
+Connected to... Northwind (default)
+Organization Information
+  Org ID:                     3c7e9a1b-3333-4d5e-8f9a-0b1c2d3e4f5a
+  Unique Name:                unq3c7e9a1b
+  Friendly Name:              Northwind (default)
+  Org URL:                    https://northwind.crm.dynamics.com/
+  User ID:                    Ines Okafor (9d8c7b6a-4444-4e3f-2a1b-0c9d8e7f6a5b)
+  Environment ID:             0f1e2d3c-5555-4b6a-9c8d-7e6f5a4b3c2d
