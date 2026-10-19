@@ -147,14 +147,24 @@ export function literalText(element: string): string {
     .join("");
 }
 
-/** Indexes of literal values that directly follow a flag element and contain no placeholder. */
+/** Rust's rule for a variable's default (`one_line` in runbooks/mod.rs): one line, at most 200 characters. */
+const MAX_DEFAULT = 200;
+function fitsDefault(text: string): boolean {
+  return !/[\r\n]/.test(text) && [...text].length <= MAX_DEFAULT;
+}
+
+/**
+ * Indexes of literal values that directly follow a flag element and contain no placeholder. A value
+ * that Rust would refuse as a default (several lines, or over 200 characters) is never offered.
+ */
 export function variableCandidates(rb: RunbookFile, step: number): number[] {
   const argv = rb.steps[step]?.argv ?? [];
   const out: number[] = [];
   for (let j = 1; j < argv.length; j++) {
     const prev = argv[j - 1]!;
     const el = argv[j]!;
-    if (prev.startsWith("-") && !prev.includes("=") && !el.startsWith("-") && !hasVar(el) && !hasVar(prev)) out.push(j);
+    if (!prev.startsWith("-") || prev.includes("=") || el.startsWith("-") || hasVar(el) || hasVar(prev)) continue;
+    if (fitsDefault(literalText(el))) out.push(j);
   }
   return out;
 }

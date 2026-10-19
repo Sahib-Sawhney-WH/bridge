@@ -105,6 +105,19 @@ test("only literal values after a flag are candidates", () => {
   expect(variableCandidates(rb, 0)).toEqual([7]); // "app-key"; not path tokens, flags or ${...}
 });
 
+test("a value Rust would refuse as a default is not a candidate", () => {
+  const rb = (value: string): RunbookFile => ({ name: "t", variables: {}, steps: [{ title: "s", argv: ["az", "x", "--v", value] }] });
+  expect(variableCandidates(rb("a".repeat(200)), 0)).toEqual([3]);
+  // 200 characters, more UTF-16 units: Rust counts characters.
+  expect(variableCandidates(rb("😀".repeat(200)), 0)).toEqual([3]);
+  expect(variableCandidates(rb("a".repeat(201)), 0)).toEqual([]);
+  expect(variableCandidates(rb("line1\nline2"), 0)).toEqual([]);
+  expect(variableCandidates(rb("a\rb"), 0)).toEqual([]);
+  // makeVariable leaves such a value alone instead of producing a file Rust refuses.
+  const text = `name: t\nsteps:\n  - title: s\n    argv: [ "az", "x", "--v", "${"a".repeat(201)}" ]\n`;
+  expect(makeVariable(text, 0, 3, { name: "v", label: "V", everywhere: true })).toBe(text);
+});
+
 test("makeVariable refuses a taken, malformed or reserved name", () => {
   const def = (name: string) => ({ name, label: "L", everywhere: true });
   expect(() => makeVariable(lf, 0, 7, def("vault"))).toThrow("There is already a variable named vault.");
