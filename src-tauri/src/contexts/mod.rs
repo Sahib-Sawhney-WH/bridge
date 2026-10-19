@@ -1,5 +1,6 @@
 pub mod az;
 pub mod pac;
+pub mod store;
 
 use std::sync::Mutex;
 
