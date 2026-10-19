@@ -21,8 +21,17 @@ test("a JSON run with the table switch shows a sortable, filterable table", asyn
   const toggle = page.getByRole("switch", { name: "Show results as a table" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await expect(page.getByLabel("Command preview")).toHaveText("az group list");
+  const knobInsideTrack = async () => {
+    const [track, knob] = [await toggle.boundingBox(), await toggle.locator("span").boundingBox()];
+    expect(track && knob).toBeTruthy();
+    expect(knob!.x).toBeGreaterThanOrEqual(track!.x);
+    expect(knob!.x + knob!.width).toBeLessThanOrEqual(track!.x + track!.width);
+  };
+  await knobInsideTrack();
+  await page.screenshot({ path: "test-results/screens/10a-switch-off.png", animations: "disabled" });
   await toggle.click();
   await expect(page.getByLabel("Command preview")).toHaveText("az group list -o json");
+  await knobInsideTrack();
 
   await page.keyboard.press("Control+Enter");
   const tableTab = page.getByRole("tab", { name: `Table, ${groups.length} rows` });
@@ -32,7 +41,7 @@ test("a JSON run with the table switch shows a sortable, filterable table", asyn
   const grid = page.getByRole("grid", { name: "Results" });
   await expect(grid.getByRole("columnheader", { name: "name", exact: true })).toBeVisible();
   await expect(grid.getByRole("columnheader", { name: "properties.provisioningState", exact: true })).toBeVisible();
-  await page.screenshot({ path: "test-results/screens/table.png", animations: "disabled" });
+  await page.screenshot({ path: "test-results/screens/10-table.png", animations: "disabled" });
 
   await grid.getByRole("button", { name: "name", exact: true }).click();
   await expect(grid.getByRole("columnheader", { name: "name", exact: true })).toHaveAttribute("aria-sort", "ascending");

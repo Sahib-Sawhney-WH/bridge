@@ -139,7 +139,7 @@ export function ResultsTable({ table }: { table: ResultTable }) {
                       key={col}
                       scope="col"
                       aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : undefined}
-                      className="border-b border-line-strong p-0 text-left font-medium"
+                      className="p-0 text-left font-medium shadow-[inset_0_-1px_0_var(--color-line-strong)]"
                     >
                       <button
                         type="button"

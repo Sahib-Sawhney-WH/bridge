@@ -77,3 +77,16 @@ test("setTab can't select the Table tab without a result", () => {
   useResults.getState().setTab("table");
   expect(useResults.getState().tab).toBe("terminal");
 });
+
+test("a new run moves focus from the table to the Terminal tab before the table goes", () => {
+  document.body.innerHTML =
+    '<button id="output-tab-terminal"></button><div id="output-panel-table"><div id="cell" tabindex="0"></div></div><div id="other" tabindex="0"></div>';
+  document.getElementById("cell")!.focus();
+  startCapture("r1", ARGV_JSON, 120, true);
+  expect(document.activeElement).toBe(document.getElementById("output-tab-terminal"));
+
+  document.getElementById("other")!.focus();
+  startCapture("r2", ARGV_JSON, 120, true);
+  expect(document.activeElement).toBe(document.getElementById("other"));
+  document.body.innerHTML = "";
+});

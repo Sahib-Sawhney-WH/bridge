@@ -88,8 +88,16 @@ test("a copy the clipboard refuses says so instead of throwing", async () => {
   render(<ResultsTable table={table()} />);
   fireEvent.click(screen.getByRole("button", { name: "Copy as CSV" }));
   expect(await screen.findByText("Couldn't copy.")).toBeInTheDocument();
+});
+
+test("Copy cell says so when the clipboard refuses the cell", async () => {
   writeText.mockImplementationOnce(() => Promise.reject(new Error("denied")));
+  render(<ResultsTable table={table()} />);
+  expect(screen.queryByText("Couldn't copy.")).not.toBeInTheDocument();
+  act(() => within(bodyRows()[0]!).getAllByRole("gridcell")[1]!.focus());
   fireEvent.click(screen.getByRole("button", { name: "Copy cell" }));
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText).toHaveBeenCalledWith("northeurope");
   expect(await screen.findByText("Couldn't copy.")).toBeInTheDocument();
 });
 

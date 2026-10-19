@@ -17,6 +17,10 @@ let current: Capture | null = null;
  * `cols` is the terminal width, used to undo hard wraps.
  */
 export function startCapture(runId: string, argv: string[], cols: number, capture: boolean): void {
+  // The table unmounts with the clear below; keep keyboard focus from falling to <body>.
+  if (document.getElementById("output-panel-table")?.contains(document.activeElement)) {
+    document.getElementById("output-tab-terminal")?.focus();
+  }
   useResults.getState().clear();
   current = capture ? { runId, cols, wantTable: requestsJson(argv), chunks: [], size: 0, overflow: false } : null;
 }

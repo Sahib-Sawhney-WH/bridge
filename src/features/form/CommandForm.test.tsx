@@ -280,6 +280,16 @@ test("Preview changes appears only for deployments and runs what-if", async () =
   );
 });
 
+test("with the table switch on, Preview changes runs the what-if without -o json", async () => {
+  useBridge.setState({ command: deployment, asTable: true, values: { "--resource-group": "rg-x", "--template-file": "main.bicep" } });
+  render(<CommandForm />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /Preview changes/ })));
+  expect(run).toHaveBeenCalledTimes(1);
+  const argvRun = run.mock.calls[0]![0] as string[];
+  expect(argvRun).toEqual(["az", "deployment", "group", "what-if", "--resource-group", "rg-x", "--template-file", "main.bicep"]);
+  expect(argvRun).not.toContain("-o");
+});
+
 test("the table switch adds -o json to the preview and to the run", async () => {
   render(<CommandForm />);
   const toggle = screen.getByRole("switch", { name: "Show results as a table" });

@@ -254,7 +254,7 @@ export function CommandForm() {
               onClick={() => setAsTable(!asTable)}
               className={`relative h-5 w-9 shrink-0 rounded-full border ${asTable ? "border-accent bg-accent" : "border-line-strong bg-raised"}`}
             >
-              <span className={`absolute top-0.5 h-3.5 w-3.5 rounded-full ${asTable ? "translate-x-[18px] bg-on-accent" : "translate-x-0.5 bg-faint"}`} />
+              <span className={`absolute top-0.5 left-0 h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none ${asTable ? "translate-x-[18px] bg-on-accent" : "translate-x-0.5 bg-faint"}`} />
             </button>
             <label id={`${tableSwitchId}-label`} htmlFor={tableSwitchId} className="text-fg">
               Show results as a table
