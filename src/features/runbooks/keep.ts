@@ -45,8 +45,8 @@ function noRows(field: string, why: NoRows): { error: string } {
   };
 }
 
-/** Counts when it is not missing, null, or empty after trimming. */
-const counts = (v: unknown): boolean => v !== undefined && v !== null && !(typeof v === "string" && v.trim() === "");
+/** Counts when it is not missing, null or "" (no trimming, as in the exports). */
+const counts = (v: unknown): boolean => v !== undefined && v !== null && v !== "";
 const isCompound = (v: unknown): boolean => typeof v === "object" && v !== null;
 
 function valuesOf(objects: JsonObject[], field: string): unknown[] {
@@ -71,7 +71,7 @@ export function extractOne(objects: JsonObject[] | null, field: string, why: NoR
 /** Trimmed, non-empty lines of a list's text. */
 export function listItems(text: string): string[] {
   return text
-    .split(/[\r\n]+/)
+    .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((s) => s !== "");
 }

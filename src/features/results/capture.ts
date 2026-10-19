@@ -25,6 +25,11 @@ let current: Capture | null = null;
 /** The last finished run's parsed rows. Memory only, never logged; the next `startCapture` drops them. */
 let parsed: { runId: string; rows: JsonObject[] | null; json: boolean } | null = null;
 
+/** Drops the parsed rows (the context changed). */
+export function forgetParsed(): void {
+  parsed = null;
+}
+
 /** The finished run's rows (an array of objects, or one object as a row), or null. Valid until the next run starts. */
 export function parsedFor(runId: string): JsonObject[] | null {
   return parsed?.runId === runId ? parsed.rows : null;
@@ -82,7 +87,8 @@ export function finishCapture(runId: string, code: number | null): void {
   const raw = c.chunks.join("");
   const json = extractJson(raw, c.cols);
   const objects = toObjects(json);
-  parsed = { runId, rows: objects, json: json !== undefined };
+  // Only runbook steps keep values, so only they hold parsed rows.
+  parsed = c.source ? { runId, rows: objects, json: json !== undefined } : null;
   if (objects) {
     useResults.getState().show({ runId, ...withSource(buildTable(objects), c.source) }, c.wantTable);
     return;

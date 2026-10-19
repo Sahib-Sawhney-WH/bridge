@@ -23,7 +23,8 @@ test("several rows, none, nested, objects and no JSON", () => {
   expect(extractOne([{ a: { b: {} } }], "a.b")).toEqual({ error: "a.b is not a single value." });
   expect(extractOne([{ a: [1] }], "a")).toEqual({ error: "a is not a single value." });
   expect(extractOne([{ name: "" }], "name")).toEqual({ error: "Expected one name, found none." });
-  expect(extractOne([{ name: "  \t" }], "name")).toEqual({ error: "Expected one name, found none." });
+  expect(extractOne([{ name: "  " }], "name")).toEqual({ value: "  " });
+  expect(extractOne([{ a: "  " }, { a: "x" }], "a")).toEqual({ error: "Expected one a, found 2." });
   expect(extractOne([{ name: null }], "name")).toEqual({ error: "Expected one name, found none." });
   expect(extractOne([create as Obj], "environmentid")).toEqual({ error: "Expected one environmentid, found none." });
   expect(extractOne([{ ok: true }], "ok")).toEqual({ value: "true" });
@@ -59,6 +60,7 @@ test("a list keeps non-empty values in row order", () => {
 test("list items are trimmed and blank lines dropped", () => {
   expect(listItems("a\r\n  b \n\n")).toEqual(["a", "b"]);
   expect(listItems("")).toEqual([]);
+  expect(listItems("a\rb\n c")).toEqual(["a\rb", "c"]);
 });
 
 test("secret-looking fields match Rust", () => {

@@ -1,4 +1,4 @@
-import { appendOutput, discardCapture, finishCapture, hadJson, MAX_CAPTURE_CHARS, parsedFor, startCapture } from "./capture";
+import { appendOutput, discardCapture, finishCapture, forgetParsed, hadJson, MAX_CAPTURE_CHARS, parsedFor, startCapture } from "./capture";
 import { useResults } from "./store";
 
 const ARGV_JSON = ["az", "group", "list", "-o", "json"];
@@ -132,8 +132,10 @@ test("a new run moves focus from the table to the Terminal tab before the table 
   document.body.innerHTML = "";
 });
 
+const SRC = { slug: "s", step: 1, secretFields: [], keepable: true };
+
 test("parsedFor returns the finished run's rows and forgets them at the next run", () => {
-  startCapture("r1", ARGV_JSON, 120, true);
+  startCapture("r1", ARGV_JSON, 120, true, SRC);
   appendOutput("r1", JSON.stringify([{ a: 1 }]));
   expect(parsedFor("r1")).toBeNull();
   finishCapture("r1", 0);
@@ -144,15 +146,16 @@ test("parsedFor returns the finished run's rows and forgets them at the next run
 });
 
 test("a failed run or non-object result has no parsed rows", () => {
-  startCapture("r1", ARGV_JSON, 120, true);
+  startCapture("r1", ARGV_JSON, 120, true, SRC);
   appendOutput("r1", "[1,2]");
   finishCapture("r1", 0);
   expect(parsedFor("r1")).toBeNull();
   expect(hadJson("r1")).toBe(true);
-  startCapture("r2", ARGV_JSON, 120, true);
+  startCapture("r2", ARGV_JSON, 120, true, SRC);
   appendOutput("r2", "[{\"a\":1}]");
   finishCapture("r2", 1);
   expect(parsedFor("r2")).toBeNull();
+  expect(hadJson("r2")).toBe(false);
 });
 
 test("a runbook source masks its secret fields' columns", () => {
@@ -162,4 +165,25 @@ test("a runbook source masks its secret fields' columns", () => {
   finishCapture("r1", 0);
   expect(useResults.getState().result?.masked).toEqual(["password"]);
   expect(useResults.getState().result?.source).toEqual(source);
+});
+
+test("hadJson is false for plain text and a pac text table; runs without a source keep no rows", () => {
+  startCapture("r1", ARGV_JSON, 120, true, SRC);
+  appendOutput("r1", "just some text\r\n");
+  finishCapture("r1", 0);
+  expect(hadJson("r1")).toBe(false);
+  startCapture("r2", PAC_ARGV, 120, true, SRC);
+  appendOutput("r2", PAC_OUT);
+  finishCapture("r2", 0);
+  expect(hadJson("r2")).toBe(false);
+  expect(parsedFor("r2")).toBeNull();
+  startCapture("r3", ARGV_JSON, 120, true);
+  appendOutput("r3", '[{"a":1}]');
+  finishCapture("r3", 0);
+  expect(parsedFor("r3")).toBeNull();
+  startCapture("r4", ARGV_JSON, 120, true, SRC);
+  appendOutput("r4", '[{"a":1}]');
+  finishCapture("r4", 0);
+  forgetParsed();
+  expect(parsedFor("r4")).toBeNull();
 });

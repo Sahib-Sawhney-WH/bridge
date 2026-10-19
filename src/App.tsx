@@ -13,7 +13,7 @@ import { FormPane } from "./features/form/FormPane";
 import { events, ipc } from "./lib/ipc";
 import { useBridge } from "./lib/store";
 import { applyTheme } from "./lib/theme";
-import { appendOutput, finishCapture } from "./features/results/capture";
+import { appendOutput, finishCapture, forgetParsed } from "./features/results/capture";
 import { OutputTabs } from "./features/results/OutputTabs";
 import { useResults } from "./features/results/store";
 import { handleRunExit } from "./features/terminal/runInTerminal";
@@ -79,6 +79,7 @@ export function App() {
       events.onContextSwitched(() => {
         // The table showed the previous tenant's output.
         useResults.getState().clear();
+        forgetParsed();
         void queryClient.invalidateQueries({ queryKey: ["context"] });
         void queryClient.invalidateQueries({ queryKey: ["activeContext"] });
       }),
