@@ -72,6 +72,41 @@ pub fn redact(argv: &[String], schema: Option<&CommandSchema>) -> Vec<String> {
     out
 }
 
+fn secret_pairs() -> Option<&'static regex::Regex> {
+    static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)((?:password|secret|token|key|sig)=)[^&\s]+").ok()).as_ref()
+}
+
+fn jwts() -> Option<&'static regex::Regex> {
+    static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){1,2}").ok()).as_ref()
+}
+
+/// Free text from a CLI (an error line) with secret-looking values masked:
+/// - values after secret flags, by `redact`'s rules;
+/// - values after `password=`, `secret=`, `token=`, `key=` and `sig=`;
+/// - the token after "Bearer";
+/// - anything shaped like a JWT.
+///
+/// Whitespace collapses to single spaces.
+pub fn redact_text(text: &str) -> String {
+    let words: Vec<String> = text.split_whitespace().map(String::from).collect();
+    let after_bearer: Vec<bool> = std::iter::once(false).chain(words.iter().map(|w| w.eq_ignore_ascii_case("bearer"))).collect();
+    let mut joined = redact(&words, None)
+        .into_iter()
+        .zip(after_bearer)
+        .map(|(w, bearer)| if bearer { REDACTED.to_string() } else { w })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(re) = secret_pairs() {
+        joined = re.replace_all(&joined, format!("${{1}}{REDACTED}")).into_owned();
+    }
+    if let Some(re) = jwts() {
+        joined = re.replace_all(&joined, REDACTED).into_owned();
+    }
+    joined
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,5 +294,34 @@ mod tests {
     fn masking_stops_at_the_next_flag() {
         let argv = v(&["az", "login", "--password", "pw", "--tenant", "t"]);
         assert_eq!(redact(&argv, None), v(&["az", "login", "--password", "***", "--tenant", "t"]));
+    }
+
+    #[test]
+    fn free_text_masks_each_pattern_on_its_own() {
+        // One input per pattern: a combined input would let earlier rules hide a missing later one.
+        let cases = [
+            ("failed --password hunter2 now", "hunter2"),
+            ("sent Authorization: Bearer abc.def rejected", "abc.def"),
+            ("https://x.blob.core.windows.net/c?sv=1&sig=SIGVALUE&se=2", "SIGVALUE"),
+            ("bad token=TOK here", "TOK"),
+            ("bad password=PW1 here", "PW1"),
+            ("bad secret=SEC1 here", "SEC1"),
+            ("bad key=KEY1 here", "KEY1"),
+            ("bad TOKEN=UP1 here", "UP1"),
+            ("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln end", "eyJhbGci"),
+        ];
+        for (input, leaked) in cases {
+            let t = redact_text(input);
+            assert!(!t.contains(leaked), "{leaked} leaked from {input:?}: {t}");
+            assert!(t.contains("***"), "nothing masked in {input:?}: {t}");
+        }
+        assert_eq!(redact_text("login failed for --password hunter2"), "login failed for --password ***");
+        assert_eq!(redact_text("https://h/c?sv=1&sig=S&se=2"), "https://h/c?sv=1&sig=***&se=2");
+    }
+
+    #[test]
+    fn free_text_keeps_ordinary_messages() {
+        assert_eq!(redact_text("ERROR: Please run 'az login' to setup account."), "ERROR: Please run 'az login' to setup account.");
+        assert_eq!(redact_text("  two   spaces\there "), "two spaces here");
     }
 }

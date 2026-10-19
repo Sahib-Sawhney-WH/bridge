@@ -1,13 +1,16 @@
 //! Live dropdowns: declarative list commands (`resolvers/*.yaml`) that fill a field's options.
 //! Resolvers only list. One whose argv isn't low risk is refused at load, and again before it runs.
 //! Nothing here logs argv or output.
+pub mod cache;
 pub mod parse;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
+use crate::catalog::adapter::{run_capture_timeout, Launcher};
 use crate::catalog::schema::{Cli, CommandSchema, ParamType, Risk};
 pub use parse::{ParseMode, ResolverOption};
 
@@ -172,6 +175,78 @@ pub fn specificity(r: &Resolver, command_id: &str) -> Option<usize> {
         .filter(|s| s.len() <= id.len() && s.iter().zip(&id).all(|(a, b)| a == b))
         .map(|s| s.len())
         .max()
+}
+
+const MAX_ERROR_CHARS: usize = 200;
+
+/// What `resolve` returns. `error` is plain, redacted text; raw output is never returned.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ResolveResult {
+    pub options: Vec<ResolverOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl ResolveResult {
+    pub fn ok(options: Vec<ResolverOption>) -> Self {
+        ResolveResult { options, error: None }
+    }
+
+    pub fn failed(error: impl Into<String>) -> Self {
+        ResolveResult { options: vec![], error: Some(error.into()) }
+    }
+}
+
+/// Runs `r` with `launcher` (which already carries the context's env), killing it after `timeout`.
+pub fn run(r: &Resolver, launcher: &Launcher, timeout: Duration) -> ResolveResult {
+    let args: Vec<String> = launcher.prefix_args.iter().chain(r.argv.iter().skip(1)).cloned().collect();
+    match run_capture_timeout(&launcher.program, &args, &launcher.env, timeout) {
+        Ok((code, stdout, stderr)) => outcome(r, code, &stdout, &stderr),
+        Err(err) => ResolveResult::failed(crate::redact::redact_text(&err.to_string())),
+    }
+}
+
+/// Options on exit 0, else one redacted line explaining the failure. Pure.
+pub fn outcome(r: &Resolver, code: i32, stdout: &str, stderr: &str) -> ResolveResult {
+    if code != 0 {
+        return ResolveResult::failed(failure_text(r.cli, code, stdout, stderr));
+    }
+    match parse::parse(r.parse, r.value.as_deref(), r.label.as_deref(), stdout) {
+        Ok(options) => ResolveResult::ok(options),
+        Err(message) => ResolveResult::failed(message),
+    }
+}
+
+/// The first line containing "error" (any case) in stderr then stdout, else the first non-empty
+/// line of the same. ANSI stripped, redacted, at most 200 characters.
+fn failure_text(cli: Cli, code: i32, stdout: &str, stderr: &str) -> String {
+    let lines: Vec<String> =
+        stderr.lines().chain(stdout.lines()).map(|l| strip_ansi(l).trim().to_string()).filter(|l| !l.is_empty()).collect();
+    let line = lines.iter().find(|l| l.to_ascii_lowercase().contains("error")).or(lines.first());
+    match line {
+        Some(l) => crate::redact::redact_text(l).chars().take(MAX_ERROR_CHARS).collect(),
+        None => format!("{} exited with code {code}.", cli.program()),
+    }
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -348,5 +423,82 @@ resolvers:
         assert_eq!(options.len(), 3);
         assert_eq!(options[1].value, "https://northwind-prod.crm.dynamics.com/");
         assert_eq!(options[1].label.as_deref(), Some("Northwind Prod"));
+    }
+
+    fn group_resolver() -> Resolver {
+        Resolver {
+            id: "resource-group".into(),
+            cli: Cli::Az,
+            params: vec!["--resource-group".into()],
+            argv: vec!["az".into(), "group".into(), "list".into(), "-o".into(), "json".into()],
+            parse: ParseMode::Json,
+            value: Some("name".into()),
+            label: None,
+            scope: vec![],
+        }
+    }
+
+    #[test]
+    fn outcome_parses_success_and_explains_failure() {
+        let r = group_resolver();
+        let ok = outcome(&r, 0, r#"[{"name": "rg-a"}]"#, "WARNING: noise");
+        assert_eq!(ok, ResolveResult { options: vec![ResolverOption { value: "rg-a".into(), label: None }], error: None });
+
+        let bad = outcome(&r, 0, "not json", "");
+        assert_eq!(bad.error.as_deref(), Some("The output wasn't a JSON list."));
+        assert!(bad.options.is_empty());
+
+        let login = outcome(&r, 1, "", "WARNING: something\n\u{1b}[31mERROR: Please run 'az login' to setup account.\u{1b}[0m\n");
+        assert_eq!(login.error.as_deref(), Some("ERROR: Please run 'az login' to setup account."));
+
+        let secret = outcome(&r, 1, "", "ERROR: bad --client-secret s3cr3t value");
+        assert!(!secret.error.unwrap_or_default().contains("s3cr3t"));
+
+        assert_eq!(outcome(&r, 2, "", "").error.as_deref(), Some("az exited with code 2."));
+
+        let long = outcome(&r, 1, "", &format!("ERROR: {}", "x".repeat(500)));
+        assert_eq!(long.error.map(|e| e.chars().count()), Some(200));
+    }
+
+    #[test]
+    fn the_error_line_is_the_first_one_mentioning_error_else_the_first_non_empty() {
+        let r = group_resolver();
+        // Case-insensitive, and stdout counts when stderr has no such line.
+        assert_eq!(outcome(&r, 1, "boom: Error code 7\n", "WARNING: noise\n").error.as_deref(), Some("boom: Error code 7"));
+        // No line mentions an error: the first non-empty line, stderr before stdout.
+        assert_eq!(outcome(&r, 1, "from stdout", "\n  first line  \nsecond").error.as_deref(), Some("first line"));
+        assert_eq!(outcome(&r, 1, "only stdout", "").error.as_deref(), Some("only stdout"));
+    }
+
+    #[test]
+    fn run_reports_a_missing_program() {
+        let launcher = crate::catalog::adapter::Launcher { program: "Z:/no/such/az.exe".into(), prefix_args: vec![], env: vec![] };
+        let result = run(&group_resolver(), &launcher, std::time::Duration::from_secs(1));
+        assert!(result.options.is_empty());
+        assert!(result.error.unwrap_or_default().starts_with("could not start"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_reads_the_fixture_through_a_real_process() {
+        let path = fixtures_dir().join("resolvers").join("az-group-list.json");
+        let launcher = crate::catalog::adapter::Launcher {
+            program: r"C:\Windows\System32\cmd.exe".into(),
+            prefix_args: vec!["/d".into(), "/c".into(), "type".into(), path.to_string_lossy().into_owned()],
+            env: vec![],
+        };
+        // argv[1..] is appended after the prefix; a bare program keeps `type` reading only the fixture.
+        let r = Resolver { argv: vec!["az".into()], ..group_resolver() };
+        let result = run(&r, &launcher, std::time::Duration::from_secs(10));
+        assert_eq!(result.error, None);
+        assert_eq!(result.options.len(), 3);
+    }
+
+    #[test]
+    fn result_serializes_for_the_ui() {
+        let j = serde_json::to_value(ResolveResult::failed("x")).unwrap();
+        assert_eq!(j, serde_json::json!({"options": [], "error": "x"}));
+        let j = serde_json::to_value(ResolveResult::ok(vec![])).unwrap();
+        assert_eq!(j, serde_json::json!({"options": []}));
     }
 }

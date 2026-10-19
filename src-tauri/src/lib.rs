@@ -81,7 +81,7 @@ pub fn run() {
             let contexts = Arc::new(contexts::Contexts::new());
             let history = tauri::async_runtime::block_on(open_history(&paths::bridge_home().join("history.db")))?;
             let store = Arc::new(tauri::async_runtime::block_on(open_contexts(&paths::bridge_home()))?);
-            app.manage(ipc::AppState { catalog, runner, contexts, history, store, switching: tokio::sync::Mutex::new(()) });
+            app.manage(ipc::AppState { catalog, runner, contexts, history, store, switching: tokio::sync::Mutex::new(()), resolver_cache: Arc::new(resolvers::cache::ResolverCache::new()) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -110,6 +110,7 @@ pub fn run() {
             ipc::delete_context,
             ipc::switch_context,
             ipc::environment_type,
+            ipc::resolve,
         ])
         .run(tauri::generate_context!());
     if let Err(err) = result {

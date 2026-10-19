@@ -18,6 +18,7 @@ pub struct AppState {
     pub store: Arc<crate::contexts::store::ContextStore>,
     /// Held across a whole switch (set_active + after_switch), so two never interleave.
     pub switching: tokio::sync::Mutex<()>,
+    pub resolver_cache: Arc<crate::resolvers::cache::ResolverCache>,
 }
 
 #[tauri::command]
@@ -359,6 +360,7 @@ pub async fn switch_context(app: AppHandle, state: State<'_, AppState>, id: Stri
 async fn after_switch(app: &AppHandle, state: &AppState) -> SwitchResult {
     let ctx = state.store.active();
     state.contexts.forget();
+    state.resolver_cache.clear();
     let pac_profile_missing = match (ctx.pac_profile.clone(), launcher_for(state, Cli::Pac)) {
         (Some(profile), Ok(l)) => {
             let name = profile.clone();
@@ -382,6 +384,54 @@ async fn after_switch(app: &AppHandle, state: &AppState) -> SwitchResult {
 pub async fn environment_type(state: State<'_, AppState>, url: String) -> AppResult<Option<String>> {
     let Ok(l) = launcher_for(&state, Cli::Pac) else { return Ok(None) };
     blocking(move || Ok(contexts::pac::environment_type(&l, &url))).await
+}
+
+use crate::resolvers::{self, ResolveResult, Resolver};
+
+const RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The resolver `resolver_id`, if it may run: loaded, still low risk by the current catalog
+/// (overlays included), and for the same CLI as `command_id` when that command is known.
+fn usable_resolver(catalog: &CatalogService, resolver_id: &str, command_id: Option<&str>) -> Option<Resolver> {
+    let r = catalog.resolver(resolver_id)?;
+    let risk = crate::guardrails::effective_risk(None, &r.argv, |id| catalog.command(id).map(|c| c.risk));
+    if risk != crate::catalog::schema::Risk::Low {
+        return None;
+    }
+    if command_id.and_then(|id| catalog.command(id)).is_some_and(|c| c.cli != r.cli) {
+        return None;
+    }
+    Some(r)
+}
+
+/// Options for a resolver-backed field. The UI calls this only on focus, open, refresh or retry,
+/// never on command selection. It runs in the active context with the same env as a run, via
+/// `run_capture`, not the PTY. Output is parsed in memory, cached for five minutes per context, and
+/// never logged or written to history. Errors come back redacted in `error`, never as `Err`.
+#[tauri::command]
+pub async fn resolve(state: State<'_, AppState>, resolver_id: String, command_id: Option<String>, fresh: bool) -> AppResult<ResolveResult> {
+    let Some(r) = usable_resolver(&state.catalog, &resolver_id, command_id.as_deref()) else {
+        return Ok(ResolveResult::failed("This list isn't available."));
+    };
+    let ctx = state.store.active();
+    if !fresh {
+        if let Some(options) = state.resolver_cache.get(&ctx.id, &r.id) {
+            return Ok(ResolveResult::ok(options));
+        }
+    }
+    let Some(mut launcher) = state.catalog.launcher(r.cli) else {
+        return Ok(ResolveResult::failed(AppError::CliMissing(r.cli.program().into()).to_string()));
+    };
+    // The env of the context captured above, so a switch mid-call can't mix contexts.
+    launcher.env.extend(crate::contexts::store::env_for(&ctx));
+    let job = r.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || resolvers::run(&job, &launcher, RESOLVE_TIMEOUT))
+        .await
+        .unwrap_or_else(|_| ResolveResult::failed("The list couldn't be loaded."));
+    if result.error.is_none() {
+        state.resolver_cache.put(&ctx.id, &r.id, result.options.clone());
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -492,7 +542,8 @@ mod tests {
         let file = crate::catalog::cache::CatalogFile { cli: Cli::Az, version: "1".into(), generated_at: 1, commands, skipped: vec![] };
         crate::catalog::cache::write(dir, &file).unwrap();
         let overlays = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("catalog").join("overlays");
-        let svc = CatalogService::new(vec![Arc::new(OfflineAz)], dir.to_path_buf(), None, Some(overlays));
+        let resolvers = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("resolvers");
+        let svc = CatalogService::new(vec![Arc::new(OfflineAz)], dir.to_path_buf(), None, Some(overlays)).with_resolver_dir(Some(resolvers));
         svc.load_cached();
         svc
     }
@@ -567,5 +618,18 @@ mod tests {
         assert!(check_path(&svc, &v(&["az", "group", "--debug", "delete"])).is_err());
         assert!(check_path(&svc, &v(&["az", "--x", "unknown"])).is_err());
         assert!(check_path(&svc, &v(&["az", "unknown", "thing", "--x"])).is_ok());
+    }
+
+    #[test]
+    fn only_loaded_low_risk_resolvers_can_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        assert_eq!(usable_resolver(&svc, "resource-group", Some("az group delete")).map(|r| r.id), Some("resource-group".into()));
+        // An unknown command id doesn't block; no id at all is fine too (runbook variables).
+        assert!(usable_resolver(&svc, "resource-group", Some("az nope")).is_some());
+        assert!(usable_resolver(&svc, "resource-group", None).is_some());
+        // Unknown ids, and pac resolvers when no pac catalog is installed, are unavailable.
+        assert!(usable_resolver(&svc, "nope", None).is_none());
+        assert!(usable_resolver(&svc, "environment", None).is_none());
     }
 }
