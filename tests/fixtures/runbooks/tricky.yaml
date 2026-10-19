@@ -1,0 +1,16 @@
+name: Tricky quoting
+description: |-
+  Every hard case.
+  Second line.
+variables:
+  rg: { label: Resource group, default: "rg with spaces" }
+  env: { label: "Environment `whoami` $HOME }" }
+  pw: { label: Admin password, secret: true }
+steps:
+  - title: Spaces, quotes and dollars
+    argv: ["az", "group", "show", "--name", "${rg}", "--query", "[?name=='it''s'].\"id\"", "--tags", "$HOME", "`whoami`", "100%"]
+  - title: Newline, smart quotes and a leading dash
+    argv: ["az", "tag", "create", "--tag-name", "line1\nline2", "--value", "‘smart’ “dq”", "--x", "-leading", "--tags=env=${env}", "--empty", ""]
+    stopOnFailure: false
+  - title: Set the admin's password
+    argv: ["az", "vm", "user", "update", "--password", "${pw}"]

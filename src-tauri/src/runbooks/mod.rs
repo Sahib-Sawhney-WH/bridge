@@ -4,6 +4,7 @@ use crate::catalog::schema::CommandSchema;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+pub mod export;
 pub mod inspect;
 pub mod store;
 

@@ -1,0 +1,39 @@
+# Tricky quoting
+# Every hard case.
+# Second line.
+# Exported from Bridge. Sign in first (az login / pac auth create).
+name: 'Tricky quoting'
+on:
+  workflow_dispatch:
+    inputs:
+      rg:
+        description: 'Resource group'
+        required: false
+        default: 'rg with spaces'
+      env:
+        description: 'Environment `whoami` $HOME }'
+        required: true
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Spaces, quotes and dollars'
+        shell: bash
+        env:
+          RG: ${{ inputs.rg }}
+        run: |
+          az group show --name "${RG}" --query '[?name=='\''it'\'''\''s'\'']."id"' --tags '$HOME' '`whoami`' 100%
+      - name: 'Newline, smart quotes and a leading dash'
+        shell: bash
+        env:
+          ENV: ${{ inputs.env }}
+        continue-on-error: true
+        run: |
+          az tag create --tag-name 'line1
+          line2' --value '‘smart’ “dq”' --x -leading --tags=env="${ENV}" --empty ''
+      - name: 'Set the admin''s password'
+        shell: bash
+        env:
+          PW: ${{ secrets.PW }}
+        run: |
+          az vm user update --password "${PW}"

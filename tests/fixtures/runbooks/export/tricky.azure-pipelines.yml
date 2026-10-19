@@ -1,0 +1,36 @@
+# Tricky quoting
+# Every hard case.
+# Second line.
+# Exported from Bridge. Sign in first (az login / pac auth create).
+trigger: none
+pool:
+  vmImage: ubuntu-latest
+parameters:
+  - name: rg
+    displayName: 'Resource group'
+    type: string
+    default: 'rg with spaces'
+  - name: env
+    displayName: 'Environment `whoami` $HOME }'
+    type: string
+steps:
+  - bash: |
+      set -euo pipefail
+      az group show --name "${RG}" --query '[?name=='\''it'\'''\''s'\'']."id"' --tags '$HOME' '`whoami`' 100%
+    displayName: 'Spaces, quotes and dollars'
+    env:
+      RG: ${{ parameters.rg }}
+  - bash: |
+      set -euo pipefail
+      az tag create --tag-name 'line1
+      line2' --value '‘smart’ “dq”' --x -leading --tags=env="${ENV}" --empty ''
+    displayName: 'Newline, smart quotes and a leading dash'
+    env:
+      ENV: ${{ parameters.env }}
+    continueOnError: true
+  - bash: |
+      set -euo pipefail
+      az vm user update --password "${PW}"
+    displayName: 'Set the admin''s password'
+    env:
+      PW: $(PW)
