@@ -56,7 +56,7 @@ export function App() {
         <Panel defaultSize={50} minSize={28} className="min-w-[360px]">
           <FormPane />
         </Panel>
-        <PanelResizeHandle className="w-px bg-line transition-colors hover:bg-accent/60 data-[resize-handle-state=drag]:bg-accent" />
+        <PanelResizeHandle className="w-px bg-line hover:bg-accent/60 data-[resize-handle-state=drag]:bg-accent" />
         <Panel defaultSize={50} minSize={28} className="min-w-[360px] bg-sunken">
           <TerminalPane />
         </Panel>

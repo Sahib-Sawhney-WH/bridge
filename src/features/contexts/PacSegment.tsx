@@ -51,6 +51,7 @@ export function PacSegment({ pac }: { pac: PacState }) {
         ) : (
           <>
             <CloudSlash size={14} className="text-warn" />
+            {pac.state === "signedOut" && <span className="text-muted">Power Platform</span>}
             <span className="text-warn">{label}</span>
           </>
         )}

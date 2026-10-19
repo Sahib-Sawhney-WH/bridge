@@ -16,7 +16,27 @@
   --danger-bg: #3a1a1c;
   --danger: #f2a7a5;
   --warn: #e0b45c;
-  --shadow-pop: 0 18px 48px rgb(5 6 7 / 0.55);
+  /* Derived values: floating-layer shadow, modal scrim, text selection (accent at 30%). */
+  --elevation-pop: 0 18px 48px rgb(5 6 7 / 0.55);
+  --scrim: rgb(5 6 7 / 0.55);
+  --selection: rgb(63 184 163 / 0.3);
+  /* Terminal ANSI palette. Black, red, green, yellow and bright white reuse the tokens above. */
+  --ansi-black: var(--bg-raised);
+  --ansi-bright-black: #5d6168;
+  --ansi-red: var(--danger);
+  --ansi-bright-red: #f7c1bf;
+  --ansi-green: var(--accent-text);
+  --ansi-bright-green: #86e0cf;
+  --ansi-yellow: var(--warn);
+  --ansi-bright-yellow: #ecc983;
+  --ansi-blue: #7fa7e8;
+  --ansi-bright-blue: #a3c0f0;
+  --ansi-magenta: #c49be0;
+  --ansi-bright-magenta: #d6b8ea;
+  --ansi-cyan: #6fc6d6;
+  --ansi-bright-cyan: #98d8e3;
+  --ansi-white: #c9cbd0;
+  --ansi-bright-white: var(--text);
 }
 
 @theme inline {
@@ -39,5 +59,6 @@
   --font-mono: "Geist Mono Variable", "Cascadia Mono", Consolas, monospace;
   --radius-ctl: 6px;
   --radius-pop: 10px;
-  --shadow-pop: var(--shadow-pop);
+  --color-scrim: var(--scrim);
+  --shadow-pop: var(--elevation-pop);
 }

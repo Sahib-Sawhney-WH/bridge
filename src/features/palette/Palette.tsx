@@ -105,7 +105,9 @@ export function Palette() {
   const heading = mode === "history" ? "History" : query.trim() ? "Results" : "Recent";
   const empty =
     mode === "history"
-      ? "Nothing has run yet. Commands you run appear here, with secrets removed."
+      ? query.trim()
+        ? "No past runs match. Try part of a command, like \"keyvault\"."
+        : "Nothing has run yet. Commands you run appear here, with secrets removed."
       : query.trim()
         ? "No commands match. Try different words, like \"list resource groups\"."
         : "Type what you want to do, like \"create a storage account\" or \"list environments\".";
@@ -113,7 +115,7 @@ export function Palette() {
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-[rgb(5_6_7/0.55)] data-[state=open]:animate-[fade_120ms_ease-out]" />
+        <Dialog.Overlay className="fixed inset-0 bg-scrim data-[state=open]:animate-[fade_120ms_ease-out]" />
         <Dialog.Content
           aria-label="Command palette"
           className="fixed top-[12vh] left-1/2 flex max-h-[70vh] w-[min(680px,calc(100vw-48px))] -translate-x-1/2 flex-col overflow-hidden rounded-pop border border-line-strong bg-raised shadow-pop data-[state=open]:animate-[palette-in_140ms_cubic-bezier(0.16,1,0.3,1)]"
@@ -140,7 +142,7 @@ export function Palette() {
                   type="button"
                   aria-selected={mode === m}
                   onClick={() => setMode(m)}
-                  className={`rounded-[4px] px-2 py-0.5 capitalize ${mode === m ? "bg-bg text-fg" : "text-faint hover:text-muted"}`}
+                  className={`rounded-ctl px-2 py-0.5 capitalize ${mode === m ? "bg-bg text-fg" : "text-faint hover:text-muted"}`}
                 >
                   {m}
                 </button>
@@ -159,7 +161,7 @@ export function Palette() {
               return (
                 <Fragment key={key}>
                 {showGroup && item.kind === "command" && (
-                  <li role="presentation" className="px-3 pt-2 pb-1 font-mono text-[11px] text-faint uppercase">{item.entry.cli === "az" ? "Azure CLI (az)" : "Power Platform CLI (pac)"}</li>
+                  <li role="presentation" className="px-3 pt-2 pb-1 text-[12px] text-faint">{item.entry.cli === "az" ? "Azure CLI (az)" : "Power Platform CLI (pac)"}</li>
                 )}
                 <li
                   id={`palette-item-${i}`}
@@ -173,7 +175,7 @@ export function Palette() {
                   {item.kind === "command" ? (
                     <>
                       <span className="min-w-0 flex-1 truncate text-fg">{item.entry.summary}</span>
-                      {item.entry.status === "preview" && <span className="text-[11px] text-warn">Preview</span>}
+                      {item.entry.status === "preview" && <span className="text-[12px] text-warn">Preview</span>}
                       <span className="shrink-0 font-mono text-[12px] text-faint">{item.entry.id}</span>
                     </>
                   ) : (

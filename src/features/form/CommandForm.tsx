@@ -80,7 +80,7 @@ export function CommandForm() {
       <div ref={fieldsRef} className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-6">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <h2 className="text-[15px] leading-snug font-semibold text-fg">{command.summary}</h2>
+            <h2 className="text-base leading-snug font-semibold text-fg">{command.summary}</h2>
             <p className="mt-1 font-mono text-[12px] text-faint">
               {command.id}
               {command.status === "preview" && <span className="ml-2 font-sans text-warn">Preview</span>}
@@ -107,7 +107,8 @@ export function CommandForm() {
           <Collapsible.Root className="mt-4">
             <Collapsible.Trigger className="group flex items-center gap-1.5 text-[12px] text-muted hover:text-fg">
               <CaretRight size={12} weight="regular" className="transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
-              Examples ({command.examples.length})
+              Examples
+              <span className="text-faint">({command.examples.length})</span>
             </Collapsible.Trigger>
             <Collapsible.Content className="mt-2 grid gap-2">
               {command.examples.map((ex) => {
@@ -158,11 +159,11 @@ export function CommandForm() {
             type="button"
             onClick={runCurrentCommand}
             disabled={!!blocked || running}
-            className="flex items-center gap-2 rounded-ctl bg-accent px-3.5 py-1.5 font-medium text-on-accent transition-transform active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none"
+            className="flex items-center gap-2 rounded-ctl bg-accent px-3.5 py-1.5 font-medium text-on-accent disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Play size={14} weight="regular" />
             Run
-            <kbd className="rounded bg-[rgb(11_31_27/0.18)] px-1 font-mono text-[11px]">Ctrl ↵</kbd>
+            <kbd className="rounded-ctl bg-on-accent/15 px-1 font-mono text-[12px]">Ctrl ↵</kbd>
           </button>
           <span className="min-w-0 truncate text-[12px] text-muted">
             {running ? "A command is running. Stop it in the terminal to run another." : blocked}

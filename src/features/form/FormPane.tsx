@@ -23,11 +23,11 @@ export function FormPane() {
       <button
         type="button"
         onClick={() => setPaletteOpen(true)}
-        className="mt-5 flex w-full max-w-md items-center gap-3 rounded-ctl border border-line-strong bg-raised px-3 py-2.5 text-left text-muted transition-colors hover:border-accent/60"
+        className="mt-5 flex w-full max-w-md items-center gap-3 rounded-ctl border border-line-strong bg-raised px-3 py-2.5 text-left text-muted hover:border-accent/60"
       >
         <MagnifyingGlass size={16} weight="regular" />
         <span className="flex-1">Search commands</span>
-        <kbd className="rounded border border-line px-1.5 font-mono text-[11px] text-faint">Ctrl K</kbd>
+        <kbd className="rounded-ctl border border-line px-1.5 font-mono text-[12px] text-faint">Ctrl K</kbd>
       </button>
       {recent.length > 0 && (
         <div className="mt-8 max-w-md">

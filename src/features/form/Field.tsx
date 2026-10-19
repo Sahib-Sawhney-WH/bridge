@@ -7,7 +7,7 @@ import type { ParamSchema } from "../../lib/schema";
 type Props = { param: ParamSchema; value: FormValue | undefined; error?: string; onChange: (v: FormValue) => void };
 
 const inputClass =
-  "w-full rounded-ctl border bg-raised px-2.5 py-1.5 text-fg outline-none transition-colors placeholder:text-faint focus:border-accent focus:shadow-[0_0_0_3px_rgb(63_184_163/0.16)]";
+  "w-full rounded-ctl border bg-raised px-2.5 py-1.5 text-fg placeholder:text-faint";
 
 export function Field({ param, value, error, onChange }: Props) {
   const id = useId();
@@ -28,9 +28,9 @@ export function Field({ param, value, error, onChange }: Props) {
         aria-checked={on}
         aria-describedby={describedBy}
         onClick={() => onChange(!on)}
-        className={`relative h-5 w-9 rounded-full border transition-colors ${on ? "border-accent bg-accent" : "border-line-strong bg-raised"}`}
+        className={`relative h-5 w-9 rounded-full border ${on ? "border-accent bg-accent" : "border-line-strong bg-raised"}`}
       >
-        <span className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none ${on ? "translate-x-[18px] bg-on-accent" : "translate-x-0.5 bg-faint"}`} />
+        <span className={`absolute top-0.5 h-3.5 w-3.5 rounded-full ${on ? "translate-x-[18px] bg-on-accent" : "translate-x-0.5 bg-faint"}`} />
       </button>
     );
   } else if (param.type === "enum" && param.choices?.length) {

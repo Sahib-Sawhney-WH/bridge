@@ -4,8 +4,9 @@ import { terminalBus } from "./terminalBus";
 
 const afterExit = new Map<string, () => void>();
 const DIM = "\x1b[2m";
-const ACCENT = "\x1b[38;2;95;208;187m";
-const RED = "\x1b[38;2;242;167;165m";
+// ANSI palette slots, so the terminal theme (built from tokens) decides the colour.
+const ACCENT = "\x1b[32m";
+const RED = "\x1b[31m";
 const RESET = "\x1b[0m";
 
 /** Runs an argv (never a string) in the terminal pane. `display` is what the user saw in the preview. */

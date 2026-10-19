@@ -38,6 +38,7 @@ export function AzSegment({ az }: { az: AzState }) {
         ) : (
           <>
             <CloudSlash size={14} className="text-warn" />
+            {az.state === "signedOut" && <span className="text-muted">Azure</span>}
             <span className="text-warn">{label}</span>
           </>
         )}
@@ -57,7 +58,7 @@ export function AzSegment({ az }: { az: AzState }) {
           {az.state === "signedIn" && (
             <div className="p-1">
               <p className="px-2.5 pt-2 pb-1 text-[12px] text-faint">Signed in as {az.user}</p>
-              {subs.isLoading && <div className="mx-2.5 my-2 h-4 w-40 rounded bg-sunken" />}
+              {subs.isLoading && <div className="mx-2.5 my-2 h-4 w-40 rounded-ctl bg-sunken" />}
               {subs.isError && <p className="px-2.5 py-1 text-[12px] text-danger">Couldn't load your subscriptions: {String(subs.error)}</p>}
               {(subs.data ?? []).map((s) => (
                 <button
