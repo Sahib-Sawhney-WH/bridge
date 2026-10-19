@@ -28,7 +28,8 @@ pub fn is_secret_flag(flag: &str, path: &[String]) -> bool {
 
 /// Masks every value of a secret flag. List params arrive as one token per item, so every token
 /// after a secret flag is masked up to the next token that starts with `-`. When the schema says the
-/// secret param takes a value, its first value is masked even if it starts with `-`.
+/// secret param takes a value, its first value is masked even if it starts with `-`. Without a schema
+/// entry, the first value is masked unless it starts with `--`, so `--password -Xy` stays hidden.
 pub fn redact(argv: &[String], schema: Option<&CommandSchema>) -> Vec<String> {
     let path: Vec<String> = argv.iter().skip(1).take_while(|a| !a.starts_with('-')).cloned().collect();
     let param = |flag: &str| {
@@ -44,13 +45,16 @@ pub fn redact(argv: &[String], schema: Option<&CommandSchema>) -> Vec<String> {
     let mut out = Vec::with_capacity(argv.len());
     let mut masking = false;
     let mut force_next = false;
+    let mut loose_next = false;
     for arg in argv {
-        if force_next || (masking && !arg.starts_with('-')) {
+        if force_next || (loose_next && !arg.starts_with("--")) || (masking && !arg.starts_with('-')) {
             out.push(REDACTED.to_string());
             force_next = false;
+            loose_next = false;
             continue;
         }
         masking = false;
+        loose_next = false;
         if let Some((flag, _)) = arg.split_once('=').filter(|(f, _)| f.starts_with('-')) {
             if secret(flag) {
                 out.push(format!("{flag}={REDACTED}"));
@@ -61,6 +65,7 @@ pub fn redact(argv: &[String], schema: Option<&CommandSchema>) -> Vec<String> {
         if arg.starts_with('-') && secret(arg) {
             masking = true;
             force_next = takes_value(arg);
+            loose_next = param(arg).is_none();
         }
         out.push(arg.clone());
     }
@@ -242,6 +247,12 @@ mod tests {
         let schema = schema_with(vec![param("--use-secret", ParamType::Bool, true), param("--name", ParamType::String, false)]);
         let argv = v(&["az", "demo", "--use-secret", "--name", "app"]);
         assert_eq!(redact(&argv, Some(&schema)), argv);
+    }
+
+    #[test]
+    fn schemaless_secret_value_starting_with_one_dash_is_masked() {
+        let argv = v(&["az", "login", "--password", "-Xy", "--tenant", "t"]);
+        assert_eq!(redact(&argv, None), v(&["az", "login", "--password", "***", "--tenant", "t"]));
     }
 
     #[test]
