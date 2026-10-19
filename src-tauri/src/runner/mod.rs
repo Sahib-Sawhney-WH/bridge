@@ -72,6 +72,12 @@ impl Runner {
         Ok(())
     }
 
+    /// Whether any command run is live. A poisoned lock reports `true`, so a context switch is
+    /// refused rather than allowed blindly.
+    pub fn is_running(&self) -> bool {
+        self.runs.lock().map(|r| !r.is_empty()).unwrap_or(true)
+    }
+
     /// Ctrl+C first; if the process is still alive after 3 seconds, kill it.
     pub fn cancel(&self, run_id: &str) -> AppResult<()> {
         self.write(run_id, "\u{3}")?;
@@ -95,6 +101,7 @@ impl Runner {
         &self,
         cols: u16,
         rows: u16,
+        env: Vec<(String, String)>,
         on_data: impl FnMut(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> AppResult<()> {
@@ -105,7 +112,7 @@ impl Runner {
         let launcher = Launcher {
             program: PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
             prefix_args: vec!["-NoLogo".into()],
-            env: vec![],
+            env,
         };
         let shell = Arc::clone(&self.shell);
         let handle = pty::spawn(&launcher, &[], size(cols, rows), on_data, move |_| {
@@ -115,6 +122,17 @@ impl Runner {
             on_exit();
         })?;
         *guard = Some(handle);
+        Ok(())
+    }
+
+    /// Ends the embedded PowerShell (used when the context changes). Its exit callback fires,
+    /// and the UI's restarter starts a fresh one with the new context's environment.
+    pub fn stop_shell(&self) -> AppResult<()> {
+        if let Some(h) = self.shell.lock().map_err(poisoned)?.as_mut() {
+            // The result is ignored on purpose: portable-pty 0.9's Windows killer reports an error
+            // exactly when TerminateProcess succeeds (its check is inverted). `cancel` does the same.
+            let _ = h.killer.kill();
+        }
         Ok(())
     }
 
@@ -213,14 +231,14 @@ mod tests {
         let runner = Runner::new();
         let (out_tx, out_rx) = channel();
         let (exit_tx, exit_rx) = channel();
-        runner.start_shell(80, 24, move |d| { let _ = out_tx.send(d); }, move || { let _ = exit_tx.send(()); }).unwrap();
+        runner.start_shell(80, 24, vec![], move |d| { let _ = out_tx.send(d); }, move || { let _ = exit_tx.send(()); }).unwrap();
         let reply = |s: &str| runner.shell_write(s).unwrap();
         let (all, exited) = pump(&out_rx, &exit_rx, &reply, &|o| o.contains("PS "), Duration::from_secs(20));
         assert!(exited.is_none() && all.contains("PS "), "no PowerShell prompt; output was {all:?}");
 
         // A second start (React StrictMode remount) must not spawn: its callbacks are dropped unused.
         let (out2_tx, out2_rx) = channel::<String>();
-        runner.start_shell(80, 24, move |d| { let _ = out2_tx.send(d); }, || {}).unwrap();
+        runner.start_shell(80, 24, vec![], move |d| { let _ = out2_tx.send(d); }, || {}).unwrap();
         assert_eq!(out2_rx.recv_timeout(Duration::from_secs(1)), Err(RecvTimeoutError::Disconnected));
 
         // The test plays the user here and types `exit` to end the session.
@@ -228,5 +246,32 @@ mod tests {
         let (all, exited) = pump(&out_rx, &exit_rx, &reply, &|_| false, Duration::from_secs(15));
         assert!(exited.is_some(), "shell did not exit; output was {all:?}");
         assert!(runner.shell.lock().unwrap().is_none(), "exited shell handle was not released");
+
+        // stop_shell ends a running session; the exit callback fires (the UI restarts it).
+        let (out3_tx, out3_rx) = channel();
+        let (exit3_tx, exit3_rx) = channel();
+        runner.start_shell(80, 24, vec![], move |d| { let _ = out3_tx.send(d); }, move || { let _ = exit3_tx.send(()); }).unwrap();
+        let reply3 = |s: &str| runner.shell_write(s).unwrap();
+        let _ = pump(&out3_rx, &exit3_rx, &reply3, &|o| o.contains("PS "), Duration::from_secs(20));
+        runner.stop_shell().unwrap();
+        let (_, exited) = pump(&out3_rx, &exit3_rx, &reply3, &|_| false, Duration::from_secs(10));
+        assert!(exited.is_some(), "stop_shell did not end the session");
+    }
+
+    #[test]
+    fn is_running_tracks_live_runs() {
+        let runner = Runner::new();
+        assert!(!runner.is_running());
+        let ping = Launcher { program: PathBuf::from(r"C:\Windows\System32\PING.EXE"), prefix_args: vec![], env: vec![] };
+        let (out_tx, out_rx) = channel();
+        let (exit_tx, exit_rx) = channel();
+        runner.start_run("r3", &ping, &["-n".into(), "30".into(), "127.0.0.1".into()], 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); }).unwrap();
+        assert!(runner.is_running());
+        let reply = |s: &str| runner.write("r3", s).unwrap();
+        let _ = pump(&out_rx, &exit_rx, &reply, &|o| o.contains("Reply from"), Duration::from_secs(10));
+        runner.cancel("r3").unwrap();
+        let (_, exited) = pump(&out_rx, &exit_rx, &reply, &|_| false, Duration::from_secs(8));
+        assert!(exited.is_some());
+        assert!(!runner.is_running());
     }
 }

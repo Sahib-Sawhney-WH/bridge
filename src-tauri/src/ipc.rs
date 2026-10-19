@@ -15,6 +15,7 @@ pub struct AppState {
     pub runner: Arc<Runner>,
     pub contexts: Arc<crate::contexts::Contexts>,
     pub history: crate::history::History,
+    pub store: Arc<crate::contexts::store::ContextStore>,
 }
 
 #[tauri::command]
@@ -64,22 +65,25 @@ pub fn run_command(
     argv: Vec<String>,
     cols: u16,
     rows: u16,
+    confirmation: Option<String>,
 ) -> AppResult<()> {
     let cli = argv
         .first()
         .and_then(|p| Cli::from_program(p))
         .ok_or_else(|| AppError::Invalid("Only az and pac commands can run from Bridge.".into()))?;
-    let launcher = state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))?;
+    // A refused run is not recorded in history: nothing ran.
+    check_confirmation(&gate_for(&state, command_id.as_deref(), &argv), confirmation.as_deref())?;
+    let launcher = launcher_for(&state, cli)?;
     let schema = command_id.as_deref().and_then(|id| state.catalog.command(id));
+    let ctx = state.store.active();
+    let mut context = state.contexts.snapshot();
+    if let Some(obj) = context.as_object_mut() {
+        obj.insert("contextId".into(), ctx.id.clone().into());
+        obj.insert("contextName".into(), ctx.name.clone().into());
+        obj.insert("production".into(), ctx.production.into());
+    }
     // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
-    let base = build_entry(
-        crate::catalog::cache::now_ms() as i64,
-        cli,
-        command_id,
-        &argv,
-        schema.as_ref(),
-        state.contexts.snapshot(),
-    );
+    let base = build_entry(crate::catalog::cache::now_ms() as i64, cli, command_id, &argv, schema.as_ref(), context);
     let started = Instant::now();
     let (out_app, out_id) = (app.clone(), run_id.clone());
     let (exit_app, exit_id) = (app, run_id.clone());
@@ -111,6 +115,28 @@ pub fn run_command(
         return Err(err);
     }
     Ok(())
+}
+
+/// The confirmation check `run_command` applies before spawning. `Repeat` is a UI step only:
+/// a second click proves nothing to the backend.
+pub fn check_confirmation(gate: &crate::guardrails::Gate, confirmation: Option<&str>) -> AppResult<()> {
+    match gate {
+        crate::guardrails::Gate::TypeName { expected, hint } if confirmation != Some(expected.as_str()) => {
+            Err(AppError::ConfirmationRequired(hint.clone()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn gate_for(state: &AppState, command_id: Option<&str>, argv: &[String]) -> crate::guardrails::Gate {
+    let risk = command_id.and_then(|id| state.catalog.command(id)).map(|c| c.risk).unwrap_or_else(|| crate::guardrails::risk_for_argv(argv));
+    let ctx = state.store.active();
+    crate::guardrails::gate(risk, ctx.production, argv, &ctx.name)
+}
+
+#[tauri::command]
+pub fn run_gate(state: State<'_, AppState>, command_id: Option<String>, argv: Vec<String>) -> crate::guardrails::Gate {
+    gate_for(&state, command_id.as_deref(), &argv)
 }
 
 /// The history row for a run, before it finishes. Pure, so the redaction of what gets stored is
@@ -167,6 +193,7 @@ pub fn shell_start(app: AppHandle, state: State<'_, AppState>, cols: u16, rows: 
     state.runner.start_shell(
         cols,
         rows,
+        crate::contexts::store::env_for(&state.store.active()),
         move |data| {
             let _ = out.emit("shell://output", ShellOutput { data });
         },
@@ -188,8 +215,11 @@ pub fn shell_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> AppResu
 
 use crate::contexts::{self, AppContext, PacProfile, Subscription};
 
+/// Every az/pac launcher Bridge uses carries the active context's environment (AZURE_CONFIG_DIR).
 fn launcher_for(state: &AppState, cli: Cli) -> AppResult<crate::catalog::adapter::Launcher> {
-    state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))
+    let mut l = state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))?;
+    l.env.extend(crate::contexts::store::env_for(&state.store.active()));
+    Ok(l)
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
@@ -198,8 +228,15 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + '
 
 #[tauri::command]
 pub async fn get_context(state: State<'_, AppState>) -> AppResult<AppContext> {
-    let az = state.catalog.launcher(Cli::Az);
-    let pac = state.catalog.launcher(Cli::Pac);
+    let env = crate::contexts::store::env_for(&state.store.active());
+    let with_env = |l: Option<crate::catalog::adapter::Launcher>| {
+        l.map(|mut l| {
+            l.env.extend(env.clone());
+            l
+        })
+    };
+    let az = with_env(state.catalog.launcher(Cli::Az));
+    let pac = with_env(state.catalog.launcher(Cli::Pac));
     let az_task = tauri::async_runtime::spawn_blocking(move || contexts::az::state(az.as_ref()));
     let pac_task = tauri::async_runtime::spawn_blocking(move || contexts::pac::state(pac.as_ref()));
     let ctx = AppContext {
@@ -238,6 +275,75 @@ pub async fn select_pac_profile(state: State<'_, AppState>, index: u32) -> AppRe
 pub async fn select_environment(state: State<'_, AppState>, environment: String) -> AppResult<()> {
     let l = launcher_for(&state, Cli::Pac)?;
     blocking(move || contexts::pac::select_environment(&l, &environment)).await
+}
+
+use crate::contexts::store::{Context, ContextPatch};
+
+#[tauri::command]
+pub async fn list_contexts(state: State<'_, AppState>) -> AppResult<Vec<Context>> {
+    state.store.list().await
+}
+
+#[tauri::command]
+pub fn active_context(state: State<'_, AppState>) -> Context {
+    state.store.active()
+}
+
+#[tauri::command]
+pub async fn create_context(state: State<'_, AppState>, name: String, production: bool) -> AppResult<Context> {
+    state.store.create(&name, production).await
+}
+
+#[tauri::command]
+pub async fn update_context(state: State<'_, AppState>, id: String, patch: ContextPatch) -> AppResult<Context> {
+    state.store.update(&id, patch).await
+}
+
+#[tauri::command]
+pub async fn delete_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let was_active = state.store.active().id == id;
+    if was_active && state.runner.is_running() {
+        return Err(AppError::Invalid("Wait for the current run to finish.".into()));
+    }
+    state.store.delete(&id).await?;
+    if was_active {
+        after_switch(&app, &state).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn switch_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<Context> {
+    if state.runner.is_running() {
+        return Err(AppError::Invalid("Wait for the current run to finish.".into()));
+    }
+    state.store.set_active(&id).await?;
+    Ok(after_switch(&app, &state).await)
+}
+
+/// Points pac at the context's profile (best effort: a missing profile is reported by the pac
+/// segment, not here), restarts the shell so it inherits the new env, and tells the UI.
+async fn after_switch(app: &AppHandle, state: &AppState) -> Context {
+    let ctx = state.store.active();
+    if let (Some(profile), Ok(l)) = (ctx.pac_profile.clone(), launcher_for(state, Cli::Pac)) {
+        let _ = blocking(move || {
+            let found = contexts::pac::profiles(&l)?.into_iter().find(|p| p.name.as_deref() == Some(profile.as_str()));
+            match found {
+                Some(p) => contexts::pac::select_profile(&l, p.index),
+                None => Ok(()),
+            }
+        })
+        .await;
+    }
+    let _ = state.runner.stop_shell();
+    let _ = app.emit("context://switched", ctx.clone());
+    ctx
+}
+
+#[tauri::command]
+pub async fn environment_type(state: State<'_, AppState>, url: String) -> AppResult<Option<String>> {
+    let Ok(l) = launcher_for(&state, Cli::Pac) else { return Ok(None) };
+    blocking(move || Ok(contexts::pac::environment_type(&l, &url))).await
 }
 
 #[cfg(test)]
@@ -303,6 +409,19 @@ mod tests {
         assert_eq!((entry.ts, entry.cli.as_str(), entry.context), (7, "az", ctx));
         assert_eq!(entry.command_id.as_deref(), Some("az demo token set"));
         assert_eq!((entry.exit_code, entry.duration_ms), (None, 0));
+    }
+
+    #[test]
+    fn typed_name_must_match_exactly() {
+        use crate::guardrails::Gate;
+        let g = Gate::TypeName { expected: "rg-x".into(), hint: "--resource-group".into() };
+        assert!(check_confirmation(&g, Some("rg-x")).is_ok());
+        for wrong in [None, Some("RG-X"), Some("rg-x "), Some("")] {
+            let err = check_confirmation(&g, wrong).unwrap_err().to_string();
+            assert!(err.contains("--resource-group") && !err.contains("rg-x"), "{err}");
+        }
+        assert!(check_confirmation(&Gate::Repeat, None).is_ok());
+        assert!(check_confirmation(&Gate::None, None).is_ok());
     }
 
     #[test]
