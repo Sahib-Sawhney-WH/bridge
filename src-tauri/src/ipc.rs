@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,6 +20,8 @@ pub struct AppState {
     /// Held across a whole switch (set_active + after_switch), so two never interleave.
     pub switching: tokio::sync::Mutex<()>,
     pub resolver_cache: Arc<crate::resolvers::cache::ResolverCache>,
+    /// Bumped at the end of every switch. A resolve that started before the bump doesn't cache.
+    pub resolver_epoch: AtomicU64,
 }
 
 #[tauri::command]
@@ -377,6 +380,10 @@ async fn after_switch(app: &AppHandle, state: &AppState) -> SwitchResult {
     // The event goes first, so the UI expects the shell exit that stop_shell causes.
     let _ = app.emit("context://switched", ctx.clone());
     let _ = state.runner.stop_shell();
+    // pac's profile is machine-wide, so a resolve that ran while it was being selected may hold the
+    // old tenant's answer. Clear again now the switch is done, and make in-flight resolves skip caching.
+    state.resolver_cache.clear();
+    state.resolver_epoch.fetch_add(1, Ordering::SeqCst);
     SwitchResult { context: ctx, pac_profile_missing }
 }
 
@@ -390,18 +397,38 @@ use crate::resolvers::{self, ResolveResult, Resolver};
 
 const RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The resolver `resolver_id`, if it may run: loaded, still low risk by the current catalog
-/// (overlays included), and for the same CLI as `command_id` when that command is known.
+/// The resolver `resolver_id`, if it may run: loaded for `command_id`'s CLI (any CLI, in fixed
+/// order, when that command isn't known) and still low risk by the current catalog (overlays included).
 fn usable_resolver(catalog: &CatalogService, resolver_id: &str, command_id: Option<&str>) -> Option<Resolver> {
-    let r = catalog.resolver(resolver_id)?;
+    let r = match command_id.and_then(|id| catalog.command(id)) {
+        Some(c) => catalog.resolver(c.cli, resolver_id)?,
+        None => Cli::ALL.iter().find_map(|&cli| catalog.resolver(cli, resolver_id))?,
+    };
     let risk = crate::guardrails::effective_risk(None, &r.argv, |id| catalog.command(id).map(|c| c.risk));
     if risk != crate::catalog::schema::Risk::Low {
         return None;
     }
-    if command_id.and_then(|id| catalog.command(id)).is_some_and(|c| c.cli != r.cli) {
-        return None;
-    }
     Some(r)
+}
+
+/// A switch selects pac's machine-wide profile partway through, so nothing resolves until it ends.
+/// Only checks the lock; holding it would block the switch.
+fn refuse_while_switching(lock: &tokio::sync::Mutex<()>) -> Option<ResolveResult> {
+    lock.try_lock().is_err().then(|| ResolveResult::failed("Switching context. Try again."))
+}
+
+/// Caches a successful `result` unless a switch finished since `started` was read from `epoch`.
+fn cache_if_current(
+    cache: &crate::resolvers::cache::ResolverCache,
+    epoch: &AtomicU64,
+    started: u64,
+    context_id: &str,
+    resolver_id: &str,
+    result: &ResolveResult,
+) {
+    if result.error.is_none() && epoch.load(Ordering::SeqCst) == started {
+        cache.put(context_id, resolver_id, result.options.clone());
+    }
 }
 
 /// Options for a resolver-backed field. The UI calls this only on focus, open, refresh or retry,
@@ -410,6 +437,10 @@ fn usable_resolver(catalog: &CatalogService, resolver_id: &str, command_id: Opti
 /// never logged or written to history. Errors come back redacted in `error`, never as `Err`.
 #[tauri::command]
 pub async fn resolve(state: State<'_, AppState>, resolver_id: String, command_id: Option<String>, fresh: bool) -> AppResult<ResolveResult> {
+    if let Some(refused) = refuse_while_switching(&state.switching) {
+        return Ok(refused);
+    }
+    let started = state.resolver_epoch.load(Ordering::SeqCst);
     let Some(r) = usable_resolver(&state.catalog, &resolver_id, command_id.as_deref()) else {
         return Ok(ResolveResult::failed("This list isn't available."));
     };
@@ -428,9 +459,7 @@ pub async fn resolve(state: State<'_, AppState>, resolver_id: String, command_id
     let result = tauri::async_runtime::spawn_blocking(move || resolvers::run(&job, &launcher, RESOLVE_TIMEOUT))
         .await
         .unwrap_or_else(|_| ResolveResult::failed("The list couldn't be loaded."));
-    if result.error.is_none() {
-        state.resolver_cache.put(&ctx.id, &r.id, result.options.clone());
-    }
+    cache_if_current(&state.resolver_cache, &state.resolver_epoch, started, &ctx.id, &r.id, &result);
     Ok(result)
 }
 
@@ -631,5 +660,48 @@ mod tests {
         // Unknown ids, and pac resolvers when no pac catalog is installed, are unavailable.
         assert!(usable_resolver(&svc, "nope", None).is_none());
         assert!(usable_resolver(&svc, "environment", None).is_none());
+    }
+
+    #[test]
+    fn a_resolver_is_looked_up_for_the_commands_own_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        assert_eq!(svc.resolver(Cli::Az, "resource-group").map(|r| r.cli), Some(Cli::Az));
+        assert!(svc.resolver(Cli::Pac, "resource-group").is_none(), "an az resolver is never found for pac");
+    }
+
+    #[test]
+    fn resolve_is_refused_while_a_switch_holds_the_lock() {
+        let lock = tokio::sync::Mutex::new(());
+        assert_eq!(refuse_while_switching(&lock), None);
+        let held = begin_switch(&lock).unwrap();
+        assert_eq!(refuse_while_switching(&lock), Some(ResolveResult::failed("Switching context. Try again.")));
+        drop(held);
+        assert_eq!(refuse_while_switching(&lock), None);
+        // Checking never holds the lock, so a switch can still start.
+        assert!(begin_switch(&lock).is_ok());
+    }
+
+    #[test]
+    fn a_result_is_cached_only_when_no_switch_finished_while_it_ran() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let opts = vec![crate::resolvers::ResolverOption { value: "env-a".into(), label: None }];
+        let cache = crate::resolvers::cache::ResolverCache::new();
+        let epoch = AtomicU64::new(0);
+
+        let started = epoch.load(Ordering::SeqCst);
+        cache_if_current(&cache, &epoch, started, "c1", "environment", &ResolveResult::ok(opts.clone()));
+        assert_eq!(cache.get("c1", "environment"), Some(opts.clone()));
+
+        cache.clear();
+        let started = epoch.load(Ordering::SeqCst);
+        epoch.fetch_add(1, Ordering::SeqCst); // a switch finished mid-run
+        cache_if_current(&cache, &epoch, started, "c1", "environment", &ResolveResult::ok(opts.clone()));
+        assert_eq!(cache.get("c1", "environment"), None, "an answer from before the switch is never cached");
+
+        // A failure is never cached either.
+        let started = epoch.load(Ordering::SeqCst);
+        cache_if_current(&cache, &epoch, started, "c1", "environment", &ResolveResult::failed("x"));
+        assert_eq!(cache.get("c1", "environment"), None);
     }
 }

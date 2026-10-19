@@ -120,9 +120,10 @@ impl CatalogService {
         });
     }
 
-    pub fn resolver(&self, id: &str) -> Option<Resolver> {
+    /// `cli`'s loaded resolver `id`. Ids are unique across CLIs (enforced at load).
+    pub fn resolver(&self, cli: Cli, id: &str) -> Option<Resolver> {
         let entries = self.entries.read().ok()?;
-        entries.values().find_map(|e| e.resolvers.iter().find(|r| r.id == id).cloned())
+        entries.get(&cli)?.resolvers.iter().find(|r| r.id == id).cloned()
     }
 
     /// Fast startup path: newest cache or bundled snapshot per CLI, no process launches.
@@ -377,9 +378,10 @@ mod tests {
         svc.load_cached();
         let c = svc.command("az group delete").unwrap();
         assert_eq!(c.params[0].resolver.as_deref(), Some("resource-group"));
-        assert_eq!(svc.resolver("resource-group").map(|r| r.argv), Some(vec!["az".into(), "group".into(), "list".into(), "-o".into(), "json".into()]));
-        assert!(svc.resolver("wipe").is_none(), "a delete can never be a resolver");
-        assert!(svc.resolver("nope").is_none());
+        assert_eq!(svc.resolver(Cli::Az, "resource-group").map(|r| r.argv), Some(vec!["az".into(), "group".into(), "list".into(), "-o".into(), "json".into()]));
+        assert!(svc.resolver(Cli::Pac, "resource-group").is_none(), "looked up for one CLI only");
+        assert!(svc.resolver(Cli::Az, "wipe").is_none(), "a delete can never be a resolver");
+        assert!(svc.resolver(Cli::Az, "nope").is_none());
     }
 
     #[test]

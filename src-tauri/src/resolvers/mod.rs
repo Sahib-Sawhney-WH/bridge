@@ -57,8 +57,12 @@ struct RawResolver {
 
 /// The resolvers for `cli` from every `*.yaml` in `dir`, in file-name order. `catalog_risk` is the
 /// installed catalog's risk by command id (overlays applied). A missing dir loads nothing.
+/// Ids are unique across CLIs: the first declaration (in file-name order) claims an id, and a later
+/// one for another CLI is skipped, so a lookup by id never depends on which CLI is searched first.
 pub fn load_dir(dir: &Path, cli: Cli, catalog_risk: impl Fn(&str) -> Option<Risk>) -> Loaded {
     let mut out = Loaded::default();
+    // Ids already declared for another CLI, with that CLI's name.
+    let mut claimed: BTreeMap<String, String> = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
     let mut files: Vec<_> =
         entries.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("yaml")).collect();
@@ -76,8 +80,19 @@ pub fn load_dir(dir: &Path, cli: Cli, catalog_risk: impl Fn(&str) -> Option<Risk
             }
         };
         for (id, value) in raw.resolvers {
+            let declared = value.get("cli").and_then(|c| c.as_str()).map(str::to_string);
+            if let Some(other) = claimed.get(&id) {
+                if declared.as_deref() == Some(cli.program()) {
+                    out.skipped.push(format!("{file}: {id}: another resolver ({other}) already uses this id"));
+                }
+                continue;
+            }
             match check(&id, value, cli, &catalog_risk) {
-                Ok(None) => {}
+                Ok(None) => {
+                    if let Some(other) = declared {
+                        claimed.insert(id, other);
+                    }
+                }
                 Ok(Some(_)) if out.resolvers.iter().any(|r| r.id == id) => {
                     out.skipped.push(format!("{file}: {id}: another resolver already uses this id"));
                 }
@@ -324,6 +339,24 @@ resolvers:
         let loaded = load_dir(dir.path(), Cli::Az, |_| None);
         assert_eq!(ids(&loaded), ["rg"]);
         assert_eq!(loaded.skipped, vec!["b.yaml: rg: another resolver already uses this id".to_string()]);
+    }
+
+    #[test]
+    fn an_id_another_cli_already_declared_is_skipped() {
+        let pac = "resolvers:
+  environment: { params: [\"--environment\"], cli: pac, argv: [\"pac\", \"env\", \"list\"], parse: table, value: \"Environment URL\" }
+";
+        let az = "resolvers:
+  environment: { params: [\"--environment\"], cli: az, argv: [\"az\", \"group\", \"list\"], parse: json, value: name }
+";
+        // pac.yaml sorts after az-ext.yaml, so the az one is declared first and wins.
+        let dir = dir_with(&[("az-ext.yaml", az), ("pac.yaml", pac)]);
+        let az_loaded = load_dir(dir.path(), Cli::Az, |_| None);
+        assert_eq!(ids(&az_loaded), ["environment"]);
+        assert!(az_loaded.skipped.is_empty(), "{:?}", az_loaded.skipped);
+        let pac_loaded = load_dir(dir.path(), Cli::Pac, |_| None);
+        assert!(pac_loaded.resolvers.is_empty(), "{:?}", ids(&pac_loaded));
+        assert_eq!(pac_loaded.skipped, vec!["pac.yaml: environment: another resolver (az) already uses this id".to_string()]);
     }
 
     fn param(name: &str, aliases: &[&str], kind: ParamType) -> ParamSchema {
