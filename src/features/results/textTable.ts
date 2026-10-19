@@ -1,0 +1,97 @@
+import { joinWrapped, stripAnsi } from "./parse";
+import type { Cell, TableRow } from "./table";
+
+/**
+ * pac prints fixed-width text tables: a header line, then one line per row, with columns aligned
+ * by character position. This turns one into the same row objects the JSON path builds. Indices
+ * are characters (`Array.from`), and positions past a line's end count as spaces.
+ */
+export type TextTable = { columns: string[]; rows: TableRow[] };
+
+const isSpace = (c: string | undefined) => c === undefined || c === " " || c === "\t";
+const isBlank = (line: string) => line.trim() === "";
+/** A line of only dashes, equals signs and spaces, under a header. */
+const isSeparator = (line: string) => /^[\s=-]*[=-][\s=-]*$/.test(line);
+
+/** A header word starts at `p`: a non-space at the line start or after a space. */
+const isWordStart = (chars: string[], p: number) => !isSpace(chars[p]) && (p === 0 || isSpace(chars[p - 1]));
+/** A strong start is at the line start or after two spaces: always a column. */
+const isStrong = (chars: string[], p: number) => p === 0 || (isSpace(chars[p - 1]) && isSpace(chars[p - 2]));
+
+/** Column starts in `header` (characters), given the table's data rows. */
+function columnStarts(header: string[], rows: string[][]): number[] {
+  const starts: number[] = [];
+  for (let p = 0; p < header.length; p++) {
+    if (!isWordStart(header, p)) continue;
+    // A weak start (one space before it) is a column only if every row has a gutter at p-1 and
+    // some row has data at p. A space inside a header like "Display Name" rarely lines up so.
+    const weakOk = rows.every((r) => isSpace(r[p - 1])) && rows.some((r) => !isSpace(r[p]));
+    if (isStrong(header, p) || weakOk) starts.push(p);
+  }
+  return starts;
+}
+
+function strongStartCount(chars: string[]): number {
+  let n = 0;
+  for (let p = 0; p < chars.length; p++) if (isWordStart(chars, p) && isStrong(chars, p)) n++;
+  return n;
+}
+
+/** The first line that can head a table: no indent, two strong starts, then a data line. */
+function findHeader(lines: string[]): number {
+  for (let i = 0; i < lines.length; i++) {
+    const chars = Array.from(lines[i] ?? "");
+    if (isSpace(chars[0]) || strongStartCount(chars) < 2) continue;
+    let j = i + 1;
+    while (j < lines.length && isSeparator(lines[j] ?? "")) j++;
+    const next = lines[j];
+    if (next !== undefined && !isBlank(next)) return i;
+  }
+  return -1;
+}
+
+/** Characters `from` up to `to` (or the end), trimmed. */
+const slice = (chars: string[], from: number, to: number | undefined) => chars.slice(from, to).join("").trim();
+
+/** A table in plain text (LF line ends), or null when there is no table or no data rows. */
+export function parseTextTable(text: string): TextTable | null {
+  const lines = text.split("\n");
+  const h = findHeader(lines);
+  if (h < 0) return null;
+  const header = Array.from(lines[h] ?? "");
+
+  const data: string[][] = [];
+  for (const line of lines.slice(h + 1)) {
+    if (isBlank(line)) break;
+    if (isSeparator(line)) continue;
+    data.push(Array.from(line));
+  }
+  if (data.length === 0) return null;
+
+  const starts = columnStarts(header, data);
+  // A Map, not an object: a "__proto__" header must count like any other name.
+  const seen = new Map<string, number>();
+  const columns = starts.map((s, k) => {
+    const name = slice(header, s, starts[k + 1]);
+    const n = (seen.get(name) ?? 0) + 1;
+    seen.set(name, n);
+    return n === 1 ? name : `${name} (${n})`;
+  });
+
+  const rows: TableRow[] = data.map((chars, index) => {
+    // No prototype: a "__proto__" column must stay a plain key, as in `flattenRow`.
+    const cells = Object.create(null) as Record<string, Cell>;
+    starts.forEach((s, k) => {
+      const name = columns[k];
+      if (name !== undefined) cells[name] = slice(chars, s, starts[k + 1]);
+    });
+    return { index, cells };
+  });
+  return { columns, rows };
+}
+
+/** A table in a run's raw terminal output. Wrapped lines are joined first when `cols > 0`. */
+export function extractTextTable(raw: string, cols: number): TextTable | null {
+  const text = stripAnsi(raw);
+  return parseTextTable(cols > 0 ? joinWrapped(text, cols) : text);
+}
