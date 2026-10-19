@@ -71,7 +71,9 @@ function parseSpan(text: string): unknown {
  * them to stderr, which shares the terminal) and lines the terminal hard-wrapped at `cols`.
  */
 export function extractJson(raw: string, cols: number): unknown {
-  const text = stripAnsi(raw);
+  // On the terminal's last row ConPTY wraps a long line as CRLF plus a move to the last column, where the
+  // next character lands. The line is one line: drop both, or the join below sees a short line and a blank one.
+  const text = stripAnsi(cols > 0 ? raw.replace(new RegExp(String.raw`\r?\n\x1b\[\d+;${cols}H`, "g"), "") : raw);
   const direct = parseSpan(text);
   if (direct !== undefined) return direct;
   return cols > 0 ? parseSpan(joinWrapped(text, cols)) : undefined;

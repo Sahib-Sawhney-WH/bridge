@@ -42,11 +42,12 @@ fn resource(app: &tauri::App, bundled: &str, dev: &str) -> PathBuf {
     app.path().resource_dir().map(|d| d.join(bundled)).unwrap_or_else(|_| PathBuf::from(bundled))
 }
 
-struct FakeAdapter;
+/// One per CLI, so az and pac commands both run through fake-cli in e2e.
+struct FakeAdapter(catalog::schema::Cli);
 
 impl CliAdapter for FakeAdapter {
     fn cli(&self) -> catalog::schema::Cli {
-        catalog::schema::Cli::Az
+        self.0
     }
     fn locate(&self) -> Option<Launcher> {
         // fake-cli.exe (src/bin/fake_cli.rs) sits next to bridge.exe and echoes its argv,
@@ -68,7 +69,10 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().pubkey(update::UPDATER_PUBKEY).build())
         .setup(|app| {
             let (adapters, snapshot): (Vec<Arc<dyn CliAdapter>>, PathBuf) = if fake_mode() {
-                (vec![Arc::new(FakeAdapter)], paths::fixtures_dir().join("catalog").join("snapshot"))
+                (
+                    vec![Arc::new(FakeAdapter(catalog::schema::Cli::Az)), Arc::new(FakeAdapter(catalog::schema::Cli::Pac))],
+                    paths::fixtures_dir().join("catalog").join("snapshot"),
+                )
             } else {
                 let script = resource(app, "scripts/az_dump_commands.py", "scripts/az_dump_commands.py");
                 (

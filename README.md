@@ -67,16 +67,45 @@ A runbook is a list of commands you run again and again, saved as a YAML file in
 - **Import.** The palette's Runbooks tab has **Import…** (Ctrl+O). Bridge copies the file into your folder and warns about commands or flags it doesn't know. Warnings never block an import.
 - **Hand-written comments.** Bridge edits the YAML in place, so comments, key order and quoting survive an update from the app, and line endings are kept. Apart from the parts you changed, only two things change: the spacing inside flow brackets becomes `[ "az" ]`, and a comment at the very end of the file gets a blank line before it.
 
+### Passing results between steps
+
+A step can keep one part of its result for the steps after it, and a later step can run once for each item of a kept list. Nothing runs by itself: keeping a value never starts a step, and a loop starts only when you press its **Run** button (or Run all).
+
+- **Keep a value.** Run the step, open the **Table** tab, click a cell and press **Use this in later steps**. Or press **Keep from the result…** on the step and pick or type the field name (for `pac admin create` and `az ad group member list` Bridge suggests fields). Choose a variable name; later steps use it as `${name}`. The step must ask for JSON output (`-o json` for az, `--json` for pac); if it doesn't, the dialog offers **Show results as a table**, which adds it. Only JSON results can be kept.
+- **Where the value lives.** The value appears in the variable panel the moment the step finishes, and you can edit it. It is held in memory only, and closing the runbook clears it. The YAML file records the field name (`env: EnvironmentId`), never the value. A step that keeps a value always stops the run if it fails, because later steps need it.
+- **One value or a list.** A single value needs exactly one row with a value: "expected one EnvironmentId, found 3" or "found none" stops Run all with that message, and the step shows **Needs attention**. A list collects the field from every row, one item per line, skipping empty values. Nested fields use dots (`properties.provisioningState`). A field whose own name contains a dot can't be kept.
+- **For each.** Set `forEach` on a step to a list variable and Bridge runs the step once per item, with that item in place of the variable. You see the template command and every item's command before you run. A failed item doesn't stop the others: you get "3 of 20 failed", the failed items, and **Copy failed items**. **Stop after this item** ends a loop early. Each item has its own guardrail check and its own history row ("Team setup · step 3 · item 2"). A high-risk loop is left out of Run all and asks for one confirmation that lists every item; in a production context you also type the number of items. If the context changes while a confirmed loop runs, the loop stops before the next item.
+- **Secrets.** A field whose name looks secret (password, secret, token, credential, connection string, or ending in key) is kept as a secret variable automatically. It is masked as `••••` in the Table, the variable panel and every command preview, and it is never written to the YAML file, history, a log or an export. A secret can only be used with a flag that takes a secret, and can't be a list.
+- **In the file.**
+
+  ```yaml
+  variables:
+    env: { label: Environment }
+    members: { label: Team members, list: true }
+  steps:
+    - title: Create the environment
+      argv: ["pac", "admin", "create", "--name", "c2-sandbox", "--json"]
+      keep:
+        env: EnvironmentId
+    - title: Add each member
+      argv: ["pac", "admin", "assign-user", "--environment", "${env}", "--user", "${members}", "--role", "Basic User"]
+      forEach: members
+  ```
+
+  Bridge refuses a few combinations when it loads the file, each with a plain message: a default on a list or a kept variable, a kept variable used before its step, a keeping step that doesn't ask for JSON, and a secret-looking field kept into a non-secret variable.
+- **In exports.** The PowerShell export reads kept values with `ConvertFrom-Json`. The bash and CI exports use `jq` 1.6 or newer, and the script checks for it before it runs anything. Kept values are never inputs or environment reads, secrets are never echoed, and output of a step that keeps a secret is never printed. A script with a loop ends with a non-zero exit status when any item failed. A runbook without `keep` or `forEach` exports exactly as before.
+
 ### Known limitations
 
-- **PowerShell exports and cmd.** On Windows, PowerShell runs `az` through `az.cmd` (and an MSI-installed `pac` through `pac.cmd`), so a value containing `&`, `|`, `<`, `>`, `^`, `%`, `"`, `!`, `(`, `)` or a line break can be split, changed or cut short (a `)` or a line break can silently drop the arguments after it). The export preview warns about each affected value. Values you type when you run a step can hit the same problem. The bash export (Git Bash) and the CI exports (Linux runners) are not affected.
+- **PowerShell exports and cmd.** On Windows, PowerShell runs `az` through `az.cmd` (and an MSI-installed `pac` through `pac.cmd`), so a value containing `&`, `|`, `<`, `>`, `^`, `%`, `"`, `!`, `(`, `)` or a line break can be split, changed or cut short (a `)` or a line break can silently drop the arguments after it). The export preview warns about each affected value, and a kept value or loop item that contains one of these (or a carriage return) stops the script before it uses it; the message names the step and the field, never the value. Values you type when you run a step can hit the same problem. The bash export (Git Bash) and the CI exports (Linux runners) are not affected.
 - **PowerShell versions.** The PowerShell export adds `#Requires -Version 7.3` only when a value contains `"`, is empty, or ends in `\` after a space or a variable. Otherwise it runs on Windows PowerShell 5.1. Values you type at run time can still hit 5.1's dropped empty arguments and stripped quotes.
 - **Environment variable names.** Exports read environment variables only under names that start with `RB_`: the variable name in capitals with `RB_` in front, for example `RB_VAULT` for a variable called `vault`. The bash export reads every variable this way. The PowerShell export takes variables as parameters (`-vault`), and reads a secret from `$env:RB_VAULT` before it asks for it. The GitHub Actions and Azure DevOps exports pass inputs, parameters and secrets to each step this way, so name the secret `RB_VAULT`. The prefix means a variable that is already set on the machine, such as `HOSTNAME`, `NAME` or `USERNAME`, can never stand in for a runbook value.
 - **CI exports.** A CI step that needs a secret stops before its command when the secret is missing. The CI exports don't sign in for you, so add an `azure/login` step (or `pac auth`) yourself.
-- **Kept values in exports.** The scripts read kept values with `jq` (bash, CI) or `ConvertFrom-Json` (PowerShell), so a few results can read differently than in the app: output with several JSON documents in a row, numbers written in another form (`1.0` may become `1`), and keys that differ only in case (the PowerShell export stops on those).
-- **Very large results.** Keeping values from a result over 20 MB isn't supported: Bridge drops the output instead of holding it.
+- **Kept values in exports.** The scripts read kept values with `jq` (bash, CI) or `ConvertFrom-Json` (PowerShell), so a few results can read differently than in the app: output with several JSON documents in a row, numbers written in another form (`1.0` may become `1`), and keys that differ only in case (the PowerShell export stops on those). PowerShell 7's `ConvertFrom-Json` also turns date-like strings into dates, so a kept date may print differently in the `.ps1` export than in the app. A kept value or loop item that starts with `-` is refused, in the app and in the scripts, because it would read as a flag.
+- **Very large results.** Bridge drops command output over 20 MB instead of holding it, so a step that prints that much has no Table and nothing to keep.
 - **Lists in CI exports.** A list input in a GitHub Actions or Azure DevOps export is one comma-separated string, so an item that contains a comma can't be passed through it.
-- **Kept values and cmd.** On Windows, a PowerShell export stops before it uses a kept value or a loop item that contains `&`, `|`, `<`, `>`, `^`, `%`, `"`, `!`, `(`, `)`, a line break or a carriage return, because `az.cmd` and `pac.cmd` would run or change it. The message names the step and the field, never the value.
+- **Which fields Bridge suggests.** The field list in the keep dialog exists only for `pac admin create` and `az ad group member list`. For any other command, run it once and pick a cell in the Table, or type the field name.
+- **`pac admin create` needs a newer pac.** The installed pac 2.13.1 has no `--json` on `pac admin create`, so Bridge can't offer fields for it and says to update pac; the current Microsoft documentation lists the option. The field names `EnvironmentId` and `EnvironmentUrl` come from the design and are unverified until checked against a live pac. If one is wrong, pick the real field from the Table instead.
 
 ## Settings and themes
 

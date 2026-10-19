@@ -26,6 +26,12 @@ test("extractJson reads pretty JSON wrapped in ConPTY noise", () => {
   expect(extractJson(raw, 120)).toEqual([{ name: "rg-web", count: 2 }]);
 });
 
+test("extractJson joins a line ConPTY wrapped on the last row with a cursor move", () => {
+  // Seen with az group list on a tall window: the 11th character of the string lands after ESC[35;10H.
+  const raw = '{\r\n  "id": "abcdefgh\r\n\x1b[35;10Hijkl",\r\n  "n": 1\r\n}\r\n';
+  expect(extractJson(raw, 10)).toEqual({ id: "abcdefghijkl", n: 1 });
+});
+
 test("extractJson skips warnings before the JSON", () => {
   expect(extractJson("WARNING: This command is in preview.\r\n{\"a\": 1}\r\n", 120)).toEqual({ a: 1 });
 });
