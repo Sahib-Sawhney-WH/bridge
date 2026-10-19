@@ -10,7 +10,10 @@ vi.mock("../terminal/runInTerminal", () => ({ runInTerminal: (...a: unknown[]) =
 
 let gate: Gate = { kind: "none" };
 const runGate = vi.fn((_id: string | null, _argv: string[]) => Promise.resolve(gate));
-vi.mock("../../lib/ipc", () => ({ ipc: { runGate: (id: string | null, argv: string[]) => runGate(id, argv) } }));
+const resolve = vi.fn((..._a: unknown[]) => Promise.resolve({ options: [] }));
+vi.mock("../../lib/ipc", () => ({
+  ipc: { runGate: (id: string | null, argv: string[]) => runGate(id, argv), resolve: (...a: unknown[]) => resolve(...a) },
+}));
 
 const schema = fixture as CommandSchema;
 const filled = { "--name": "s", "--vault-name": "kv" };
@@ -19,6 +22,7 @@ const argv = ["az", "keyvault", "secret", "set", "--name", "s", "--vault-name", 
 beforeEach(() => {
   run.mockClear();
   runGate.mockClear();
+  resolve.mockClear();
   gate = { kind: "none" };
   useBridge.setState({ command: schema, values: {}, run: null, confirm: null, paletteOpen: false, modalOpen: false });
 });
@@ -97,6 +101,18 @@ test("selecting a command focuses its first field", async () => {
   act(() => useBridge.getState().selectCommand(schema));
   await waitFor(() => expect(screen.getByLabelText("Name")).toHaveFocus());
   expect(run).not.toHaveBeenCalled();
+});
+
+test("picking a command focuses its first field without loading its dropdown", async () => {
+  const withResolver: CommandSchema = {
+    ...schema,
+    params: schema.params.map((p) => (p.name === "--name" ? { ...p, resolver: "secret-name" } : p)),
+  };
+  useBridge.setState({ command: withResolver });
+  render(<CommandForm />);
+  const name = screen.getByRole("combobox", { name: "Name" });
+  await waitFor(() => expect(name).toHaveFocus());
+  expect(resolve).not.toHaveBeenCalled();
 });
 
 test("runCurrentCommand does nothing while the palette is open", async () => {

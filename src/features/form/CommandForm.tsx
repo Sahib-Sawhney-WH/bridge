@@ -12,6 +12,7 @@ import { RiskTag } from "../guardrails/RiskTag";
 import { runInTerminal } from "../terminal/runInTerminal";
 import { Field } from "./Field";
 import { Preview } from "./Preview";
+import { AUTOFOCUS_FLAG } from "./ResolverInput";
 
 const REPEAT_MS = 5000;
 
@@ -100,7 +101,12 @@ export function CommandForm() {
     setTouched({});
     // Deferred one tick so it lands after the palette dialog hands focus back on close.
     const t = window.setTimeout(() => {
-      fieldsRef.current?.querySelector<HTMLElement>("input, select, textarea, [role=switch]")?.focus();
+      const el = fieldsRef.current?.querySelector<HTMLElement>("input, select, textarea, [role=switch]");
+      if (el) {
+        // This focus comes from picking the command, which must never run a resolver.
+        el.dataset[AUTOFOCUS_FLAG] = "1";
+        el.focus();
+      }
     }, 0);
     return () => window.clearTimeout(t);
   }, [commandId]);
@@ -142,6 +148,7 @@ export function CommandForm() {
       key={p.name}
       param={p}
       value={values[p.name]}
+      commandId={command.id}
       error={touched[p.name] ? errors[p.name] : undefined}
       onChange={(v) => {
         setValue(p.name, v);

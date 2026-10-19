@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, Gate, HistoryEntry, IndexEntry,
-  PacProfile, Subscription, SwitchResult,
+  PacProfile, ResolveResult, Subscription, SwitchResult,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -40,6 +40,9 @@ export const ipc = {
   deleteContext: (id: string) => invoke<SwitchResult | null>("delete_context", { id }),
   switchContext: (id: string) => invoke<SwitchResult>("switch_context", { id }),
   environmentType: (url: string) => invoke<EnvironmentType | null>("environment_type", { url }),
+  /** Options for a resolver-backed field. `fresh` skips the 5-minute cache (refresh and retry). */
+  resolve: (resolverId: string, commandId: string | null, fresh = false) =>
+    invoke<ResolveResult>("resolve", { resolverId, commandId, fresh }),
 };
 
 export type RunOutput = { runId: string; data: string };

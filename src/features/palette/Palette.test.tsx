@@ -1,11 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
+import type { CommandSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
+import { CommandForm } from "../form/CommandForm";
 import { Palette } from "./Palette";
 
 const missing = vi.hoisted(() => ({ on: false, history: [] as unknown[] }));
+const resolver = vi.hoisted(() => ({ on: false, resolve: vi.fn((..._a: unknown[]) => Promise.resolve({ options: [] })) }));
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     searchIndex: () => Promise.resolve([
@@ -15,9 +18,16 @@ vi.mock("../../lib/ipc", () => ({
     ]),
     catalogStatus: () => Promise.resolve(missing.on ? [{ cli: "pac", state: "missing", version: null, commands: 0, generatedAt: null, skipped: [], message: null }] : [{ cli: "az", state: "ready", version: "2.81.0", commands: 6003, generatedAt: Date.now(), skipped: [], message: null }]),
     listHistory: () => Promise.resolve(missing.history),
-    getCommand: () => Promise.resolve(fixture),
+    // With resolver.on, every command is the fixture under its own id, with --name backed by a resolver.
+    getCommand: (id: string) => Promise.resolve(resolver.on ? withNameResolver(id) : fixture),
+    resolve: (...a: unknown[]) => resolver.resolve(...a),
   },
 }));
+
+function withNameResolver(id: string): CommandSchema {
+  const schema = fixture as CommandSchema;
+  return { ...schema, id, params: schema.params.map((p) => (p.name === "--name" ? { ...p, resolver: "secret-name" } : p)) };
+}
 
 test("type, arrow, enter opens the command in the form", async () => {
   useBridge.setState({ paletteOpen: true, command: null });
@@ -84,5 +94,34 @@ test("history rows show the context a run happened in, with a PROD tag", async (
     expect(options[1]).not.toHaveTextContent("PROD");
   } finally {
     missing.history = [];
+  }
+});
+
+test("picking a command hands focus to its first field without loading that field's list", async () => {
+  // Ctrl+K from a resolver field, then pick another command whose first field is the same one.
+  resolver.on = true;
+  try {
+    useBridge.setState({ paletteOpen: false, command: withNameResolver("az keyvault secret set"), values: {} });
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CommandForm />
+        <Palette />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("combobox", { name: "Name" }));
+    await waitFor(() => expect(resolver.resolve).toHaveBeenCalledTimes(1));
+    resolver.resolve.mockClear();
+    act(() => useBridge.getState().setPaletteOpen(true));
+    await user.type(await screen.findByRole("textbox", { name: "Search commands" }), "group list");
+    expect(await screen.findByRole("option", { selected: true })).toHaveTextContent("az group list");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(useBridge.getState().command?.id).toBe("az group list"));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Name" })).toHaveFocus());
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(screen.getByRole("combobox", { name: "Name" })).toHaveFocus();
+    expect(resolver.resolve).not.toHaveBeenCalled();
+  } finally {
+    resolver.on = false;
   }
 });

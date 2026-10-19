@@ -22,6 +22,8 @@ const pairs: [string, string][] = [
   ["text-faint", "bg-raised"], ["text-muted", "bg-raised"], ["text", "bg-sunken"],
   ["accent-text", "bg-sunken"], ["on-accent", "accent"], ["danger", "danger-bg"], ["on-danger", "danger"],
   ["warn", "chrome"], ["text-muted", "chrome"],
+  // The resolver popup: options on bg-raised, a highlighted option on bg-line (--border), the inline error and Retry.
+  ["text", "bg-raised"], ["text", "border"], ["text-muted", "border"], ["danger", "bg"], ["accent-text", "bg"],
 ];
 
 test.each(pairs)("%s on %s meets WCAG AA (4.5:1)", (fg, bg) => {

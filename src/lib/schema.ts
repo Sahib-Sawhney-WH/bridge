@@ -80,3 +80,7 @@ export type ContextPatch = { name?: string; production?: boolean; pacProfile?: s
 export type SwitchResult = { context: Context; pacProfileMissing: string | null };
 export type Gate = { kind: "none" } | { kind: "repeat" } | { kind: "typeName"; expected: string; hint: string };
 export type EnvironmentType = "production" | "sandbox" | "developer" | "trial" | "default";
+// Mirror of src-tauri/src/resolvers (ResolverOption, ResolveResult).
+export type ResolverOption = { value: string; label?: string };
+/** `error` is plain, redacted text shown after "Couldn't load: ". */
+export type ResolveResult = { options: ResolverOption[]; error?: string };
