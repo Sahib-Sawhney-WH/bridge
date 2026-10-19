@@ -1,4 +1,5 @@
 import { useBridge } from "../../lib/store";
+import { useResults } from "../results/store";
 import { handleRunExit, runInTerminal } from "./runInTerminal";
 import { terminalBus } from "./terminalBus";
 
@@ -39,4 +40,13 @@ test("a passed confirmation reaches ipc.runCommand", async () => {
   vi.spyOn(terminalBus, "size").mockReturnValue({ cols: 80, rows: 24 });
   await runInTerminal(["az", "group", "delete"], "az group delete", { commandId: "az group delete", confirmation: "my-rg" });
   expect(runCommand).toHaveBeenCalledWith(expect.any(String), "az group delete", ["az", "group", "delete"], 80, 24, "my-rg");
+});
+
+test("starting a run clears the previous table", async () => {
+  vi.spyOn(terminalBus, "write").mockImplementation(() => {});
+  vi.spyOn(terminalBus, "size").mockReturnValue({ cols: 80, rows: 24 });
+  useResults.setState({ result: { runId: "old", columns: ["a"], rows: [] }, tab: "table" });
+  await runInTerminal(["az", "group", "list"], "az group list", { commandId: "az group list" });
+  expect(useResults.getState().result).toBeNull();
+  expect(useResults.getState().tab).toBe("terminal");
 });

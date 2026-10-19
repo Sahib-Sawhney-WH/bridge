@@ -8,6 +8,8 @@ import { runCurrentCommand } from "./features/form/CommandForm";
 import { FormPane } from "./features/form/FormPane";
 import { events } from "./lib/ipc";
 import { useBridge } from "./lib/store";
+import { appendOutput, finishCapture } from "./features/results/capture";
+import { useResults } from "./features/results/store";
 import { handleRunExit } from "./features/terminal/runInTerminal";
 import { TerminalPane } from "./features/terminal/TerminalPane";
 import { terminalBus } from "./features/terminal/terminalBus";
@@ -25,6 +27,7 @@ export function App() {
         useBridge.getState().setPaletteOpen(true);
       } else if (e.key === "`") {
         e.preventDefault();
+        useResults.getState().setTab("terminal");
         terminalBus.focus();
       } else if (e.key === "Enter") {
         e.preventDefault();
@@ -38,7 +41,10 @@ export function App() {
 
   useEffect(() => {
     const subs = [
+      events.onRunOutput((p) => appendOutput(p.runId, p.data)),
       events.onRunExit((p) => {
+        // Parsed first, so the Table tab and "Done" appear together.
+        finishCapture(p.runId, p.code);
         handleRunExit(p.runId, p.code, p.durationMs);
         void queryClient.invalidateQueries({ queryKey: ["history"] });
         // Any run may have changed where Bridge points (az account set, pac auth select, ...).
@@ -50,6 +56,8 @@ export function App() {
       }),
       // Also fires when deleting the active context falls back to Default.
       events.onContextSwitched(() => {
+        // The table showed the previous tenant's output.
+        useResults.getState().clear();
         void queryClient.invalidateQueries({ queryKey: ["context"] });
         void queryClient.invalidateQueries({ queryKey: ["activeContext"] });
       }),

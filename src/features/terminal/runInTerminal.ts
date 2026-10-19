@@ -1,5 +1,6 @@
 import { ipc } from "../../lib/ipc";
 import { useBridge } from "../../lib/store";
+import { discardCapture, startCapture } from "../results/capture";
 import { terminalBus } from "./terminalBus";
 
 const afterExit = new Map<string, () => void>();
@@ -22,10 +23,13 @@ export async function runInTerminal(
   state.startRun({ runId, display, commandId: opts.commandId ?? null, startedAt: Date.now(), status: "running" });
   terminalBus.write(`\r\n${ACCENT}›${RESET} ${display}\r\n`);
   const { cols, rows } = terminalBus.size();
+  // Before the IPC call: output events can arrive before runCommand resolves.
+  startCapture(runId, argv, cols, opts.commandId != null);
   try {
     await ipc.runCommand(runId, opts.commandId ?? null, argv, cols, rows, opts.confirmation ?? null);
   } catch (err) {
     afterExit.delete(runId);
+    discardCapture(runId);
     const message = String(err);
     useBridge.getState().failRun(runId, message);
     terminalBus.write(`${RED}${message}${RESET}\r\n`);
