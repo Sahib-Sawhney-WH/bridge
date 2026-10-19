@@ -130,7 +130,10 @@ export function Palette() {
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && e.altKey) {
+    if (e.key.toLowerCase() === "o" && e.ctrlKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      if (mode === "runbooks") void importFile();
+    } else if (e.key === "Enter" && e.altKey) {
       e.preventDefault();
       if (mode === "history") capture(items[active]);
     } else if (e.key === "ArrowDown") {
@@ -188,7 +191,7 @@ export function Palette() {
               placeholder={mode === "history" ? "Search what you've run" : mode === "runbooks" ? "Search runbooks" : "What do you want to do?"}
               aria-label={mode === "history" ? "Search history" : mode === "runbooks" ? "Search runbooks" : "Search commands"}
               aria-controls="palette-results"
-              aria-keyshortcuts={mode === "history" ? "Alt+Enter" : undefined}
+              aria-keyshortcuts={mode === "history" ? "Alt+Enter" : mode === "runbooks" ? "Control+O" : undefined}
               aria-activedescendant={items.length ? `palette-item-${active}` : undefined}
               className="h-12 flex-1 bg-transparent text-[14px] text-fg outline-none placeholder:text-faint"
             />
@@ -292,6 +295,7 @@ export function Palette() {
                   <DownloadSimple size={14} weight="regular" aria-hidden />
                   Import…
                 </button>
+                <span>Ctrl+O imports</span>
                 {skipped.length > 0 && (
                   <span title={skipped.slice(0, 20).join("\n")}>{skipped.length === 1 ? "1 file skipped" : `${skipped.length} files skipped`}</span>
                 )}

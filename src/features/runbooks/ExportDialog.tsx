@@ -100,12 +100,12 @@ export function ExportDialog({ slug, name, modified, open, onClose }: Props) {
                   </ul>
                 </div>
               )}
-              {refusal && (
-                <p role="alert" className="text-[12px] text-danger">
-                  {refusal}
-                </p>
-              )}
             </div>
+            {refusal && (
+              <p role="alert" className="text-[12px] text-danger">
+                {refusal}
+              </p>
+            )}
             {!refusal && (
               <pre aria-label="Script preview" tabIndex={0} className="max-h-[44vh] overflow-auto rounded-ctl border border-line bg-sunken p-3 font-mono text-[12px] leading-relaxed text-fg">
                 {preview.data?.text ?? (preview.isPending ? "Building the preview…" : "")}
@@ -113,7 +113,7 @@ export function ExportDialog({ slug, name, modified, open, onClose }: Props) {
             )}
             {ci && !refusal && (
               <p className="text-[12px] text-muted">
-                Values reach the script only through environment variables named RB_ plus the variable name. For a secret, add a repository secret named RB_VALUE, using your variable's name in place of VALUE.
+                Values reach the script only through environment variables named RB_ plus the variable name in capitals. For a secret, add {target === "gitHubActions" ? "a repository secret" : "a secret pipeline variable"} with that name, for example RB_VALUE for a variable called value.
               </p>
             )}
             <p aria-live="polite" className="text-[12px] text-fg empty:hidden">

@@ -287,3 +287,24 @@ test("a failed import shows its reason in the footer", async () => {
     rb.imp.mockReset();
   }
 });
+
+test("Ctrl+O in the Runbooks tab imports, and the input announces it", async () => {
+  rb.imp.mockResolvedValue(loadedSecrets([]));
+  try {
+    useRunbook.setState({ open: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    expect(await screen.findByRole("textbox", { name: "Search commands" })).not.toHaveAttribute("aria-keyshortcuts");
+    await user.click(screen.getByRole("tab", { name: "runbooks" }));
+    const input = screen.getByRole("textbox", { name: "Search runbooks" });
+    expect(input).toHaveAttribute("aria-keyshortcuts", "Control+O");
+    expect(screen.getByText("Ctrl+O imports")).toBeInTheDocument();
+    input.focus();
+    await user.keyboard("{Control>}o{/Control}");
+    await waitFor(() => expect(rb.imp).toHaveBeenCalledTimes(1));
+  } finally {
+    rb.imp.mockReset();
+    useRunbook.getState().closeRunbook();
+  }
+});

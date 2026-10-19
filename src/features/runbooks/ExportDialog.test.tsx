@@ -81,15 +81,27 @@ test("export previews each target and refuses unsafe ones", async () => {
     expect(m.exportRunbook).toHaveBeenLastCalledWith("rotate", target);
   }
   await userEvent.click(within(dialog).getByRole("radio", { name: "GitHub Actions (.yml)" }));
-  expect(await within(dialog).findByRole("alert")).toHaveTextContent(REFUSAL);
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert).toHaveTextContent(REFUSAL);
+  // Announced once: the alert is not inside an aria-live region.
+  expect(alert.closest("[aria-live]")).toBeNull();
   expect(within(dialog).queryByLabelText("Script preview")).not.toBeInTheDocument();
   expect(within(dialog).getByRole("button", { name: "Save…" })).toBeDisabled();
 });
 
-test("CI targets explain RB_ names", async () => {
+test("CI targets explain RB_ names, worded for each target", async () => {
   const dialog = await openExport();
   await userEvent.click(within(dialog).getByRole("radio", { name: "Azure DevOps (.yml)" }));
-  expect(await within(dialog).findByText(/repository secret named RB_VALUE/)).toBeInTheDocument();
+  const note = await within(dialog).findByText(/RB_ plus the variable name in capitals/);
+  expect(note).toHaveTextContent("a secret pipeline variable with that name, for example RB_VALUE");
+  expect(note).not.toHaveTextContent("repository secret");
+});
+
+test("the GitHub note says repository secret", async () => {
+  m.exportRunbook.mockImplementation(() => Promise.resolve({ text: "# ok", warnings: [] }));
+  const dialog = await openExport();
+  await userEvent.click(within(dialog).getByRole("radio", { name: "GitHub Actions (.yml)" }));
+  expect(await within(dialog).findByText(/a repository secret with that name/)).toBeInTheDocument();
 });
 
 test("the export preview never contains a typed secret", async () => {
