@@ -15,6 +15,12 @@ export type KeepTarget = { step: number; field?: string; rows?: number; runId?: 
 /** Run all's progress (ruling 19). `message` is set once it ends; until then it is active. */
 export type RunAllState = { step: number; stopping: boolean; message: string | null };
 
+/** How one item of a "for each" loop went. */
+export type ItemResult = "waiting" | "running" | "done" | "failed";
+
+/** A "for each" step's last loop: its items (values, memory only), each item's result, and why it stopped early. */
+export type LoopState = { items: string[]; results: ItemResult[]; note: string | null };
+
 type RunbookState = {
   /** A captured step waiting for the user to pick a runbook. Holds placeholders, never secret values. */
   pending: Capture | null;
@@ -32,6 +38,14 @@ type RunbookState = {
   setStepNote: (index: number, note: string | null) => void;
   keepRequest: KeepTarget | null;
   requestKeep: (target: KeepTarget | null) => void;
+  /** Each "for each" step's last loop, keyed by step index. */
+  loops: Record<number, LoopState>;
+  setLoop: (index: number, loop: LoopState | null) => void;
+  /** Sets one item's result of step `index`'s loop. */
+  setItemResult: (index: number, item: number, result: ItemResult) => void;
+  /** "Stop after this item": the running loop checks it once the current item exits. */
+  loopStop: boolean;
+  stopLoop: () => void;
   /** Null when run all has not run since the runbook opened. */
   runAllState: RunAllState | null;
   setRunAllState: (state: RunAllState | null) => void;
@@ -89,6 +103,24 @@ export const useRunbook = create<RunbookState>((set, get) => ({
     }),
   keepRequest: null,
   requestKeep: (keepRequest) => set({ keepRequest }),
+  loops: {},
+  setLoop: (index, loop) =>
+    set((s) => {
+      const next = { ...s.loops };
+      if (loop === null) delete next[index];
+      else next[index] = loop;
+      return { loops: next };
+    }),
+  setItemResult: (index, item, result) =>
+    set((s) => {
+      const loop = s.loops[index];
+      if (!loop || item < 0 || item >= loop.results.length) return s;
+      const results = loop.results.slice();
+      results[item] = result;
+      return { loops: { ...s.loops, [index]: { ...loop, results } } };
+    }),
+  loopStop: false,
+  stopLoop: () => set({ loopStop: true }),
   runAllState: null,
   setRunAllState: (runAllState) => set({ runAllState }),
   saveError: null,
@@ -104,9 +136,10 @@ export const useRunbook = create<RunbookState>((set, get) => ({
     for (const [name, def] of Object.entries(loaded.runbook.variables)) {
       if (!def.secret && def.default !== undefined) values[name] = def.default;
     }
-    set({ open: loaded, values, stepStatus: {}, stepNote: {}, keepRequest: null, runAllState: null, saveError: null });
+    set({ open: loaded, values, stepStatus: {}, stepNote: {}, keepRequest: null, loops: {}, loopStop: false, runAllState: null, saveError: null });
   },
-  closeRunbook: () => set({ open: null, values: {}, stepStatus: {}, stepNote: {}, keepRequest: null, runAllState: null, saveError: null }),
+  closeRunbook: () =>
+    set({ open: null, values: {}, stepStatus: {}, stepNote: {}, keepRequest: null, loops: {}, loopStop: false, runAllState: null, saveError: null }),
 
   applyEdit: (change, opts) => {
     const mine = epoch;
@@ -124,10 +157,15 @@ export const useRunbook = create<RunbookState>((set, get) => ({
         const saved = await ipc.saveRunbook(current.slug, next, current.modified);
         if (!stillOpen()) return;
         if (opts?.structural) {
-          // A running step keeps its label: its run clears or replaces it when it ends. Notes and a keep request
-          // (both keyed by index) go with the labels.
+          // A running step keeps its label: its run clears or replaces it when it ends. Notes, loop results
+          // and a keep request (all keyed by index) go with the labels; a running loop keeps its own.
           const running = Object.entries(get().stepStatus).filter(([, st]) => st === "running");
-          set({ open: saved, saveError: null, stepStatus: Object.fromEntries(running), stepNote: {}, keepRequest: null });
+          const loops: Record<number, LoopState> = {};
+          for (const [i] of running) {
+            const loop = get().loops[Number(i)];
+            if (loop) loops[Number(i)] = loop;
+          }
+          set({ open: saved, saveError: null, stepStatus: Object.fromEntries(running), stepNote: {}, loops, keepRequest: null });
         } else {
           set({ open: saved, saveError: null });
         }

@@ -1,13 +1,30 @@
 import { type BuiltCommand, formatForDisplay } from "../../lib/argv";
 import { ipc } from "../../lib/ipc";
 import type { Gate, RunbookTag } from "../../lib/schema";
-import { useBridge } from "../../lib/store";
+import { type OnStart, useBridge } from "../../lib/store";
 import type { RunSource } from "../results/table";
 import { runInTerminal } from "../terminal/runInTerminal";
 
 const REPEAT_MS = 5000;
 
-export type GateOutcome = "started" | "notStarted" | "repeat" | "typeName" | "stale" | { error: string };
+/** "uncovered": a covered run whose gate is above the level the user confirmed. Nothing ran. */
+export type GateOutcome = "started" | "notStarted" | "repeat" | "typeName" | "stale" | "uncovered" | { error: string };
+
+export type GateLevel = Gate["kind"];
+
+/** typeName > repeat > none. */
+const RANK: Record<GateLevel, number> = { none: 0, repeat: 1, typeName: 2 };
+
+/** The stronger of two gates (the first on a tie). */
+export function strongerGate(a: Gate, b: Gate): Gate {
+  return RANK[b.kind] > RANK[a.kind] ? b : a;
+}
+
+/**
+ * What one confirmation (a loop's) already covers: gates up to `level`, in the context it was given in.
+ * `none` covers nothing that asks, so an unconfirmed loop never runs an item that needs confirmation.
+ */
+export type Covered = { level: GateLevel; contextId: string | null };
 
 export type GateRequest = {
   built: BuiltCommand;
@@ -19,21 +36,27 @@ export type GateRequest = {
   /** Set for a runbook step: carried into the results capture. */
   source?: RunSource;
   /** Called only when the process is about to start (now, or later from the PROD confirm). */
-  onStart?: () => void;
+  onStart?: OnStart;
   /** Default true. False returns `repeat`/`typeName` to the caller without opening a confirm. */
   armConfirm?: boolean;
+  /**
+   * Set by a loop. A gate at or below `level` runs at once (a `typeName` gate passes its own expected
+   * name, which the loop's confirmation covered); a higher one returns "uncovered", another context "stale".
+   */
+  covered?: Covered;
 };
 
 /** The shared run gate: ask the backend what confirmation this argv needs, then run it or arm the confirm. */
 export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
-  const { built, commandId, runbook, isCurrent, afterExit, source, onStart, armConfirm = true } = req;
+  const { built, commandId, runbook, isCurrent, afterExit, source, onStart, armConfirm = true, covered } = req;
   const display = formatForDisplay(built);
   const same = (a: string[]) => a.length === built.argv.length && a.every((x, i) => x === built.argv[i]);
   const live = useBridge.getState().confirm;
+  const go = (confirmation?: string) => start(built.argv, display, commandId, afterExit, runbook, source, onStart, confirmation);
   // Run-all (armConfirm false) always asks the gate and never touches confirm.
-  if (armConfirm && live?.kind === "repeat" && same(live.argv) && Date.now() < live.until) {
+  if (armConfirm && !covered && live?.kind === "repeat" && same(live.argv) && Date.now() < live.until) {
     useBridge.getState().setConfirm(null);
-    return start(built.argv, display, commandId, afterExit, runbook, source, onStart);
+    return go();
   }
   let gate: Gate;
   try {
@@ -44,6 +67,12 @@ export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
   // The check is async: never run something the preview no longer shows.
   const now = useBridge.getState();
   if (now.paletteOpen || now.modalOpen || !isCurrent()) return "stale";
+  if (covered) {
+    // The confirmation covered one context: a switch during the gate (to PROD, say) is never carried over.
+    if ((now.activeContext?.id ?? null) !== covered.contextId) return "stale";
+    if (RANK[gate.kind] > RANK[covered.level]) return "uncovered";
+    return go(gate.kind === "typeName" ? gate.expected : undefined);
+  }
   if (gate.kind === "repeat") {
     if (armConfirm) now.setConfirm({ kind: "repeat", argv: built.argv, until: Date.now() + REPEAT_MS, runbook });
     return "repeat";
@@ -54,7 +83,7 @@ export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
     }
     return "typeName";
   }
-  return start(built.argv, display, commandId, afterExit, runbook, source, onStart);
+  return go();
 }
 
 async function start(
@@ -64,8 +93,9 @@ async function start(
   afterExit: GateRequest["afterExit"],
   runbook: RunbookTag | undefined,
   source: RunSource | undefined,
-  onStart: (() => void) | undefined,
+  onStart: OnStart | undefined,
+  confirmation: string | undefined,
 ): Promise<GateOutcome> {
-  const ok = await runInTerminal(argv, display, { commandId, afterExit, runbook, source, onStart });
+  const ok = await runInTerminal(argv, display, { commandId, afterExit, runbook, source, onStart, confirmation });
   return ok ? "started" : "notStarted";
 }

@@ -116,6 +116,41 @@ test("armConfirm: false still runs when the gate is clear", async () => {
   expect(await gateAndRun({ ...req, armConfirm: false })).toBe("started");
 });
 
+const ctxA = { id: "a", name: "A", production: true, azConfigDir: null, pacProfile: null, pacEnvironment: null, createdAt: 0 };
+
+test("a covered run starts at once and passes the expected name", async () => {
+  useBridge.setState({ activeContext: ctxA });
+  gate = { kind: "typeName", expected: "rg-x", hint: "--name" };
+  const covered = { level: "typeName" as const, contextId: "a" };
+  expect(await gateAndRun({ ...req, armConfirm: false, covered })).toBe("started");
+  expect(runInTerminal).toHaveBeenLastCalledWith(built.argv, expect.any(String), expect.objectContaining({ confirmation: "rg-x" }));
+  gate = { kind: "repeat" };
+  expect(await gateAndRun({ ...req, armConfirm: false, covered: { level: "repeat", contextId: "a" } })).toBe("started");
+  expect(runInTerminal.mock.lastCall?.[2]).not.toHaveProperty("confirmation", expect.anything());
+  expect(useBridge.getState().confirm).toBeNull();
+  expect(runInTerminal).toHaveBeenCalledTimes(2);
+});
+
+test("a covered run never goes above the confirmed level", async () => {
+  useBridge.setState({ activeContext: ctxA });
+  gate = { kind: "typeName", expected: "rg-x", hint: "--name" };
+  expect(await gateAndRun({ ...req, armConfirm: false, covered: { level: "repeat", contextId: "a" } })).toBe("uncovered");
+  gate = { kind: "repeat" };
+  expect(await gateAndRun({ ...req, armConfirm: false, covered: { level: "none", contextId: "a" } })).toBe("uncovered");
+  expect(runInTerminal).not.toHaveBeenCalled();
+  expect(useBridge.getState().confirm).toBeNull();
+});
+
+test("a covered run in another context is stale", async () => {
+  useBridge.setState({ activeContext: ctxA });
+  runGate.mockImplementationOnce(() => {
+    useBridge.setState({ activeContext: { ...ctxA, id: "b" } });
+    return Promise.resolve({ kind: "none" });
+  });
+  expect(await gateAndRun({ ...req, armConfirm: false, covered: { level: "typeName", contextId: "a" } })).toBe("stale");
+  expect(runInTerminal).not.toHaveBeenCalled();
+});
+
 test("typeName keeps afterExit for the confirmed run", async () => {
   gate = { kind: "typeName", expected: "rg-x", hint: "--name" };
   const afterExit = vi.fn();

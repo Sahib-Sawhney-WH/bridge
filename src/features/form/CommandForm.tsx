@@ -35,8 +35,8 @@ export async function runCurrentCommand(): Promise<void> {
   if (!command || paletteOpen || modalOpen || run?.status === "running") return;
   // An open runbook covers the form, so its command is out of sight.
   if (useRunbook.getState().open) return;
-  // The PROD dialog is open: only its own Run button may start this run.
-  if (confirm?.kind === "typeName") return;
+  // A PROD or loop dialog is open: only its own Run button may start a run.
+  if (confirm?.kind === "typeName" || confirm?.kind === "loop") return;
   if (Object.keys(validate(command, values)).length) return;
   dismissErrors();
   const built = buildCommand(command, values, { asTable });

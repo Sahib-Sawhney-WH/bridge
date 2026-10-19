@@ -1,12 +1,13 @@
 import groups from "../../../tests/fixtures/resolvers/az-group-list.json";
 import create from "../../../tests/fixtures/runbooks/outputs/pac-admin-create.json";
 import sp from "../../../tests/fixtures/runbooks/outputs/az-ad-sp-create-for-rbac.json";
+import members from "../../../tests/fixtures/runbooks/outputs/az-ad-group-member-list.json";
 import type { Gate, LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { appendOutput, finishCapture } from "../results/capture";
 import { handleRunExit, runInTerminal } from "../terminal/runInTerminal";
 import { runAllBlocked } from "./RunAllDialog";
-import { CHANGED_DURING_RUN, lowerFirst, runAll, runStep, stopRunAll } from "./run";
+import { CHANGED_DURING_RUN, LOOP_RUNNING, lowerFirst, runAll, runStep, stopRunAll } from "./run";
 import { useRunbook } from "./store";
 
 let gates: Gate[] = [];
@@ -72,7 +73,7 @@ beforeEach(() => {
   m.startCapture.mockClear();
   useBridge.setState(useBridge.getInitialState());
   useBridge.setState({ activeContext: ctx("a") });
-  useRunbook.setState({ open: loaded(), values: { vault: "kv1", value: "hunter2" }, stepStatus: {}, stepNote: {}, runAllState: null, saveError: null });
+  useRunbook.setState({ open: loaded(), values: { vault: "kv1", value: "hunter2" }, stepStatus: {}, stepNote: {}, loops: {}, loopStop: false, runAllState: null, saveError: null });
 });
 
 test("a step runs its substituted argv with the runbook tag", async () => {
@@ -412,7 +413,11 @@ test("a step's run tells the capture which secret fields it keeps", async () => 
 test("a loop step's run is not keepable", async () => {
   useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e", members: "a@x" } });
   await runStep(2);
+  await vi.waitFor(() => expect(m.startCapture).toHaveBeenCalledTimes(1));
   expect(m.startCapture.mock.calls[0]?.[4]).toEqual({ slug: "setup", step: 2, secretFields: [], keepable: false });
+  // The loop's only item ends, so no loop outlives this test.
+  await exitWith(1, 0);
+  await vi.waitFor(() => expect(useRunbook.getState().stepStatus[2]).toBe("done"));
 });
 
 test("lowerFirst lowercases only the first letter", () => {
@@ -480,4 +485,253 @@ test("a keep never applies to a file that changed while the step ran", async () 
   expect(values().env).toBeUndefined();
   expect(useRunbook.getState().stepStatus[0]).toBe("attention");
   expect(useRunbook.getState().stepNote[0]).toBe(CHANGED_DURING_RUN);
+});
+
+test("a run the backend refuses keeps the step's old kept values", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: "old" }, stepNote: { 0: "n" } });
+  m.runCommand.mockRejectedValueOnce("Bridge is installing an update.");
+  expect(await runStep(0)).toBe("notStarted");
+  expect(values().env).toBe("old");
+  expect(useRunbook.getState().stepNote[0]).toBe("n");
+});
+
+// "For each" loops (Task 9).
+
+const MEMBERS = "avery@fabrikam.example\ncasey@fail.example\nrowan@fabrikam.example";
+const ITEMS = MEMBERS.split("\n");
+const userOf = (argv: string[]) => argv[argv.indexOf("--user") + 1]!;
+const loopOf = (i: number) => useRunbook.getState().loops[i];
+const statusOf = (i: number) => useRunbook.getState().stepStatus[i];
+const noteOf = (i: number) => useRunbook.getState().stepNote[i];
+/** Gates by argv: `pick` sees each argv (the loop gate and each item's own gate alike). */
+const gateBy = (pick: (argv: string[]) => Gate) => m.runGate.mockImplementation((_id: unknown, argv: string[]) => Promise.resolve(pick(argv)));
+const isAssign = (argv: string[]) => argv.includes("assign-user");
+
+function loopConfirm() {
+  const c = useBridge.getState().confirm;
+  if (c?.kind !== "loop") throw new Error("no loop confirm");
+  return c;
+}
+
+test("a loop runs every item in order and keeps going past a failure", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  expect(await runStep(2)).toBe("started");
+  await exitWith(1, 0);
+  await exitWith(2, 1);
+  await exitWith(3, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("failed"));
+  expect([0, 1, 2].map((n) => userOf(argvOf(n)))).toEqual(ITEMS);
+  expect(loopOf(2)).toEqual({ items: ITEMS, results: ["done", "failed", "done"], note: null });
+  expect(m.runCommand.mock.calls.map((c) => c[6])).toEqual([1, 2, 3].map((item) => ({ name: SETUP.name, step: 3, item })));
+  // Every item's run goes through its own gate, after the loop's gate over every item.
+  expect(m.runGate.mock.calls.filter((c) => isAssign(c[1] as string[]))).toHaveLength(6);
+});
+
+test("an item that can't be substituted fails and the loop goes on", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: "a@x\n-bad\nb@x" } });
+  expect(await runStep(2)).toBe("started");
+  await exitWith(1, 0);
+  await exitWith(2, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("failed"));
+  expect(loopOf(2)?.results).toEqual(["done", "failed", "done"]);
+  expect(m.runCommand).toHaveBeenCalledTimes(2);
+});
+
+test("a loop with no items asks for them", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: " \r\n " } });
+  expect(await runStep(2)).toEqual({ error: "Fill in Team members." });
+  expect(m.runGate).not.toHaveBeenCalled();
+});
+
+test("run all stops after a loop with failures unless stopOnFailure is false", async () => {
+  const go = async (rb: RunbookFile) => {
+    m.runCommand.mockClear();
+    useRunbook.setState({ open: loadedAs(rb), values: { name: "x", group: "g" }, stepStatus: {}, runAllState: null });
+    const done = runAll();
+    await exitWith(1, 0, create);
+    await exitWith(2, 0, members);
+    await exitWith(3, 0);
+    await exitWith(4, 1);
+    await exitWith(5, 0);
+    await done;
+    expect([2, 3, 4].map((n) => userOf(argvOf(n)))).toEqual(ITEMS);
+  };
+  const { stopOnFailure: _, ...strict } = SETUP.steps[2]!;
+  await go({ ...SETUP, steps: [SETUP.steps[0]!, SETUP.steps[1]!, strict] });
+  expect(message()).toBe("Run all stopped after step 3: 1 of 3 items failed.");
+  await go(SETUP);
+  expect(message()).toBe("Run all finished. All 3 steps ran. Step 3: 1 of 3 items failed.");
+});
+
+test("a high-risk loop asks once and lists every item", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  gateBy((argv) => (isAssign(argv) ? { kind: "repeat" } : { kind: "none" }));
+  expect(await runStep(2)).toBe("confirmLoop");
+  const c = loopConfirm();
+  expect(c.production).toBe(false);
+  expect(c.count).toBe(3);
+  expect(c.title).toBe("Run step 3 once for each of 3 items");
+  expect(c.displays).toHaveLength(3);
+  expect(c.displays[1]).toContain("casey@fail.example");
+  expect(m.runCommand).not.toHaveBeenCalled();
+  expect(m.runGate).toHaveBeenCalledTimes(3);
+
+  useBridge.getState().setConfirm(null);
+  c.onConfirm();
+  await exitWith(1, 0);
+  await exitWith(2, 0);
+  await exitWith(3, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("done"));
+  expect(m.runGate).toHaveBeenCalledTimes(6);
+  expect(m.runCommand.mock.calls.map((call) => call[5])).toEqual([null, null, null]);
+  expect(useBridge.getState().confirm).toBeNull();
+});
+
+test("the loop gate is the riskiest item's, not the first's", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  gateBy((argv) => (userOf(argv) === "rowan@fabrikam.example" ? { kind: "repeat" } : { kind: "none" }));
+  expect(await runStep(2)).toBe("confirmLoop");
+  expect(loopConfirm().count).toBe(3);
+  expect(m.runCommand).not.toHaveBeenCalled();
+});
+
+test("a loop step's secret variables stay masked in the confirm", async () => {
+  const rb: RunbookFile = {
+    ...SETUP,
+    variables: { ...SETUP.variables, pw: { label: "Password", secret: true } },
+    steps: [SETUP.steps[0]!, SETUP.steps[1]!, { ...SETUP.steps[2]!, argv: [...SETUP.steps[2]!.argv, "--password", "${pw}"] }],
+  };
+  useRunbook.setState({ open: loadedAs(rb), values: { env: "e1", members: MEMBERS, pw: "hunter2" } });
+  gateBy(() => ({ kind: "repeat" }));
+  await runStep(2);
+  expect(loopConfirm().displays.join(" ")).not.toContain("hunter2");
+});
+
+test("in PROD each covered run passes its own expected name", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  const names: Record<string, string> = { "avery@fabrikam.example": "u1", "casey@fail.example": "u2", "rowan@fabrikam.example": "u3" };
+  gateBy((argv) => ({ kind: "typeName", expected: names[userOf(argv)]!, hint: "--user" }));
+  expect(await runStep(2)).toBe("confirmLoop");
+  const c = loopConfirm();
+  expect(c.production).toBe(true);
+  useBridge.getState().setConfirm(null);
+  c.onConfirm();
+  await exitWith(1, 0);
+  await exitWith(2, 0);
+  await exitWith(3, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("done"));
+  expect(m.runCommand.mock.calls.map((call) => call[5])).toEqual(["u1", "u2", "u3"]);
+});
+
+test("a covered loop stops when an item's risk is above what was confirmed", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  let confirmed = false;
+  gateBy((argv) => (confirmed && userOf(argv) === "casey@fail.example" ? { kind: "typeName", expected: "c", hint: "--user" } : { kind: "repeat" }));
+  await runStep(2);
+  const c = loopConfirm();
+  useBridge.getState().setConfirm(null);
+  confirmed = true;
+  c.onConfirm();
+  await exitWith(1, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("attention"));
+  expect(m.runCommand).toHaveBeenCalledTimes(1);
+  expect(noteOf(2)).toBe("Stopped before item 2: the risk changed.");
+  expect(loopOf(2)?.results).toEqual(["done", "waiting", "waiting"]);
+});
+
+test("an unconfirmed loop never runs an item that needs confirmation", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  let gated = 0;
+  gateBy((argv) => (isAssign(argv) && ++gated === 5 ? { kind: "repeat" } : { kind: "none" }));
+  expect(await runStep(2)).toBe("started");
+  await exitWith(1, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("attention"));
+  expect(m.runCommand).toHaveBeenCalledTimes(1);
+  expect(noteOf(2)).toBe("Stopped before item 2: the risk changed.");
+  expect(useBridge.getState().confirm).toBeNull();
+});
+
+test("Stop after this item stops a loop", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  await runStep(2);
+  await vi.waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(1));
+  useRunbook.getState().stopLoop();
+  await exitWith(1, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("attention"));
+  expect(m.runCommand).toHaveBeenCalledTimes(1);
+  expect(noteOf(2)).toBe("Stopped after item 1 of 3.");
+  expect(loopOf(2)?.note).toBe("Stopped after item 1 of 3.");
+});
+
+test("Stop after this step stops run all's loop after the current item", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  const done = runAll();
+  await exitWith(1, 0, create);
+  await exitWith(2, 0, members);
+  await vi.waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(3));
+  stopRunAll();
+  await exitWith(3, 0);
+  await done;
+  expect(m.runCommand).toHaveBeenCalledTimes(3);
+  expect(message()).toBe("Run all stopped in step 3 after item 1 of 3.");
+});
+
+test("a context switch stops a confirmed loop before the next item", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  gateBy((argv) => (isAssign(argv) ? { kind: "repeat" } : { kind: "none" }));
+  await runStep(2);
+  const c = loopConfirm();
+  useBridge.getState().setConfirm(null);
+  c.onConfirm();
+  await vi.waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(1));
+  useBridge.setState({ activeContext: ctx("b") });
+  await exitWith(1, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("attention"));
+  expect(m.runCommand).toHaveBeenCalledTimes(1);
+  expect(noteOf(2)).toBe("Stopped before item 2: the context changed.");
+});
+
+test("a context switch while the loop confirm is open stops it before item 1", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  gateBy((argv) => (isAssign(argv) ? { kind: "repeat" } : { kind: "none" }));
+  await runStep(2);
+  const c = loopConfirm();
+  useBridge.setState({ activeContext: ctx("b") });
+  useBridge.getState().setConfirm(null);
+  c.onConfirm();
+  await vi.waitFor(() => expect(statusOf(2)).toBe("attention"));
+  expect(m.runCommand).not.toHaveBeenCalled();
+  expect(noteOf(2)).toBe("Stopped before item 1: the context changed.");
+});
+
+test("run all refuses a loop that needs confirmation", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  gateBy((argv) => (isAssign(argv) && userOf(argv) === "rowan@fabrikam.example" ? { kind: "repeat" } : { kind: "none" }));
+  const done = runAll();
+  await exitWith(1, 0, create);
+  await exitWith(2, 0, members);
+  await done;
+  expect(m.runCommand).toHaveBeenCalledTimes(2);
+  expect(message()).toBe("Run all stopped before step 3: this step needs confirmation. Run it on its own.");
+  expect(useBridge.getState().confirm).toBeNull();
+});
+
+test("no other run starts between a loop's items", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: "e1", members: MEMBERS } });
+  expect(await runStep(2)).toBe("started");
+  await exitWith(1, 0);
+  // Between items 1 and 2 nothing is running in the terminal.
+  expect(await runStep(2)).toEqual({ error: LOOP_RUNNING });
+  expect(await runStep(0)).toEqual({ error: LOOP_RUNNING });
+  await exitWith(2, 0);
+  await exitWith(3, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("done"));
+  expect(m.runCommand).toHaveBeenCalledTimes(3);
+  expect(await runStep(0)).toBe("started");
+});
+
+test("run all stops when a loop confirm is open", async () => {
+  useBridge.getState().setConfirm({ kind: "loop", production: false, title: "t", count: 1, displays: ["d"], onConfirm: () => {} });
+  await runAll();
+  expect(message()).toBe("Run all stopped before step 1: a dialog was open.");
 });

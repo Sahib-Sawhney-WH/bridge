@@ -1,6 +1,6 @@
 import { ipc } from "../../lib/ipc";
 import type { RunbookTag } from "../../lib/schema";
-import { useBridge } from "../../lib/store";
+import { type OnStart, useBridge } from "../../lib/store";
 import { discardCapture, startCapture } from "../results/capture";
 import type { RunSource } from "../results/table";
 import { terminalBus } from "./terminalBus";
@@ -22,13 +22,13 @@ export async function runInTerminal(
     confirmation?: string | null;
     runbook?: RunbookTag;
     source?: RunSource;
-    /** Called once the run is going ahead, before the capture starts and before any exit can arrive. */
-    onStart?: () => void;
+    /** Called once the run is going ahead, before the capture starts and before any exit can arrive. Its undo runs if the run is refused. */
+    onStart?: OnStart;
   } = {},
 ): Promise<boolean> {
   const state = useBridge.getState();
   if (state.run?.status === "running") return false;
-  opts.onStart?.();
+  const undo = opts.onStart?.();
   const runId = crypto.randomUUID();
   if (opts.afterExit) afterExit.set(runId, opts.afterExit);
   state.startRun({ runId, display, commandId: opts.commandId ?? null, startedAt: Date.now(), status: "running" });
@@ -42,6 +42,8 @@ export async function runInTerminal(
   } catch (err) {
     afterExit.delete(runId);
     discardCapture(runId);
+    // Refused or never spawned: nothing ran, so nothing it cleared on the way in may stay cleared.
+    if (typeof undo === "function") undo();
     const message = String(err);
     useBridge.getState().failRun(runId, message);
     terminalBus.write(`${RED}${message}${RESET}\r\n`);

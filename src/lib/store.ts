@@ -20,8 +20,25 @@ export type Confirm =
       /** Carried into the results capture when the confirmed run starts. */
       source?: RunSource;
       /** Called once the confirmed run is about to start (never when it is cancelled). */
-      onStart?: () => void;
+      onStart?: OnStart;
+    }
+  | {
+      /** One confirmation for a whole high-risk "for each" loop. In PROD the user types `count`. */
+      kind: "loop";
+      production: boolean;
+      title: string;
+      count: number;
+      /** Every item's masked preview, in order. */
+      displays: string[];
+      /** Runs the loop. The dialog clears the confirm first. */
+      onConfirm: () => void;
     };
+
+/**
+ * Called once a run is going ahead, before the process starts. It may return an undo, called when
+ * the backend then refuses the run or it can't spawn, so a run that never happened changes nothing.
+ */
+export type OnStart = () => (() => void) | void;
 
 export type RunState = {
   runId: string;

@@ -1,10 +1,11 @@
-import type { BuiltCommand } from "../../lib/argv";
-import type { LoadedRunbook, RunbookFile } from "../../lib/schema";
+import { type BuiltCommand, formatForDisplay } from "../../lib/argv";
+import { ipc } from "../../lib/ipc";
+import type { Gate, LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
-import { type GateOutcome, gateAndRun } from "../guardrails/gateAndRun";
+import { type Covered, type GateOutcome, gateAndRun, strongerGate } from "../guardrails/gateAndRun";
 import { hadJson, parsedFor } from "../results/capture";
 import type { RunSource } from "../results/table";
-import { extractList, extractOne, secretKeptFields } from "./keep";
+import { extractList, extractOne, listItems, secretKeptFields } from "./keep";
 import { ownVariable, stepBuilt, substitute } from "./placeholders";
 import { type RunAllState, useRunbook } from "./store";
 
@@ -73,13 +74,22 @@ function keepValues(rb: RunbookFile, keep: Record<string, string>, runId: string
 
 /**
  * The process is starting (never earlier: a cancelled confirm or a refused run keeps the old values).
- * The step's old kept values and its note go, so no later step uses a stale value.
+ * The step's old kept values and its note go, so no later step uses a stale value. Returns the undo
+ * for a run the backend then refuses: it puts back only what is still as this left it.
  */
-function clearKept(open: LoadedRunbook, i: number, keep: Record<string, string>) {
+function clearKept(open: LoadedRunbook, i: number, keep: Record<string, string>): (() => void) | undefined {
   const s = useRunbook.getState();
-  if (s.open?.slug !== open.slug) return;
+  if (s.open?.slug !== open.slug) return undefined;
+  const oldValues = Object.keys(keep).map((name) => [name, s.values[name]] as const);
+  const oldNote = s.stepNote[i];
   for (const name of Object.keys(keep)) s.setValue(name, "");
   s.setStepNote(i, null);
+  return () => {
+    const now = useRunbook.getState();
+    if (now.open?.slug !== open.slug) return;
+    for (const [name, old] of oldValues) if (old !== undefined && now.values[name] === "") now.setValue(name, old);
+    if (oldNote !== undefined && now.stepNote[i] === undefined) now.setStepNote(i, oldNote);
+  };
 }
 
 export const CHANGED_DURING_RUN = "The runbook changed while this step ran. Run it again to keep its values.";
@@ -133,12 +143,16 @@ async function start(open: LoadedRunbook, i: number, p: Prepared, armConfirm: bo
   return { outcome, exit };
 }
 
-/** A step's Run button. Never runs a step with an empty variable. */
-export async function runStep(i: number): Promise<GateOutcome | { error: string }> {
+/** A step's Run button. Never runs a step with an empty variable. A high-risk loop arms its confirm ("confirmLoop"). */
+export async function runStep(i: number): Promise<GateOutcome | "confirmLoop" | { error: string }> {
   const open = useRunbook.getState().open;
   if (!open) return { error: "This runbook is closed." };
   // A single run makes an old run-all message out of date.
+  // Between two items no command is running, so the terminal's own check can't hold this back.
+  if (loopActive) return { error: LOOP_RUNNING };
   if (!isRunAllActive()) useRunbook.getState().setRunAllState(null);
+  const forEach = open.runbook.steps[i]?.forEach;
+  if (forEach) return runLoopStep(open, i, forEach);
   const p = prepare(open, i);
   if ("error" in p) return p;
   const { outcome } = await start(open, i, p, true);
@@ -147,6 +161,193 @@ export async function runStep(i: number): Promise<GateOutcome | { error: string 
     useRunbook.getState().setStepStatus(i, null);
   }
   return outcome;
+}
+
+/** True from a loop's first item to its end. One loop at a time, and no other step runs in between its items. */
+let loopActive = false;
+export const LOOP_RUNNING = "A loop is running. Wait for it to finish, or stop it.";
+
+const items = (k: number) => `${k} ${k === 1 ? "item" : "items"}`;
+/** A reason as the end of a sentence. Never doubles the final full stop. */
+const sentence = (reason: string) => `${reason.replace(/\.$/, "")}.`;
+
+/** The first reason a run of `open` can't go on, or null. Run all asks before each step, a loop before each item. */
+function blockedReason(open: LoadedRunbook, contextId: string | null): string | null {
+  const bridge = useBridge.getState();
+  const dialog = bridge.confirm?.kind === "typeName" || bridge.confirm?.kind === "loop";
+  if (bridge.paletteOpen || bridge.modalOpen || dialog) return "a dialog was open";
+  if ((bridge.activeContext?.id ?? null) !== contextId) return "the context changed";
+  const now = useRunbook.getState().open;
+  if (!now || now.slug !== open.slug || now.modified !== open.modified) return "the runbook changed";
+  return null;
+}
+
+/** A loop ready to go: its items, each item's prepared run (or why its value can't be used), and the loop gate. */
+type LoopReady = { items: string[]; prepared: (Prepared | { error: string })[]; gate: Gate };
+
+/**
+ * Everything a loop needs before its first item. The loop gate is the strongest of every item's gate
+ * (ruling F1), so a riskier later item can't hide behind the first.
+ */
+async function loopReady(open: LoadedRunbook, i: number, forEach: string): Promise<LoopReady | { error: string }> {
+  const step = open.runbook.steps[i];
+  if (!step) return { error: "This step no longer exists." };
+  const values = useRunbook.getState().values;
+  const list = listItems(Object.hasOwn(values, forEach) ? (values[forEach] ?? "") : "");
+  if (list.length === 0) return { error: `Fill in ${ownVariable(open.runbook, forEach)?.label || forEach}.` };
+  // The other variables are checked once, for the whole loop. Each item's own value is checked at its turn.
+  const others = substitute(step, open.runbook, { ...values, [forEach]: "item" });
+  if ("error" in others) return others;
+  const prepared = list.map((item) => prepare(open, i, { [forEach]: item }));
+  let gate: Gate = { kind: "none" };
+  for (const p of prepared) {
+    if ("error" in p) continue;
+    try {
+      gate = strongerGate(gate, await ipc.runGate(p.commandId, p.built.argv));
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+    if (gate.kind === "typeName") break; // nothing is stronger
+  }
+  return { items: list, prepared, gate };
+}
+
+/** A "for each" step's Run button: one gate for the whole loop, and one confirmation when it is high risk. */
+async function runLoopStep(open: LoadedRunbook, i: number, forEach: string): Promise<GateOutcome | "confirmLoop" | { error: string }> {
+  // The context the user is looking at now: the loop's confirmation covers this one only.
+  const contextId = useBridge.getState().activeContext?.id ?? null;
+  const ready = await loopReady(open, i, forEach);
+  if ("error" in ready) return ready;
+  // The gates are async: never confirm or run something the previews no longer show.
+  const bridge = useBridge.getState();
+  const current = ready.prepared.every((p) => "error" in p || p.isCurrent());
+  if (bridge.paletteOpen || bridge.modalOpen || !current) return "stale";
+  const covered: Covered = { level: ready.gate.kind, contextId };
+  if (ready.gate.kind === "none") {
+    void runLoop(open, i, ready, { covered });
+    return "started";
+  }
+  const step = open.runbook.steps[i]!;
+  const values = useRunbook.getState().values;
+  bridge.setConfirm({
+    kind: "loop",
+    production: ready.gate.kind === "typeName",
+    title: `Run step ${i + 1} once for each of ${items(ready.items.length)}`,
+    count: ready.items.length,
+    // Built from the template with the item in place, so other secret variables stay masked.
+    displays: ready.items.map((item) => formatForDisplay(stepBuilt(step, open.runbook, { ...values, [forEach]: item }))),
+    onConfirm: () => void runLoop(open, i, ready, { covered }),
+  });
+  // A confirm is pending: no old Done or Failed may show for this step meanwhile.
+  if (useRunbook.getState().open?.slug === open.slug) useRunbook.getState().setStepStatus(i, null);
+  return "confirmLoop";
+}
+
+/** What a loop did. `failed` holds the failed items, in order. Item numbers are 1-based. */
+export type LoopSummary = { total: number; failed: string[]; stoppedAfter: number | null; interrupted: { before: number; reason: string } | null };
+
+/** Why an item that didn't start stopped the loop. */
+function notRunReason(outcome: Exclude<GateOutcome, "started">, open: LoadedRunbook, contextId: string | null): string {
+  if (outcome === "stale") return blockedReason(open, contextId) ?? "the runbook changed";
+  if (outcome === "uncovered" || outcome === "repeat" || outcome === "typeName") return "the risk changed";
+  if (outcome === "notStarted") return "it didn't start";
+  return outcome.error;
+}
+
+/**
+ * Runs step `i` once per item, one after another, each through the per-argv gate within what the loop's
+ * confirmation covers (ruling F2). A failed item doesn't stop the loop; a failed check before an item does.
+ * Items record their own results and history rows ("· item k"); the step's status is set once, at the end.
+ */
+async function runLoop(open: LoadedRunbook, i: number, ready: LoopReady, opts: { covered: Covered; extraCheck?: () => boolean }): Promise<LoopSummary> {
+  const total = ready.items.length;
+  // A second Run pressed during the gate or the confirm, once this one is already going.
+  if (loopActive) return { total, failed: [], stoppedAfter: null, interrupted: { before: 1, reason: LOOP_RUNNING } };
+  loopActive = true;
+  try {
+    return await loopItems(open, i, ready, opts);
+  } finally {
+    loopActive = false;
+  }
+}
+
+async function loopItems(open: LoadedRunbook, i: number, ready: LoopReady, opts: { covered: Covered; extraCheck?: () => boolean }): Promise<LoopSummary> {
+  const { items: list, prepared } = ready;
+  const total = list.length;
+  const contextId = opts.covered.contextId;
+  const mine = () => useRunbook.getState().open?.slug === open.slug;
+  const rb = useRunbook.getState();
+  rb.setLoop(i, { items: list, results: list.map(() => "waiting"), note: null });
+  useRunbook.setState({ loopStop: false });
+  rb.setStepNote(i, null);
+  rb.setStepStatus(i, "running");
+
+  const failed: string[] = [];
+  let stoppedAfter: number | null = null;
+  let interrupted: LoopSummary["interrupted"] = null;
+  const stopRequested = () => {
+    const s = useRunbook.getState();
+    return s.loopStop || (isRunAllActive() && s.runAllState?.stopping === true);
+  };
+
+  for (let k = 0; k < total; k++) {
+    const item = list[k]!;
+    const reason = blockedReason(open, contextId);
+    if (reason) {
+      interrupted = { before: k + 1, reason };
+      break;
+    }
+    const p = prepared[k]!;
+    if ("error" in p) {
+      // This item's own value can't be used (it starts with '-', say): it fails, and the loop goes on.
+      failed.push(item);
+      if (mine()) useRunbook.getState().setItemResult(i, k, "failed");
+    } else {
+      let exited = false;
+      let resolveExit: (code: number | null) => void = () => {};
+      const exit = new Promise<number | null>((r) => (resolveExit = r));
+      const outcome = await gateAndRun({
+        built: p.built,
+        commandId: p.commandId,
+        runbook: { name: open.runbook.name, step: i + 1, item: k + 1 },
+        isCurrent: () => p.isCurrent() && (opts.extraCheck?.() ?? true),
+        armConfirm: false,
+        covered: opts.covered,
+        source: p.source,
+        afterExit: (code) => {
+          exited = true;
+          if (mine()) useRunbook.getState().setItemResult(i, k, code === 0 ? "done" : "failed");
+          resolveExit(code);
+        },
+      });
+      if (outcome !== "started") {
+        interrupted = { before: k + 1, reason: notRunReason(outcome, open, contextId) };
+        break;
+      }
+      // The exit event can arrive before run_command resolves; never overwrite its result.
+      if (!exited && mine()) useRunbook.getState().setItemResult(i, k, "running");
+      if ((await exit) !== 0) failed.push(item);
+    }
+    if (k < total - 1 && stopRequested()) {
+      stoppedAfter = k + 1;
+      break;
+    }
+  }
+
+  useRunbook.setState({ loopStop: false });
+  if (mine()) {
+    const s = useRunbook.getState();
+    const note = interrupted
+      ? `Stopped before item ${interrupted.before}: ${sentence(interrupted.reason)}`
+      : stoppedAfter !== null
+        ? `Stopped after item ${stoppedAfter} of ${total}.`
+        : null;
+    const loop = s.loops[i];
+    if (loop) s.setLoop(i, { ...loop, note });
+    s.setStepNote(i, note);
+    s.setStepStatus(i, failed.length > 0 ? "failed" : note !== null ? "attention" : "done");
+  }
+  return { total, failed, stoppedAfter, interrupted };
 }
 
 /** The run that may write `runAllState`. */
@@ -173,16 +374,13 @@ export async function runAll(): Promise<void> {
     if (live() && s.runAllState) s.setRunAllState({ ...s.runAllState, ...patch });
   };
 
+  if (loopActive) return update({ message: before(1, lowerFirst(LOOP_RUNNING)) });
+
   /** The first reason step `n` can't start, or null when all checks pass. */
-  const blocked = (): string | null => {
-    const bridge = useBridge.getState();
-    if (bridge.paletteOpen || bridge.modalOpen || bridge.confirm?.kind === "typeName") return "a dialog was open";
-    if ((bridge.activeContext?.id ?? null) !== contextId) return "the context changed";
-    const now = useRunbook.getState().open;
-    if (!now || now.slug !== open.slug || now.modified !== open.modified) return "the runbook changed";
-    return null;
-  };
+  const blocked = () => blockedReason(open, contextId);
   const sameContext = () => (useBridge.getState().activeContext?.id ?? null) === contextId;
+  /** " Step 3: 1 of 3 items failed." for each loop that went on past failed items. */
+  let loopFailures = "";
 
   for (let i = 0; i < total; i++) {
     const n = i + 1;
@@ -190,6 +388,27 @@ export async function runAll(): Promise<void> {
     update({ step: n });
     const reason = blocked();
     if (reason) return update({ message: before(n, reason) });
+    const forEach = open.runbook.steps[i]?.forEach;
+    if (forEach) {
+      const ready = await loopReady(open, i, forEach);
+      if (!live()) return;
+      if ("error" in ready) return update({ message: before(n, ready.error) });
+      // Run all never asks: a loop that needs confirmation runs only on its own.
+      if (ready.gate.kind !== "none") return update({ message: before(n, "this step needs confirmation. Run it on its own.") });
+      const sum = await runLoop(open, i, ready, { covered: { level: "none", contextId }, extraCheck: sameContext });
+      if (!live()) return;
+      if (sum.interrupted) {
+        return update({ message: `Run all stopped in step ${n} before item ${sum.interrupted.before}: ${sentence(sum.interrupted.reason)}` });
+      }
+      if (sum.stoppedAfter !== null) return update({ message: `Run all stopped in step ${n} after item ${sum.stoppedAfter} of ${sum.total}.` });
+      if (sum.failed.length > 0) {
+        const text = `${sum.failed.length} of ${items(sum.total)} failed.`;
+        if (open.runbook.steps[i]?.stopOnFailure !== false) return update({ message: `Run all stopped after step ${n}: ${text}` });
+        loopFailures += ` Step ${n}: ${text}`;
+      }
+      if (useRunbook.getState().runAllState?.stopping && n < total) return update({ message: `Run all stopped after step ${n}.` });
+      continue;
+    }
     const p = prepare(open, i);
     if ("error" in p) return update({ message: before(n, p.error) });
 
@@ -210,7 +429,7 @@ export async function runAll(): Promise<void> {
     }
     if (useRunbook.getState().runAllState?.stopping && n < total) return update({ message: `Run all stopped after step ${n}.` });
   }
-  update({ message: `Run all finished. All ${total} ${total === 1 ? "step" : "steps"} ran.` });
+  update({ message: `Run all finished. All ${total} ${total === 1 ? "step" : "steps"} ran.${loopFailures}` });
 }
 
 /** "Stop after this step": the loop checks the flag once the running step exits. */
