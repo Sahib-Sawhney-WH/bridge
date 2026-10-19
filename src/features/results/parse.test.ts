@@ -27,9 +27,9 @@ test("extractJson reads pretty JSON wrapped in ConPTY noise", () => {
 });
 
 test("extractJson joins a line ConPTY wrapped on the last row with a cursor move", () => {
-  // Seen with az group list on a tall window: the 11th character of the string lands after ESC[35;10H.
-  const raw = '{\r\n  "id": "abcdefgh\r\n\x1b[35;10Hijkl",\r\n  "n": 1\r\n}\r\n';
-  expect(extractJson(raw, 10)).toEqual({ id: "abcdefghijkl", n: 1 });
+  // Seen with az group list on a tall window: the line is cols-1 wide and the next character lands at column cols, after ESC[35;10H.
+  const raw = '{\r\n  "id": "\r\n\x1b[35;10Habcdef",\r\n  "n": 1\r\n}\r\n';
+  expect(extractJson(raw, 10)).toEqual({ id: "abcdef", n: 1 });
 });
 
 test("extractJson skips warnings before the JSON", () => {

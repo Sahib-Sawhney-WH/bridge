@@ -137,18 +137,28 @@ test("acceptance 1: keep, list and for each, step by step and with Run all", asy
   await runButton(page, 3).click();
   await expect(step(page, 3)).toContainText("1 of 3 failed", { timeout: 20_000 });
   await expect(step(page, 3).getByRole("list", { name: "Failed items" })).toContainText("casey@fail.example");
-  await expect(terminal).toContainText(`fake-run admin assign-user --environment ${ENV_ID} --user avery@fabrikam.example`);
+  // The loop went on past the failed item: item 3 ran and is Done, and only casey is in the failed list.
+  await expect(terminal).toContainText(`--user rowan@fabrikam.example`);
+  await step(page, 3).getByText("1 of 3 failed").click();
+  const items = step(page, 3).getByRole("list", { name: "Items", exact: true }).getByRole("listitem");
+  await expect(items).toHaveCount(3);
+  await expect(items.nth(0)).toContainText("avery@fabrikam.example");
+  await expect(items.nth(0)).toContainText("Done");
+  await expect(items.nth(1)).toContainText("Failed");
+  await expect(items.nth(2)).toContainText("rowan@fabrikam.example");
+  await expect(items.nth(2)).toContainText("Done");
+  await expect(step(page, 3).getByRole("list", { name: "Failed items" }).getByRole("listitem")).toHaveCount(1);
 
   // History tags each item of the loop.
   await page.keyboard.press("Control+K");
   await page.keyboard.press("Tab");
   await expect(page.getByRole("option", { name: /Team setup · step 3 · item 2/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /Team setup · step 3 · item 3/ })).toBeVisible();
   await page.keyboard.press("Escape");
 
   // Run all runs the three steps again and says what happened in the loop.
   await runAll(page);
   await expect(runAllMessage(page)).toHaveText("Run all finished. All 3 steps ran. Step 3: 1 of 3 items failed.", { timeout: 30_000 });
-  await step(page, 3).getByText("1 of 3 failed").click();
   await page.screenshot({ path: "test-results/screens/12-runbook-loop.png", animations: "disabled" });
 
   // The file holds the field names only: no environment id and no address.
@@ -158,18 +168,19 @@ test("acceptance 1: keep, list and for each, step by step and with Run all", asy
 
 test("acceptance 2: an unclear result stops Run all with a plain message", async () => {
   const page = app();
-  const terminal = page.locator(".xterm-rows");
+  const notRun = (n: number) => expect(step(page, n)).not.toContainText(/Running|Done|Failed|Needs attention/);
 
   await openRunbook(page, /Ambiguous result/);
   await runAll(page);
   await expect(runAllMessage(page)).toHaveText("Run all stopped after step 1: expected one name, found 3.", { timeout: 20_000 });
   await expect(step(page, 1)).toContainText("Needs attention");
-  await expect(terminal).not.toContainText("fake-run group show");
+  await notRun(2);
 
   await openRunbook(page, /Nothing found/);
   await runAll(page);
   await expect(runAllMessage(page)).toHaveText("Run all stopped after step 1: expected one name, found none.", { timeout: 20_000 });
-  await expect(terminal).not.toContainText("fake-run keyvault show");
+  await expect(step(page, 1)).toContainText("Needs attention");
+  await notRun(2);
 });
 
 test("acceptance 3: a kept secret is masked and saved nowhere", async () => {
