@@ -1,40 +1,62 @@
 //! Kept values (`keep`), list variables and "for each" loops in the bash and PowerShell exports.
 //! A kept value is a script variable set from an earlier command's JSON result. It is never a
 //! parameter, an input or an environment read, and the output of a step that keeps a secret is
-//! never printed.
+//! never printed. Kept values and loop items come from data other people control, so the scripts
+//! refuse one that would read as a flag and, in PowerShell on Windows, one that cmd would change.
 use super::{bash_quote, bash_word_in, comment, env_name, label, ps_quote, ps_word_in, Part, RunbookFile, Step};
 use crate::runbooks::flow::keeper;
 use crate::runbooks::Variable;
 
 /// The jq check and the two readers. Both start at the first line that begins with `[` or `{`, so a
 /// banner or warning printed before the JSON is skipped. `rb_one` prints with `jq -j`, so no line
-/// end (CRLF on some Windows builds) can reach the value.
-pub(super) const BASH_HELPERS: &str = r#"command -v jq >/dev/null || { echo 'This script needs jq to read command results. Install it (for example: sudo apt-get install jq, or winget install jqlang.jq) and run it again.' >&2; exit 1; }
+/// end (CRLF on some Windows builds) can reach the value. A third argument `noflag` refuses a value
+/// that would read as a flag (`-x`, but not a number like `-5`), as the app's `substitute` does.
+pub(super) const BASH_HELPERS: &str = r#"{ command -v jq >/dev/null && jq -n '"" | halt_error(0)' >/dev/null 2>&1; } || { echo 'This script needs jq 1.6 or newer to read command results. Install it (for example: sudo apt-get install jq, or winget install jqlang.jq) and run it again.' >&2; exit 1; }
 # rb_one prints one field of a command's JSON result; rb_list prints the field of every row, one per line.
 rb_one() {
-  sed -n '/^[[:space:]]*[[{]/,$p' | jq -js --arg at "$1" --argjson p "$2" '
+  sed -n '/^[[:space:]]*[[{]/,$p' | jq -js --arg at "$1" --argjson p "$2" --arg nf "${3:-}" '
     ($p | join(".")) as $f | (if length == 0 then [] else .[0] end) as $d
     | (if ($d | type) == "array" then $d else [$d] end) as $r
     | if ($r | length) > 1 then "\($at): expected one \($f), found \($r | length).\n" | halt_error(1) else . end
     | [$r[] | (try getpath($p) catch null) | select(. != null and . != "")] as $v
     | if ($v | length) == 0 then "\($at): expected one \($f), found none.\n" | halt_error(1)
       elif ($v[0] | type) == "object" or ($v[0] | type) == "array" then "\($at): \($f) is not a single value.\n" | halt_error(1)
-      else $v[0] | tostring end'
+      else ($v[0] | tostring) as $s
+        | if $nf != "" and ($s | startswith("-")) and ($s | test("^-[0-9]+(\\.[0-9]+)?$") | not)
+          then "\($at): a value for \($f) starts with '\''-'\'' and would read as a flag.\n" | halt_error(1)
+          else $s end end'
 }
 rb_list() {
-  sed -n '/^[[:space:]]*[[{]/,$p' | jq -js --arg at "$1" --argjson p "$2" '
+  sed -n '/^[[:space:]]*[[{]/,$p' | jq -js --arg at "$1" --argjson p "$2" --arg nf "${3:-}" '
     ($p | join(".")) as $f | (if length == 0 then [] else .[0] end) as $d
     | (if ($d | type) == "array" then $d else [$d] end) as $r
     | [$r[] | (try getpath($p) catch null) | select(. != null and . != "")] as $v
-    | if any($v[]; type == "object" or type == "array") then "\($at): \($f) is not a single value.\n" | halt_error(1)
-      elif ($v | length) == 0 then "\($at): found no \($f) values.\n" | halt_error(1)
-      else $v[] | tostring + "\n" end'
+    | if any($v[]; type == "object" or type == "array") then "\($at): \($f) is not a single value.\n" | halt_error(1) else . end
+    | [$v[] | tostring | split("\n")[] | sub("^\\s+"; "") | sub("\\s+$"; "") | select(. != "")] as $items
+    | if ($items | length) == 0 then "\($at): found no \($f) values.\n" | halt_error(1)
+      elif $nf != "" and any($items[]; startswith("-") and (test("^-[0-9]+(\\.[0-9]+)?$") | not))
+      then "\($at): a value for \($f) starts with '\''-'\'' and would read as a flag.\n" | halt_error(1)
+      else $items[] + "\n" end'
 }"#;
+
+/// `Assert-RbValue`: written whenever a runbook keeps values or loops. On Windows, `az` and `pac` are
+/// `.cmd` files, so cmd parses `& | < > ^ % !` and Windows PowerShell splits on `"`: a kept value or
+/// loop item holding one is refused, without printing it (it may be secret).
+pub(super) const PS_CHECK: &str = r##"# Assert-RbValue stops before a value that cmd (az.cmd, pac.cmd) would run or change, or that would read as a flag.
+function Assert-RbValue([string]$At, [string]$What, [string]$Value, [switch]$NoFlag) {
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+        $bad = @($Value.ToCharArray() | Where-Object { '&|<>^%"!'.Contains([string]$_) } | Select-Object -Unique)
+        if ($bad.Count -gt 0) { [Console]::Error.Write("${At}: $What contains $($bad -join ' '), which cmd would run or change.`n"); exit 1 }
+    }
+    if ($NoFlag -and $Value.StartsWith('-') -and $Value -notmatch '^-[0-9]+(\.[0-9]+)?$') {
+        [Console]::Error.Write("${At}: a value for $What starts with '-' and would read as a flag.`n"); exit 1
+    }
+}"##;
 
 /// `Get-RbField`: the PowerShell reader, with the same rules and messages as `rb_one`/`rb_list`.
 /// Messages end in "`n" (not WriteLine), so they read the same on every platform.
 pub(super) const PS_HELPERS: &str = r#"# Get-RbField reads one field of a command's JSON result (-List: the field of every row).
-function Get-RbField([object[]]$Lines, [string]$At, [string[]]$Path, [switch]$List) {
+function Get-RbField([object[]]$Lines, [string]$At, [string[]]$Path, [switch]$List, [switch]$NoFlag) {
     $f = $Path -join '.'
     $text = (@($Lines) | ForEach-Object { "$_" }) -join "`n"
     $m = [regex]::Match($text, '(?m)^[ \t]*[\[{]')
@@ -60,9 +82,11 @@ function Get-RbField([object[]]$Lines, [string]$At, [string[]]$Path, [switch]$Li
     if ($List) {
         $items = @($items | ForEach-Object { $_ -split "`n" } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
         if ($items.Count -eq 0) { [Console]::Error.Write("${At}: found no $f values.`n"); exit 1 }
+        foreach ($item in $items) { Assert-RbValue -At $At -What $f -Value $item -NoFlag:$NoFlag }
         return ,$items
     }
     if ($items.Count -eq 0) { [Console]::Error.Write("${At}: expected one $f, found none.`n"); exit 1 }
+    Assert-RbValue -At $At -What $f -Value $items[0] -NoFlag:$NoFlag
     return $items[0]
 }"#;
 
@@ -84,6 +108,15 @@ pub(super) fn typed(rb: &RunbookFile) -> impl Iterator<Item = (&String, &Variabl
 pub(super) fn bash_unset_kept(rb: &RunbookFile) -> Option<String> {
     let kept: Vec<String> = rb.steps.iter().flat_map(|s| s.keep.keys()).map(|v| env_name(v)).collect();
     (!kept.is_empty()).then(|| format!("unset {}", kept.join(" ")))
+}
+
+/// True when some step's argv element starts with `${var}`: there a value starting with `-` would
+/// read as a flag, so the app's `substitute` refuses it, and the scripts must too.
+fn starts_an_element(rb: &RunbookFile, var: &str) -> bool {
+    rb.steps
+        .iter()
+        .flat_map(|s| &s.argv)
+        .any(|a| matches!(crate::runbooks::parts(a).ok().as_deref(), Some([Part::Var(v), ..]) if v == var))
 }
 
 /// True when the step keeps a variable that is secret: its output is never printed.
@@ -114,14 +147,24 @@ pub(super) fn bash_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]
     let at = bash_quote(&format!("Step {n}"));
     if let Some(each) = &step.for_each {
         let line = bash_line_in(p, Some(each));
-        out.push("rb_failed=(); rb_total=0".to_string());
         // Items arrive on fd 3, so a command that reads stdin can't eat the rest of them. Carriage
         // returns are removed first and `read` trims spaces and tabs, so a pasted CRLF list runs clean.
-        out.push("while IFS=$' \\t\\r' read -r rb_item <&3; do".to_string());
+        let read = "while IFS=$' \\t\\r' read -r rb_item <&3; do";
+        let done = format!("done 3<<< \"${{{}//$'\\r'/}}\"", env_name(each));
+        if starts_an_element(rb, each) {
+            // Checked before any item runs, so a bad item can't stop the loop half-way.
+            out.push(read.to_string());
+            out.push(format!(
+                "  if [[ \"$rb_item\" == -* && ! \"$rb_item\" =~ ^-[0-9]+(\\.[0-9]+)?$ ]]; then echo \"Step {n}: a value for {each} starts with '-' and would read as a flag.\" >&2; exit 1; fi"
+            ));
+            out.push(done.clone());
+        }
+        out.push("rb_failed=(); rb_total=0".to_string());
+        out.push(read.to_string());
         out.push("  [ -n \"$rb_item\" ] || continue".to_string());
         out.push("  rb_total=$((rb_total + 1))".to_string());
         out.push(format!("  {line} || rb_failed+=(\"$rb_item\")"));
-        out.push(format!("done 3<<< \"${{{}//$'\\r'/}}\"", env_name(each)));
+        out.push(done);
         out.push("if [ \"${#rb_failed[@]}\" -gt 0 ]; then".to_string());
         out.push(format!("  echo \"Step {n}: ${{#rb_failed[@]}} of ${{rb_total}} items failed:\" >&2"));
         out.push("  printf '%s\\n' \"${rb_failed[@]}\" >&2".to_string());
@@ -140,8 +183,9 @@ pub(super) fn bash_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]
     }
     for (var, field) in &step.keep {
         let reader = if is_list(rb, var) { "rb_list" } else { "rb_one" };
+        let noflag = if starts_an_element(rb, var) { " noflag" } else { "" };
         out.push(format!(
-            "{}=$( printf '%s\\n' \"$rb_out\" | {reader} {at} {} )",
+            "{}=$( printf '%s\\n' \"$rb_out\" | {reader} {at} {}{noflag} )",
             env_name(var),
             bash_quote(&path_json(field))
         ));
@@ -153,12 +197,21 @@ pub(super) fn bash_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]
 pub(super) fn ps_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]) -> Vec<String> {
     let mut out = vec![comment(&format!("Step {n}: {}", step.title))];
     let failed = ps_quote(&format!("Step {n} failed: {}", step.title));
+    let at = ps_quote(&format!("Step {n}"));
     if let Some(each) = &step.for_each {
         let line = ps_line_in(p, Some(each));
-        out.push("$rb_failed = @(); $rb_total = 0".to_string());
+        // One item per line everywhere: each element is split on line ends, trimmed, and blanks dropped.
+        let items = format!(
+            "@(${each} | ForEach-Object {{ \"$_\" -split \"`n\" }} | ForEach-Object {{ $_.Trim() }} | Where-Object {{ $_ -ne '' }})"
+        );
+        let noflag = if starts_an_element(rb, each) { " -NoFlag" } else { "" };
+        // Every item is checked before any runs, so a bad item can't stop the loop half-way.
         out.push(format!(
-            "foreach ($rb_item in @(${each} | ForEach-Object {{ \"$_\".Trim() }} | Where-Object {{ $_ -ne '' }})) {{"
+            "foreach ($rb_item in {items}) {{ Assert-RbValue -At {at} -What {} -Value $rb_item{noflag} }}",
+            ps_quote(each)
         ));
+        out.push("$rb_failed = @(); $rb_total = 0".to_string());
+        out.push(format!("foreach ($rb_item in {items}) {{"));
         out.push("    $rb_total++".to_string());
         out.push("    try {".to_string());
         out.push(format!("        {line}"));
@@ -187,11 +240,11 @@ pub(super) fn ps_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]) 
     if !keeps_secret(rb, step) {
         out.push("$rb_out | Out-Host".to_string());
     }
-    let at = ps_quote(&format!("Step {n}"));
     for (var, field) in &step.keep {
         let segs: Vec<String> = field.split('.').map(ps_quote).collect();
         let list = if is_list(rb, var) { " -List" } else { "" };
-        out.push(format!("${var} = Get-RbField -Lines $rb_out -At {at} -Path @({}){list}", segs.join(", ")));
+        let noflag = if starts_an_element(rb, var) { " -NoFlag" } else { "" };
+        out.push(format!("${var} = Get-RbField -Lines $rb_out -At {at} -Path @({}){list}{noflag}", segs.join(", ")));
     }
     out
 }
@@ -223,15 +276,15 @@ mod tests {
     const CREATE_JSON: &str = include_str!("../../../../tests/fixtures/runbooks/outputs/pac-admin-create.json");
     const MEMBERS_JSON: &str = include_str!("../../../../tests/fixtures/runbooks/outputs/az-ad-group-member-list.json");
     const SP_JSON: &str = include_str!("../../../../tests/fixtures/runbooks/outputs/az-ad-sp-create-for-rbac.json");
-    const JQ_MSG: &str = "This script needs jq to read command results. Install it (for example: sudo apt-get install jq, or winget install jqlang.jq) and run it again.\n";
+    const JQ_MSG: &str = "This script needs jq 1.6 or newer to read command results. Install it (for example: sudo apt-get install jq, or winget install jqlang.jq) and run it again.\n";
     const TAIL: &str = "Step 3: 1 of 3 items failed:\ncasey@fail.example\n";
 
     fn create() -> Reply {
-        Reply { path: "pac admin create", stdout: CREATE_JSON, reads_stdin: false }
+        Reply { path: "pac admin create", stdout: CREATE_JSON, reads_stdin: false, prints_env: false }
     }
 
     fn members() -> Reply {
-        Reply { path: "az ad group member list", stdout: MEMBERS_JSON, reads_stdin: false }
+        Reply { path: "az ad group member list", stdout: MEMBERS_JSON, reads_stdin: false, prints_env: false }
     }
 
     fn rb(yaml: &str) -> RunbookFile {
@@ -408,7 +461,7 @@ mod tests {
 
     #[test]
     fn a_loop_survives_a_command_that_reads_stdin() {
-        let eats = |path: &'static str| Reply { path, stdout: "", reads_stdin: true };
+        let eats = |path: &'static str| Reply { path, stdout: "", reads_stdin: true, prints_env: false };
         let rb_ = setup();
         let replies = [create(), members(), eats("pac admin assign-user")];
         let env = [("RB_NAME", Some("c2-sandbox")), ("RB_GROUP", Some("team-c2"))];
@@ -439,6 +492,7 @@ mod tests {
                 include_str!("../../../../tests/fixtures/runbooks/outputs/pac-admin-create.json")
             ),
             reads_stdin: false,
+            prints_env: false,
         };
         let rb_ = setup();
         let env = [("RB_NAME", Some("c2-sandbox")), ("RB_GROUP", Some("team-c2"))];
@@ -474,13 +528,17 @@ mod tests {
     #[test]
     fn ambiguous_and_missing_fields_stop_the_script() {
         let list_call = v(&["az", "ad", "group", "member", "list", "--group", "team-c2", "-o", "json"]);
-        let empty = Reply { path: "az ad group member list", stdout: "[]", reads_stdin: false };
-        let not_one = Reply { path: "az ad group member list", stdout: "{\"userPrincipalName\": {\"a\": 1}}", reads_stdin: false };
+        let empty = Reply { path: "az ad group member list", stdout: "[]", reads_stdin: false, prints_env: false };
+        let not_one = Reply { path: "az ad group member list", stdout: "{\"userPrincipalName\": {\"a\": 1}}", reads_stdin: false, prints_env: false };
+        let blank =
+            Reply { path: "az ad group member list", stdout: "[{\"userPrincipalName\": \"  \"}]", reads_stdin: false, prints_env: false };
         let cases = [
             (false, members(), "Step 1: expected one userPrincipalName, found 4.\n"),
             (false, empty, "Step 1: expected one userPrincipalName, found none.\n"),
             (false, not_one, "Step 1: userPrincipalName is not a single value.\n"),
             (true, empty, "Step 1: found no userPrincipalName values.\n"),
+            // A whitespace-only value counts as empty after trimming, in jq as in PowerShell.
+            (true, blank, "Step 1: found no userPrincipalName values.\n"),
         ];
         for (list, reply, want) in cases {
             let rb_ = one_member(list);
@@ -513,7 +571,7 @@ mod tests {
     #[test]
     fn a_kept_secret_is_never_echoed_or_read_from_the_environment() {
         let sp = rb(SP);
-        let reply = [Reply { path: "az ad sp create-for-rbac", stdout: SP_JSON, reads_stdin: false }];
+        let reply = [Reply { path: "az ad sp create-for-rbac", stdout: SP_JSON, reads_stdin: false, prints_env: false }];
         let want = vec![
             v(&["az", "ad", "sp", "create-for-rbac", "--name", "bridge-e2e", "-o", "json"]),
             v(&[
@@ -568,5 +626,149 @@ mod tests {
         assert!(run.calls.is_empty(), "{:?}", run.calls);
         assert_eq!(run.code, 1);
         assert_eq!(err(&run), JQ_MSG);
+    }
+
+    /// Checks a run that must stop with `want` on stderr after exactly `calls`. The refusal never
+    /// repeats the value (`hidden`); a non-secret step's own output on stdout may still hold it.
+    fn stopped(shell: &str, run: &FlowRun, calls: &[Vec<String>], want: &str, hidden: &str) {
+        assert_eq!(err(run), want, "{shell}");
+        assert_ne!(run.code, 0, "{shell}");
+        assert_eq!(run.calls, calls, "{shell}");
+        assert!(!run.stderr.contains(hidden), "{shell}: the refusal echoed the value");
+    }
+
+    #[test]
+    fn powershell_refuses_kept_values_and_items_that_cmd_would_change() {
+        if !cfg!(windows) {
+            println!("skipped: the cmd refusal applies on Windows only");
+            return;
+        }
+        // A kept value from tenant data, with `&`: cmd would run what follows it.
+        let amp = Reply { path: "pac admin create", stdout: "{\"EnvironmentId\": \"6a2f&calc\"}", reads_stdin: false, prints_env: false };
+        let ps = text(&setup(), Target::PowerShell);
+        match run_flow_ps(&ps, "-name c2-sandbox -group team-c2", &[], &[amp, members()]) {
+            Some(run) => stopped(
+                "kept",
+                &run,
+                &[create_call()],
+                "Step 1: EnvironmentId contains &, which cmd would run or change.\n",
+                "6a2f&calc",
+            ),
+            None => println!("skipped: no PowerShell"),
+        }
+        // A loop item with `|` (and `&`): checked before any item runs, distinct characters in order.
+        let team = text(&team(), Target::PowerShell);
+        match run_flow_ps(&team, "-name c2-sandbox -members 'a@fabrikam.example','b|c&d|@fabrikam.example'", &[], &[create()]) {
+            Some(run) => stopped(
+                "item",
+                &run,
+                &[create_call()],
+                "Step 2: members contains | &, which cmd would run or change.\n",
+                "b|c&d|",
+            ),
+            None => println!("skipped: no PowerShell"),
+        }
+    }
+
+    #[test]
+    fn values_that_read_as_flags_are_refused() {
+        // A kept value starting with '-' would reach --environment as a flag.
+        let dash = Reply { path: "pac admin create", stdout: "{\"EnvironmentId\": \"-oops\"}", reads_stdin: false, prints_env: false };
+        let kept_msg = "Step 1: a value for EnvironmentId starts with '-' and would read as a flag.\n";
+        let env = [("RB_NAME", Some("c2-sandbox")), ("RB_GROUP", Some("team-c2"))];
+        match run_flow_bash(&text(&setup(), Target::Bash), &env, &[dash, members()]) {
+            Some(run) => stopped("bash kept", &run, &[create_call()], kept_msg, "-oops"),
+            None => println!("skipped: bash with jq not found (winget install jqlang.jq)"),
+        }
+        match run_flow_ps(&text(&setup(), Target::PowerShell), "-name c2-sandbox -group team-c2", &[], &[dash, members()]) {
+            Some(run) => stopped("PowerShell kept", &run, &[create_call()], kept_msg, "-oops"),
+            None => println!("skipped: no PowerShell"),
+        }
+        // A loop item: refused before any item runs. A negative number is a value, not a flag.
+        let item_msg = "Step 1: a value for members starts with '-' and would read as a flag.\n";
+        let loop_only = rb(LOOP_ONLY);
+        match run_flow_ps(&text(&loop_only, Target::PowerShell), "-members 'a@fabrikam.example','-b'", &[], &[]) {
+            Some(run) => {
+                stopped("PowerShell item", &run, &[], item_msg, "-b");
+                let run = run_flow_ps(&text(&loop_only, Target::PowerShell), "-members '-5','-1.5'", &[], &[]).unwrap();
+                assert_eq!(run.calls, vec![show("-5"), show("-1.5")], "{}", run.stderr);
+            }
+            None => println!("skipped: no PowerShell"),
+        }
+        let bash = text(&loop_only, Target::Bash);
+        let Some(run) = run_stub_bash(&bash, &[("RB_MEMBERS", Some("a@fabrikam.example\n  -b\n"))], &[]) else {
+            println!("skipped: no bash");
+            return;
+        };
+        stopped("bash item", &run, &[], item_msg, "-b");
+        let run = run_stub_bash(&bash, &[("RB_MEMBERS", Some("-5\n-1.5\n"))], &[]).unwrap();
+        assert_eq!(run.calls, vec![show("-5"), show("-1.5")], "{}", run.stderr);
+        // Joined to its flag, a value can't read as one, so there is no check (as in the app).
+        let joined = rb(&LOOP_ONLY.replace(r#""--id", "${members}""#, r#""--id=${members}""#));
+        let sh = text(&joined, Target::Bash);
+        assert!(!sh.contains("would read as a flag"), "{sh}");
+        let ps = text(&joined, Target::PowerShell);
+        assert!(ps.contains("Assert-RbValue -At 'Step 1' -What 'members' -Value $rb_item }"), "cmd check only: {ps}");
+    }
+
+    #[test]
+    fn a_kept_secret_never_reaches_a_child_environment() {
+        // The caller exported RB_SP_PASSWORD. After the keep, `env` run by a later command must not see it.
+        let replies = [
+            Reply { path: "az ad sp create-for-rbac", stdout: SP_JSON, reads_stdin: false, prints_env: false },
+            Reply { path: "az login", stdout: "", reads_stdin: false, prints_env: true },
+        ];
+        let env = [("RB_SP_NAME", Some("bridge-e2e")), ("RB_SP_PASSWORD", Some("from-env")), ("RB_APP_ID", Some("from-env"))];
+        let Some(run) = run_flow_bash(&text(&rb(SP), Target::Bash), &env, &replies) else {
+            println!("skipped: bash with jq not found (winget install jqlang.jq)");
+            return;
+        };
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(run.stdout.contains("RB_SP_NAME=bridge-e2e"), "the stub printed its environment: {}", run.stdout);
+        assert!(!run.stdout.contains("RB_SP_PASSWORD=") && !run.stdout.contains("RB_APP_ID="), "{}", run.stdout);
+        assert!(!run.stdout.contains("Fake-Pw"));
+    }
+
+    #[test]
+    fn a_loop_that_stops_on_failure_runs_every_item_then_stops() {
+        let yaml = format!(
+            "{}  - title: List groups\n    argv: [\"az\", \"group\", \"list\"]\n",
+            LOOP_ONLY.replace("    stopOnFailure: false\n", "")
+        );
+        let stop = rb(&yaml);
+        assert!(stop.steps[0].stop_on_failure);
+        let want = vec![show("a@fabrikam.example"), show("casey@fail.example"), show("c@fabrikam.example")];
+        let tail = "Step 1: 1 of 3 items failed:\ncasey@fail.example\n";
+        match run_flow_ps(&text(&stop, Target::PowerShell), "-members 'a@fabrikam.example','casey@fail.example','c@fabrikam.example'", &[], &[]) {
+            Some(run) => {
+                assert_eq!(run.calls, want, "PowerShell: no later step runs: {}", run.stderr);
+                assert_eq!(run.code, 1);
+                assert!(err(&run).ends_with(tail), "{}", run.stderr);
+            }
+            None => println!("skipped: no PowerShell"),
+        }
+        let list = "a@fabrikam.example\ncasey@fail.example\nc@fabrikam.example\n";
+        let Some(run) = run_stub_bash(&text(&stop, Target::Bash), &[("RB_MEMBERS", Some(list))], &[]) else {
+            println!("skipped: no bash");
+            return;
+        };
+        assert_eq!(run.calls, want, "bash: no later step runs: {}", run.stderr);
+        assert_eq!(run.code, 1);
+        assert!(err(&run).ends_with(tail), "{}", run.stderr);
+    }
+
+    #[test]
+    fn a_powershell_list_element_with_line_breaks_is_one_item_per_line() {
+        let Some(run) = run_flow_ps(
+            &text(&rb(LOOP_ONLY), Target::PowerShell),
+            "-members \"a@fabrikam.example`r`n  b@fabrikam.example `n\",'c@fabrikam.example'",
+            &[],
+            &[],
+        ) else {
+            println!("skipped: no PowerShell");
+            return;
+        };
+        assert_eq!(run.calls, vec![show("a@fabrikam.example"), show("b@fabrikam.example"), show("c@fabrikam.example")], "{}", run.stderr);
+        no_cr(&run);
     }
 }

@@ -411,6 +411,9 @@ fn powershell(rb: &RunbookFile) -> Result<String, String> {
     if ps7 {
         out.push("$PSNativeCommandArgumentPassing = 'Standard'".to_string());
     }
+    if flow::uses_keep(rb) || flow::uses_loop(rb) {
+        out.push(flow::PS_CHECK.to_string());
+    }
     if flow::uses_keep(rb) {
         out.push(flow::PS_HELPERS.to_string());
     }
@@ -590,7 +593,7 @@ pub fn export(rb: &RunbookFile, target: Target) -> Result<ExportPreview, String>
 #[cfg(test)]
 mod tests {
     use super::super::parse_yaml;
-    use super::harness::{bash_exe, calls, found, temp_file};
+    use super::harness::{bash_exe, calls, has_pwsh, temp_file};
     use super::*;
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -660,7 +663,7 @@ mod tests {
     /// Runs `script` through PowerShell with a stub `az` function. Uses `pwsh` when found, otherwise
     /// `powershell.exe` (dropping `#Requires -Version 7.3`); `only_51` forces `powershell.exe`.
     fn run_ps(script: &str, args: &str, env: &[(&str, &str)], only_51: bool) -> Option<Vec<Vec<String>>> {
-        let exe = if !only_51 && found("pwsh") {
+        let exe = if !only_51 && has_pwsh() {
             "pwsh"
         } else if cfg!(windows) {
             "powershell.exe"

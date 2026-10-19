@@ -3,6 +3,7 @@ use super::{bash_quote, ps_quote, Target};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 /// Splits the stub's output: arguments end in NUL, and a 0x1E argument ends each call.
 pub(super) fn calls(stdout: &[u8]) -> Vec<Vec<String>> {
@@ -72,12 +73,14 @@ pub(super) fn golden_check(name: &str, target: Target, text: &str) {
 }
 
 /// What a stub command prints when its argv starts with `path` (words split on spaces).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Reply {
     pub path: &'static str,
     pub stdout: &'static str,
     /// The stub reads its stdin to the end first, as a CLI that prompts might.
     pub reads_stdin: bool,
+    /// bash only: the stub also runs `env` in a child process and prints what that child inherits.
+    pub prints_env: bool,
 }
 
 #[derive(Debug)]
@@ -97,7 +100,7 @@ fn reply_env(i: usize) -> String {
 /// makes it fail with "simulated failure"; otherwise it prints the first matching reply.
 fn bash_stub(replies: &[Reply]) -> String {
     let mut s = String::from(
-        "rb_stub() {\n  local a out='' stdin=0 hit=0\n  { for a in \"$@\"; do printf '%s\\0' \"$a\"; done; printf '\\036\\0'; } >> \"$BRIDGE_STUB_LOG\"\n",
+        "rb_stub() {\n  local a out='' stdin=0 dump=0 hit=0\n  { for a in \"$@\"; do printf '%s\\0' \"$a\"; done; printf '\\036\\0'; } >> \"$BRIDGE_STUB_LOG\"\n",
     );
     for (i, r) in replies.iter().enumerate() {
         let words: Vec<&str> = r.path.split(' ').collect();
@@ -106,15 +109,17 @@ fn bash_stub(replies: &[Reply]) -> String {
             test.push_str(&format!(" && [ \"${{{}}}\" = {} ]", k + 1, bash_quote(w)));
         }
         s.push_str(&format!(
-            "  if {test}; then out=\"${{{}}}\"; stdin={}; hit=1; fi\n",
+            "  if {test}; then out=\"${{{}}}\"; stdin={}; dump={}; hit=1; fi\n",
             reply_env(i),
-            u8::from(r.reads_stdin)
+            u8::from(r.reads_stdin),
+            u8::from(r.prints_env)
         ));
     }
     s.push_str(concat!(
         "  if [ \"$stdin\" = 1 ]; then cat >/dev/null; fi\n",
         "  for a in \"$@\"; do case \"$a\" in *@fail.example) echo 'simulated failure' >&2; return 1;; esac; done\n",
         "  if [ \"$hit\" = 1 ]; then printf '%s' \"$out\"; fi\n",
+        "  if [ \"$dump\" = 1 ]; then ( env ); fi\n",
         "  return 0\n",
         "}\n",
         "az() { rb_stub az \"$@\"; }\n",
@@ -157,19 +162,31 @@ pub(super) fn run_stub_bash(script: &str, env: &[(&str, Option<&str>)], replies:
     Some(finish(&log, out))
 }
 
-/// True when bash finds `jq` on its PATH.
+/// True when bash finds `jq` on its PATH. Looked up once per test run.
 fn bash_has_jq() -> bool {
-    bash_exe().is_some_and(|exe| {
-        Command::new(exe).args(["-c", "command -v jq"]).output().is_ok_and(|o| o.status.success())
+    static JQ: OnceLock<bool> = OnceLock::new();
+    *JQ.get_or_init(|| {
+        bash_exe().is_some_and(|exe| Command::new(exe).args(["-c", "command -v jq"]).output().is_ok_and(|o| o.status.success()))
     })
 }
 
 /// Like `run_stub_bash`, but `None` (skip) when jq is missing too: the exported helpers need it.
+/// With `BRIDGE_REQUIRE_JQ=1` (set in CI) a missing jq fails the test instead.
 pub(super) fn run_flow_bash(script: &str, env: &[(&str, Option<&str>)], replies: &[Reply]) -> Option<FlowRun> {
     if !bash_has_jq() {
+        assert!(
+            std::env::var("BRIDGE_REQUIRE_JQ").map_or(true, |v| v != "1"),
+            "BRIDGE_REQUIRE_JQ=1, but bash can't find jq (winget install jqlang.jq)"
+        );
         return None;
     }
     run_stub_bash(script, env, replies)
+}
+
+/// True when `pwsh` (PowerShell 7) runs. Looked up once per test run.
+pub(super) fn has_pwsh() -> bool {
+    static PWSH: OnceLock<bool> = OnceLock::new();
+    *PWSH.get_or_init(|| found("pwsh"))
 }
 
 /// The PowerShell stub, with the same behaviour as `bash_stub`. It sets `$global:LASTEXITCODE` the
@@ -207,7 +224,7 @@ fn ps_stub(replies: &[Reply]) -> String {
 /// Runs `script` through PowerShell with the stub. Uses `pwsh` when found, otherwise
 /// `powershell.exe` (dropping `#Requires -Version 7.3`). `None` when there is neither.
 pub(super) fn run_flow_ps(script: &str, args: &str, env: &[(&str, Option<&str>)], replies: &[Reply]) -> Option<FlowRun> {
-    let exe = if found("pwsh") {
+    let exe = if has_pwsh() {
         "pwsh"
     } else if cfg!(windows) && found("powershell.exe") {
         "powershell.exe"
