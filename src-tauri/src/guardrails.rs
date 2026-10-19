@@ -29,15 +29,16 @@ pub fn gate(risk: Risk, production: bool, argv: &[String], context_name: &str) -
     }
 }
 
-/// The first TARGET_FLAGS value present in argv, as (flag, value). Handles `--flag value` and `--flag=value`.
+/// The first TARGET_FLAGS value present in argv, as (flag, value). Handles `--flag value` and
+/// `--flag=value`; an empty `--flag=` counts as missing.
 fn target(argv: &[String]) -> Option<(String, String)> {
     for flag in TARGET_FLAGS {
         for (i, arg) in argv.iter().enumerate() {
             if arg == flag {
-                if let Some(v) = argv.get(i + 1).filter(|v| !v.starts_with('-') || v.len() == 1) {
+                if let Some(v) = argv.get(i + 1).filter(|v| !v.is_empty() && (!v.starts_with('-') || v.len() == 1)) {
                     return Some((flag.to_string(), v.clone()));
                 }
-            } else if let Some(v) = arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')) {
+            } else if let Some(v) = arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).filter(|v| !v.is_empty()) {
                 return Some((flag.to_string(), v.to_string()));
             }
         }
@@ -83,6 +84,20 @@ mod tests {
     fn a_flag_without_a_value_is_skipped() {
         assert_eq!(
             gate(Risk::High, true, &v(&["az", "x", "delete", "--name", "--yes"]), "Contoso"),
+            Gate::TypeName { expected: "Contoso".into(), hint: "context name".into() }
+        );
+    }
+
+    #[test]
+    fn an_empty_equals_value_is_skipped() {
+        // Otherwise `expected` would be "" and an empty confirmation would pass.
+        assert_eq!(
+            gate(Risk::High, true, &v(&["az", "x", "delete", "--name="]), "Contoso"),
+            Gate::TypeName { expected: "Contoso".into(), hint: "context name".into() }
+        );
+        // The same hole through `--name ""` (an empty argv element).
+        assert_eq!(
+            gate(Risk::High, true, &v(&["az", "x", "delete", "--name", ""]), "Contoso"),
             Gate::TypeName { expected: "Contoso".into(), hint: "context name".into() }
         );
     }
