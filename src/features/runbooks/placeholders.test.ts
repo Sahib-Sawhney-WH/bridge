@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { RunbookFile, RunbookVariable } from "../../lib/schema";
-import { parts, stepBuilt, substitute, usedVariables, variableNameFor } from "./placeholders";
+import { parts, RESERVED, stepBuilt, substitute, usedVariables, variableNameFor } from "./placeholders";
 
 const file = (vars: Record<string, RunbookVariable>): RunbookFile => ({ name: "t", variables: vars, steps: [] });
 
@@ -81,4 +83,14 @@ test("a variable named constructor works", () => {
   expect(substitute(step, rb, {})).toEqual({ error: "Fill in Ctor." });
   expect(substitute(step, rb, { constructor: "v" })).toEqual({ argv: ["az", "x", "--n", "v"] });
   expect(stepBuilt(step, rb, {}).argv[3]).toBe("${constructor}");
+});
+
+test("RESERVED is the same list as Rust's, PowerShell's automatic variables included", () => {
+  const rust = readFileSync(resolve(__dirname, "../../../src-tauri/src/runbooks/mod.rs"), "utf8");
+  const body = /pub const RESERVED: &\[&str\] = &\[([^\]]*)\];/.exec(rust)?.[1] ?? "";
+  const names = [...body.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  expect(names).toEqual([...RESERVED]);
+  for (const n of ["iswindows", "islinux", "ismacos", "iscoreclr", "switch", "stacktrace", "pscmdlet", "psboundparameters", "psscriptroot", "pscommandpath"]) {
+    expect(RESERVED).toContain(n);
+  }
 });

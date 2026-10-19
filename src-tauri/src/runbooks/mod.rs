@@ -18,7 +18,9 @@ pub const RESERVED: &[&str] = &[
     "verbose", "debug", "erroraction", "warningaction", "informationaction", "progressaction", "errorvariable",
     "warningvariable", "informationvariable", "outvariable", "outbuffer", "pipelinevariable", "whatif", "confirm",
     "erroractionpreference", "psnativecommandargumentpassing", "verbosepreference", "confirmpreference",
-    "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest",
+    "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest", "iswindows",
+    "islinux", "ismacos", "iscoreclr", "switch", "stacktrace", "pscmdlet", "psboundparameters", "psscriptroot",
+    "pscommandpath",
 ];
 
 const MAX_LINE: usize = 200;
@@ -346,6 +348,13 @@ mod tests {
         );
         assert_eq!(rb("  path: {}", "[]").unwrap_err(), "Variable path: this name is reserved. Pick another.");
         assert_eq!(rb("  uid: {}", "[]").unwrap_err(), "Variable uid: this name is reserved. Pick another.");
+        // PowerShell constants and automatic variables (M3): `$IsWindows` is read-only, so a param fails.
+        for name in ["iswindows", "psscriptroot", "pscmdlet", "switch"] {
+            assert_eq!(
+                rb(&format!("  {name}: {{}}"), "[]").unwrap_err(),
+                format!("Variable {name}: this name is reserved. Pick another.")
+            );
+        }
         assert_eq!(
             rb("  UID: {}", "[]").unwrap_err(),
             "Variable UID: use lowercase letters, digits and _ (start with a letter)."

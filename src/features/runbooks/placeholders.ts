@@ -16,7 +16,9 @@ export const RESERVED: readonly string[] = [
   "verbose", "debug", "erroraction", "warningaction", "informationaction", "progressaction", "errorvariable",
   "warningvariable", "informationvariable", "outvariable", "outbuffer", "pipelinevariable", "whatif", "confirm",
   "erroractionpreference", "psnativecommandargumentpassing", "verbosepreference", "confirmpreference",
-  "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest",
+  "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest", "iswindows",
+  "islinux", "ismacos", "iscoreclr", "switch", "stacktrace", "pscmdlet", "psboundparameters", "psscriptroot",
+  "pscommandpath",
 ];
 
 /** Splits one argv element into literals and `${name}` placeholders. `$${` is a literal `${`. */
