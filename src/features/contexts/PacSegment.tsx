@@ -1,9 +1,10 @@
 import { useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CaretDown, Check, CloudSlash } from "@phosphor-icons/react";
+import { CaretDown, Check, CloudSlash, Warning } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
 import type { PacState } from "../../lib/schema";
+import { useBridge } from "../../lib/store";
 import { runInTerminal } from "../terminal/runInTerminal";
 import { CopyButton, INSTALL_COMMAND } from "./install";
 import { popoverClass, segmentClass } from "./styles";
@@ -14,6 +15,7 @@ export function PacSegment({ pac }: { pac: PacState }) {
   const [env, setEnv] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const missingProfile = useBridge((s) => s.pacProfileMissing);
   const profiles = useQuery({ queryKey: ["pacProfiles"], queryFn: ipc.listPacProfiles, enabled: open && pac.state !== "missing" });
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["context"] });
@@ -37,13 +39,21 @@ export function PacSegment({ pac }: { pac: PacState }) {
     void runInTerminal(argv, argv.join(" "), { afterExit: refresh });
   };
 
+  // The context names a profile Bridge couldn't select, so pac still points at the previous one.
+  const missing = pac.state !== "missing" && missingProfile !== null ? `Profile '${missingProfile}' not found` : null;
   const label =
-    pac.state === "signedIn" ? pac.environmentName ?? "No environment" : pac.state === "signedOut" ? "Signed out" : "Power Platform CLI not found";
+    missing ??
+    (pac.state === "signedIn" ? pac.environmentName ?? "No environment" : pac.state === "signedOut" ? "Signed out" : "Power Platform CLI not found");
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger aria-label={`Power Platform: ${label}`} className={segmentClass}>
-        {pac.state === "signedIn" ? (
+        {missing ? (
+          <>
+            <Warning size={14} className="text-warn" />
+            <span className="text-warn">{missing}</span>
+          </>
+        ) : pac.state === "signedIn" ? (
           <>
             <span className="text-muted">Environment</span>
             <span className="text-fg">{label}</span>
@@ -70,6 +80,7 @@ export function PacSegment({ pac }: { pac: PacState }) {
           ) : (
             <>
               <div className="p-1">
+                {missing && <p className="px-2.5 pt-2 text-[12px] text-warn">{missing}. Choose another profile below.</p>}
                 <p className="px-2.5 pt-2 pb-1 text-[12px] text-faint">Profiles</p>
                 {profiles.isError && (
                   <p className="px-2.5 py-1.5 text-[12px] text-danger">Couldn't load your profiles: {String(profiles.error)}</p>
@@ -82,7 +93,12 @@ export function PacSegment({ pac }: { pac: PacState }) {
                     key={p.index}
                     type="button"
                     disabled={busy}
-                    onClick={() => void act(() => ipc.selectPacProfile(p.index))}
+                    onClick={() =>
+                      void act(async () => {
+                        await ipc.selectPacProfile(p.index);
+                        useBridge.getState().setPacProfileMissing(null);
+                      })
+                    }
                     className="flex w-full items-baseline gap-2 rounded-ctl px-2.5 py-1.5 text-left hover:bg-bg"
                   >
                     <span className="w-4">{p.active && <Check size={14} className="text-accent-fg" />}</span>

@@ -1,0 +1,6 @@
+Connected as ines.okafor@northwindtraders.com
+
+Active Environment                 Environment ID                       Environment Url                          Type       Organization ID
+       Northwind (default)         00000000-0000-0000-0000-000000000001 https://northwind.crm.dynamics.com/      Default    00000000-0000-0000-0000-0000000000a1
+*      Northwind Prod              00000000-0000-0000-0000-000000000002 https://northwind-prod.crm.dynamics.com/ Production 00000000-0000-0000-0000-0000000000a2
+       Northwind Dev               00000000-0000-0000-0000-000000000003 https://northwind-dev.crm.dynamics.com/  Sandbox    00000000-0000-0000-0000-0000000000a3

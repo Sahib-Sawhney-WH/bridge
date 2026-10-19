@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ipc } from "../../lib/ipc";
 import { useBridge } from "../../lib/store";
 import { AzSegment } from "./AzSegment";
+import { ContextSwitcher } from "./ContextSwitcher";
 import { PacSegment } from "./PacSegment";
 
 export function ContextBar() {
@@ -9,6 +10,8 @@ export function ContextBar() {
   const setPaletteOpen = useBridge((s) => s.setPaletteOpen);
   return (
     <header aria-label="Context" className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-chrome px-2">
+      <ContextSwitcher />
+      <span className="h-4 w-px bg-line" aria-hidden />
       {context.isLoading && (
         <div className="flex gap-3 px-2" aria-label="Loading sign-in state">
           <div className="h-3.5 w-44 rounded-ctl bg-raised" />

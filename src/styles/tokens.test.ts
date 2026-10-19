@@ -20,7 +20,7 @@ function contrast(a: string, b: string): number {
 const pairs: [string, string][] = [
   ["text", "bg"], ["text-muted", "bg"], ["text-faint", "bg"],
   ["text-faint", "bg-raised"], ["text-muted", "bg-raised"], ["text", "bg-sunken"],
-  ["accent-text", "bg-sunken"], ["on-accent", "accent"], ["danger", "danger-bg"],
+  ["accent-text", "bg-sunken"], ["on-accent", "accent"], ["danger", "danger-bg"], ["on-danger", "danger"],
   ["warn", "chrome"], ["text-muted", "chrome"],
 ];
 

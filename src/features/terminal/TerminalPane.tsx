@@ -79,6 +79,12 @@ export function TerminalPane() {
       events.onShellOutput((p) => term.write(p.data)),
       events.onRunOutput((p) => term.write(p.data)),
       events.onShellExit(() => restarter.onExit()),
+      // The backend stops PowerShell right after this event; the restarter brings it back with the
+      // new context, without counting it as a crash.
+      events.onContextSwitched((c) => {
+        term.write(`\r\n\x1b[2mSwitched to ${c.name}. Restarting PowerShell…\x1b[0m\r\n`);
+        restarter.expectExit();
+      }),
     ];
     startShell();
 

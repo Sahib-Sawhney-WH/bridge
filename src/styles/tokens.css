@@ -15,6 +15,7 @@
   --on-accent: #0b1f1b;
   --danger-bg: #3a1a1c;
   --danger: #f2a7a5;
+  --on-danger: #2a0e10;
   --warn: #e0b45c;
   /* Derived values: floating-layer shadow, modal scrim, text selection (accent at 30%). */
   --elevation-pop: 0 18px 48px rgb(5 6 7 / 0.55);
@@ -54,6 +55,7 @@
   --color-on-accent: var(--on-accent);
   --color-danger-bg: var(--danger-bg);
   --color-danger: var(--danger);
+  --color-on-danger: var(--on-danger);
   --color-warn: var(--warn);
   --font-sans: "Geist Variable", "Segoe UI Variable", system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", "Cascadia Mono", Consolas, monospace;

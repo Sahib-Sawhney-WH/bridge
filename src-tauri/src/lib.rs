@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod contexts;
 pub mod error;
+pub mod guardrails;
 pub mod history;
 pub mod ipc;
 pub mod paths;
@@ -75,7 +76,8 @@ pub fn run() {
             let runner = Arc::new(runner::Runner::new());
             let contexts = Arc::new(contexts::Contexts::new());
             let history = tauri::async_runtime::block_on(open_history(&paths::bridge_home().join("history.db")))?;
-            app.manage(ipc::AppState { catalog, runner, contexts, history });
+            let store = Arc::new(tauri::async_runtime::block_on(open_contexts(&paths::bridge_home()))?);
+            app.manage(ipc::AppState { catalog, runner, contexts, history, store, switching: tokio::sync::Mutex::new(()) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -96,6 +98,14 @@ pub fn run() {
             ipc::select_pac_profile,
             ipc::select_environment,
             ipc::list_history,
+            ipc::run_gate,
+            ipc::list_contexts,
+            ipc::active_context,
+            ipc::create_context,
+            ipc::update_context,
+            ipc::delete_context,
+            ipc::switch_context,
+            ipc::environment_type,
         ])
         .run(tauri::generate_context!());
     if let Err(err) = result {
@@ -112,6 +122,18 @@ async fn open_history(path: &std::path::Path) -> error::AppResult<history::Histo
         Err(err) => {
             eprintln!("History could not be opened, so this session keeps it in memory: {err}");
             history::History::in_memory().await
+        }
+    }
+}
+
+/// Contexts share history.db. If it can't be opened, Bridge still starts with only Default, in memory.
+async fn open_contexts(home: &std::path::Path) -> error::AppResult<contexts::store::ContextStore> {
+    let root = home.join("contexts");
+    match contexts::store::ContextStore::open(&home.join("history.db"), root.clone()).await {
+        Ok(s) => Ok(s),
+        Err(err) => {
+            eprintln!("Contexts could not be opened, so this session only has Default: {err}");
+            contexts::store::ContextStore::in_memory(root).await
         }
     }
 }

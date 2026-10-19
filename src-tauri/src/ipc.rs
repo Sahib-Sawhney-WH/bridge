@@ -15,6 +15,9 @@ pub struct AppState {
     pub runner: Arc<Runner>,
     pub contexts: Arc<crate::contexts::Contexts>,
     pub history: crate::history::History,
+    pub store: Arc<crate::contexts::store::ContextStore>,
+    /// Held across a whole switch (set_active + after_switch), so two never interleave.
+    pub switching: tokio::sync::Mutex<()>,
 }
 
 #[tauri::command]
@@ -64,22 +67,25 @@ pub fn run_command(
     argv: Vec<String>,
     cols: u16,
     rows: u16,
+    confirmation: Option<String>,
 ) -> AppResult<()> {
     let cli = argv
         .first()
         .and_then(|p| Cli::from_program(p))
         .ok_or_else(|| AppError::Invalid("Only az and pac commands can run from Bridge.".into()))?;
-    let launcher = state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))?;
+    // A refused run is not recorded in history: nothing ran.
+    check_confirmation(&gate_for(&state, command_id.as_deref(), &argv), confirmation.as_deref())?;
+    let launcher = launcher_for(&state, cli)?;
     let schema = command_id.as_deref().and_then(|id| state.catalog.command(id));
+    let ctx = state.store.active();
+    let mut context = state.contexts.snapshot();
+    if let Some(obj) = context.as_object_mut() {
+        obj.insert("contextId".into(), ctx.id.clone().into());
+        obj.insert("contextName".into(), ctx.name.clone().into());
+        obj.insert("production".into(), ctx.production.into());
+    }
     // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
-    let base = build_entry(
-        crate::catalog::cache::now_ms() as i64,
-        cli,
-        command_id,
-        &argv,
-        schema.as_ref(),
-        state.contexts.snapshot(),
-    );
+    let base = build_entry(crate::catalog::cache::now_ms() as i64, cli, command_id, &argv, schema.as_ref(), context);
     let started = Instant::now();
     let (out_app, out_id) = (app.clone(), run_id.clone());
     let (exit_app, exit_id) = (app, run_id.clone());
@@ -111,6 +117,32 @@ pub fn run_command(
         return Err(err);
     }
     Ok(())
+}
+
+/// The confirmation check `run_command` applies before spawning. `Repeat` is a UI step only:
+/// a second click proves nothing to the backend.
+pub fn check_confirmation(gate: &crate::guardrails::Gate, confirmation: Option<&str>) -> AppResult<()> {
+    match gate {
+        crate::guardrails::Gate::TypeName { expected, hint } if confirmation != Some(expected.as_str()) => {
+            Err(AppError::ConfirmationRequired(hint.clone()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn gate_for(state: &AppState, command_id: Option<&str>, argv: &[String]) -> crate::guardrails::Gate {
+    gate_with(&state.catalog, &state.store.active(), command_id, argv)
+}
+
+/// The gate for `argv` in `ctx`. Testable without Tauri state.
+fn gate_with(catalog: &CatalogService, ctx: &Context, command_id: Option<&str>, argv: &[String]) -> crate::guardrails::Gate {
+    let risk = crate::guardrails::effective_risk(command_id, argv, |id| catalog.command(id).map(|c| c.risk));
+    crate::guardrails::gate(risk, ctx.production, argv, &ctx.name)
+}
+
+#[tauri::command]
+pub fn run_gate(state: State<'_, AppState>, command_id: Option<String>, argv: Vec<String>) -> crate::guardrails::Gate {
+    gate_for(&state, command_id.as_deref(), &argv)
 }
 
 /// The history row for a run, before it finishes. Pure, so the redaction of what gets stored is
@@ -167,6 +199,7 @@ pub fn shell_start(app: AppHandle, state: State<'_, AppState>, cols: u16, rows: 
     state.runner.start_shell(
         cols,
         rows,
+        crate::contexts::store::env_for(&state.store.active()),
         move |data| {
             let _ = out.emit("shell://output", ShellOutput { data });
         },
@@ -188,8 +221,11 @@ pub fn shell_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> AppResu
 
 use crate::contexts::{self, AppContext, PacProfile, Subscription};
 
+/// Every az/pac launcher Bridge uses carries the active context's environment (AZURE_CONFIG_DIR).
 fn launcher_for(state: &AppState, cli: Cli) -> AppResult<crate::catalog::adapter::Launcher> {
-    state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))
+    let mut l = state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))?;
+    l.env.extend(crate::contexts::store::env_for(&state.store.active()));
+    Ok(l)
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
@@ -198,8 +234,15 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + '
 
 #[tauri::command]
 pub async fn get_context(state: State<'_, AppState>) -> AppResult<AppContext> {
-    let az = state.catalog.launcher(Cli::Az);
-    let pac = state.catalog.launcher(Cli::Pac);
+    let env = crate::contexts::store::env_for(&state.store.active());
+    let with_env = |l: Option<crate::catalog::adapter::Launcher>| {
+        l.map(|mut l| {
+            l.env.extend(env.clone());
+            l
+        })
+    };
+    let az = with_env(state.catalog.launcher(Cli::Az));
+    let pac = with_env(state.catalog.launcher(Cli::Pac));
     let az_task = tauri::async_runtime::spawn_blocking(move || contexts::az::state(az.as_ref()));
     let pac_task = tauri::async_runtime::spawn_blocking(move || contexts::pac::state(pac.as_ref()));
     let ctx = AppContext {
@@ -238,6 +281,96 @@ pub async fn select_pac_profile(state: State<'_, AppState>, index: u32) -> AppRe
 pub async fn select_environment(state: State<'_, AppState>, environment: String) -> AppResult<()> {
     let l = launcher_for(&state, Cli::Pac)?;
     blocking(move || contexts::pac::select_environment(&l, &environment)).await
+}
+
+use crate::contexts::store::{Context, ContextPatch};
+
+#[tauri::command]
+pub async fn list_contexts(state: State<'_, AppState>) -> AppResult<Vec<Context>> {
+    state.store.list().await
+}
+
+#[tauri::command]
+pub fn active_context(state: State<'_, AppState>) -> Context {
+    state.store.active()
+}
+
+#[tauri::command]
+pub async fn create_context(state: State<'_, AppState>, name: String, production: bool) -> AppResult<Context> {
+    state.store.create(&name, production).await
+}
+
+#[tauri::command]
+pub async fn update_context(state: State<'_, AppState>, id: String, patch: ContextPatch) -> AppResult<Context> {
+    state.store.update(&id, patch).await
+}
+
+/// What a switch did. `pac_profile_missing` names the context's pac profile when Bridge couldn't
+/// select it (gone, or `pac auth select` failed), so pac still points at the previous profile.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchResult {
+    pub context: Context,
+    pub pac_profile_missing: Option<String>,
+}
+
+fn begin_switch(lock: &tokio::sync::Mutex<()>) -> AppResult<tokio::sync::MutexGuard<'_, ()>> {
+    lock.try_lock().map_err(|_| AppError::Invalid("A switch is already in progress.".into()))
+}
+
+/// Returns the switch result when deleting the active context fell back to Default.
+#[tauri::command]
+pub async fn delete_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<Option<SwitchResult>> {
+    let _switching = begin_switch(&state.switching)?;
+    let was_active = state.store.active().id == id;
+    if was_active && state.runner.is_running() {
+        return Err(AppError::Invalid("Wait for the current run to finish.".into()));
+    }
+    state.store.delete(&id).await?;
+    if !was_active {
+        return Ok(None);
+    }
+    Ok(Some(after_switch(&app, &state).await))
+}
+
+#[tauri::command]
+pub async fn switch_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<SwitchResult> {
+    let _switching = begin_switch(&state.switching)?;
+    if state.runner.is_running() {
+        return Err(AppError::Invalid("Wait for the current run to finish.".into()));
+    }
+    state.store.set_active(&id).await?;
+    Ok(after_switch(&app, &state).await)
+}
+
+/// Points pac at the context's profile, restarts the shell so it inherits the new env, and tells
+/// the UI. The switch succeeds even when the profile can't be selected; the result says so.
+async fn after_switch(app: &AppHandle, state: &AppState) -> SwitchResult {
+    let ctx = state.store.active();
+    state.contexts.forget();
+    let pac_profile_missing = match (ctx.pac_profile.clone(), launcher_for(state, Cli::Pac)) {
+        (Some(profile), Ok(l)) => {
+            let name = profile.clone();
+            let selected = blocking(move || {
+                let index = contexts::pac::profile_index(&contexts::pac::profiles(&l)?, &name).ok_or(AppError::NotFound(name))?;
+                contexts::pac::select_profile(&l, index)
+            })
+            .await;
+            selected.is_err().then_some(profile)
+        }
+        // No profile named, or pac isn't installed (the pac segment already says so).
+        _ => None,
+    };
+    // The event goes first, so the UI expects the shell exit that stop_shell causes.
+    let _ = app.emit("context://switched", ctx.clone());
+    let _ = state.runner.stop_shell();
+    SwitchResult { context: ctx, pac_profile_missing }
+}
+
+#[tauri::command]
+pub async fn environment_type(state: State<'_, AppState>, url: String) -> AppResult<Option<String>> {
+    let Ok(l) = launcher_for(&state, Cli::Pac) else { return Ok(None) };
+    blocking(move || Ok(contexts::pac::environment_type(&l, &url))).await
 }
 
 #[cfg(test)]
@@ -303,6 +436,107 @@ mod tests {
         assert_eq!((entry.ts, entry.cli.as_str(), entry.context), (7, "az", ctx));
         assert_eq!(entry.command_id.as_deref(), Some("az demo token set"));
         assert_eq!((entry.exit_code, entry.duration_ms), (None, 0));
+    }
+
+    #[test]
+    fn typed_name_must_match_exactly() {
+        use crate::guardrails::Gate;
+        let g = Gate::TypeName { expected: "rg-x".into(), hint: "--resource-group".into() };
+        assert!(check_confirmation(&g, Some("rg-x")).is_ok());
+        for wrong in [None, Some("RG-X"), Some("rg-x "), Some("")] {
+            let err = check_confirmation(&g, wrong).unwrap_err().to_string();
+            assert!(err.contains("--resource-group") && !err.contains("rg-x"), "{err}");
+        }
+        assert!(check_confirmation(&Gate::Repeat, None).is_ok());
+        assert!(check_confirmation(&Gate::None, None).is_ok());
+    }
+
+    struct OfflineAz;
+    impl crate::catalog::adapter::CliAdapter for OfflineAz {
+        fn cli(&self) -> Cli {
+            Cli::Az
+        }
+        fn locate(&self) -> Option<crate::catalog::adapter::Launcher> {
+            None
+        }
+        fn version(&self, _: &crate::catalog::adapter::Launcher) -> AppResult<String> {
+            Err(AppError::Process("offline".into()))
+        }
+        fn dump(&self, _: &crate::catalog::adapter::Launcher, _: &str) -> AppResult<crate::catalog::adapter::DumpResult> {
+            Err(AppError::Process("offline".into()))
+        }
+    }
+
+    fn cmd(id: &str, risk: Risk) -> CommandSchema {
+        CommandSchema { id: id.into(), path: id.split(' ').skip(1).map(String::from).collect(), risk, params: vec![], ..schema() }
+    }
+
+    /// A cached az catalog with the repo's real overlays applied, as the app loads it.
+    fn catalog(dir: &std::path::Path) -> CatalogService {
+        let commands = vec![
+            cmd("az group list", Risk::Low),
+            cmd("az group delete", Risk::High),
+            cmd("az keyvault secret show", Risk::Low),
+        ];
+        let file = crate::catalog::cache::CatalogFile { cli: Cli::Az, version: "1".into(), generated_at: 1, commands, skipped: vec![] };
+        crate::catalog::cache::write(dir, &file).unwrap();
+        let overlays = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("catalog").join("overlays");
+        let svc = CatalogService::new(vec![Arc::new(OfflineAz)], dir.to_path_buf(), None, Some(overlays));
+        svc.load_cached();
+        svc
+    }
+
+    fn prod() -> Context {
+        Context {
+            id: "c1".into(),
+            name: "Contoso".into(),
+            production: true,
+            az_config_dir: None,
+            pac_profile: None,
+            pac_environment: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_low_risk_id_cannot_hide_a_delete_argv() {
+        use crate::guardrails::Gate;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        let argv = v(&["az", "group", "delete", "--name", "rg-x"]);
+        assert_eq!(gate_with(&svc, &prod(), Some("az group list"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+        // An id the catalog doesn't know falls back to the argv's own command.
+        assert_eq!(gate_with(&svc, &prod(), Some("az nope"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+    }
+
+    #[test]
+    fn without_an_id_the_argv_command_keeps_its_overlay_risk() {
+        use crate::guardrails::Gate;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        assert_eq!(svc.command("az keyvault secret show").map(|c| c.risk), Some(Risk::High), "overlay must apply");
+        let argv = v(&["az", "keyvault", "secret", "show", "--vault-name", "kv", "--name", "s1"]);
+        assert_eq!(gate_with(&svc, &prod(), None, &argv), Gate::TypeName { expected: "s1".into(), hint: "--name".into() });
+        // A low-risk command still runs without a gate.
+        assert_eq!(gate_with(&svc, &prod(), Some("az group list"), &v(&["az", "group", "list"])), Gate::None);
+    }
+
+    #[test]
+    fn a_second_switch_is_refused_while_one_is_in_progress() {
+        let lock = tokio::sync::Mutex::new(());
+        let first = begin_switch(&lock).unwrap();
+        assert_eq!(begin_switch(&lock).unwrap_err().to_string(), "A switch is already in progress.");
+        drop(first);
+        assert!(begin_switch(&lock).is_ok());
+    }
+
+    #[test]
+    fn switch_result_serializes_for_the_ui() {
+        let j = serde_json::to_value(SwitchResult { context: prod(), pac_profile_missing: Some("old".into()) }).unwrap();
+        assert_eq!(j["context"]["name"], "Contoso");
+        assert_eq!(j["pacProfileMissing"], "old");
+        let j = serde_json::to_value(SwitchResult { context: prod(), pac_profile_missing: None }).unwrap();
+        assert!(j["pacProfileMissing"].is_null());
     }
 
     #[test]

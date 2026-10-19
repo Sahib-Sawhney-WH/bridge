@@ -43,3 +43,41 @@ test("enum defaults that match no choice, or are boolean, are dropped", () => {
   });
   expect(useBridge.getState().values).toEqual({});
 });
+
+const cmdWith = (cli: "az" | "pac", name: string): CommandSchema => ({
+  ...schema,
+  cli,
+  params: [{ name, aliases: [], type: "string", required: false, help: "" }],
+});
+const pacCommandWith = (name: string) => cmdWith("pac", name);
+const azCommandWith = (name: string) => cmdWith("az", name);
+
+test("pac --environment starts as the active context's environment", () => {
+  useBridge.getState().setActiveContext({ id: "c", name: "Contoso", production: true, azConfigDir: "x", pacProfile: null, pacEnvironment: "https://c.crm.dynamics.com/", createdAt: 1 });
+  useBridge.getState().selectCommand(pacCommandWith("--environment"));
+  expect(useBridge.getState().values["--environment"]).toBe("https://c.crm.dynamics.com/");
+});
+
+test("explicit values (history re-run, examples) are never overridden by the context", () => {
+  useBridge.getState().setActiveContext({ id: "c", name: "C", production: false, azConfigDir: null, pacProfile: null, pacEnvironment: "https://c.crm.dynamics.com/", createdAt: 1 });
+  useBridge.getState().selectCommand(pacCommandWith("--environment"), { "--environment": "https://other/" });
+  expect(useBridge.getState().values["--environment"]).toBe("https://other/");
+});
+
+test("az commands are not pre-filled", () => {
+  useBridge.getState().setActiveContext({ id: "c", name: "C", production: false, azConfigDir: null, pacProfile: null, pacEnvironment: "https://c/", createdAt: 1 });
+  useBridge.getState().selectCommand(azCommandWith("--environment"));
+  expect(useBridge.getState().values["--environment"]).toBeUndefined();
+});
+
+test("selecting another command clears a pending confirmation", () => {
+  useBridge.getState().setConfirm({ kind: "repeat", argv: ["az"], until: Date.now() + 5000 });
+  useBridge.getState().selectCommand(azCommandWith("--name"));
+  expect(useBridge.getState().confirm).toBeNull();
+});
+
+test("clearing the command clears a pending confirmation", () => {
+  useBridge.getState().setConfirm({ kind: "repeat", argv: ["az"], until: Date.now() + 5000 });
+  useBridge.getState().clearCommand();
+  expect(useBridge.getState().confirm).toBeNull();
+});

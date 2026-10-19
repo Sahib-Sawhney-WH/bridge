@@ -49,3 +49,42 @@ test("exits spread over more than 10 seconds keep restarting", () => {
   }
   expect(start).toHaveBeenCalledTimes(6);
 });
+
+test("a context switch's restart doesn't count toward the cap and prints no exit notice", () => {
+  const { r, start, write } = setup();
+  r.onExit();
+  r.onExit();
+  expect(start).toHaveBeenCalledTimes(2);
+  write.mockClear();
+  // The backend stops PowerShell on a switch: that exit is expected.
+  r.expectExit();
+  r.onExit();
+  expect(start).toHaveBeenCalledTimes(3);
+  expect(write).not.toHaveBeenCalled();
+  // Still one automatic restart left before the cap.
+  r.onExit();
+  expect(start).toHaveBeenCalledTimes(4);
+  r.onExit();
+  expect(start).toHaveBeenCalledTimes(4);
+  expect(write).toHaveBeenLastCalledWith(expect.stringContaining(RESTART_NOTICE));
+});
+
+test("only the next exit is expected", () => {
+  const { r, start, write } = setup();
+  r.expectExit();
+  r.onExit();
+  write.mockClear();
+  r.onExit();
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenCalledWith(expect.stringContaining("PowerShell exited"));
+});
+
+test("a switch while PowerShell is stopped starts it for the new context", () => {
+  const { r, start } = setup();
+  for (let i = 0; i < 4; i++) r.onExit();
+  expect(start).toHaveBeenCalledTimes(3);
+  // No shell is running, so no exit will come: start at once.
+  r.expectExit();
+  expect(start).toHaveBeenCalledTimes(4);
+  expect(r.onInput("x")).toBe(false);
+});

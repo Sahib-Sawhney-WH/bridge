@@ -5,7 +5,7 @@ import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
 import { useBridge } from "../../lib/store";
 import { Palette } from "./Palette";
 
-const missing = vi.hoisted(() => ({ on: false }));
+const missing = vi.hoisted(() => ({ on: false, history: [] as unknown[] }));
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     searchIndex: () => Promise.resolve([
@@ -14,7 +14,7 @@ vi.mock("../../lib/ipc", () => ({
       { id: "pac env list", cli: "pac", summary: "List all Dataverse environments.", risk: "low" },
     ]),
     catalogStatus: () => Promise.resolve(missing.on ? [{ cli: "pac", state: "missing", version: null, commands: 0, generatedAt: null, skipped: [], message: null }] : [{ cli: "az", state: "ready", version: "2.81.0", commands: 6003, generatedAt: Date.now(), skipped: [], message: null }]),
-    listHistory: () => Promise.resolve([]),
+    listHistory: () => Promise.resolve(missing.history),
     getCommand: () => Promise.resolve(fixture),
   },
 }));
@@ -66,5 +66,23 @@ test("Enter on the focused Copy button copies and does not open a command", asyn
     expect(useBridge.getState().command).toBeNull();
   } finally {
     missing.on = false;
+  }
+});
+
+test("history rows show the context a run happened in, with a PROD tag", async () => {
+  const row = (id: number, context: Record<string, unknown>) => ({ id, ts: id, cli: "az", commandId: null, argv: ["az", "group", "list", String(id)], context, exitCode: 0, durationMs: 1 });
+  missing.history = [row(2, { contextName: "Contoso PROD", production: true }), row(1, {})];
+  try {
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "history" }));
+    const options = await screen.findAllByRole("option");
+    expect(options[0]).toHaveTextContent("Contoso PROD");
+    expect(options[0]).toHaveTextContent("PROD");
+    expect(options[1]).not.toHaveTextContent("Contoso");
+    expect(options[1]).not.toHaveTextContent("PROD");
+  } finally {
+    missing.history = [];
   }
 });

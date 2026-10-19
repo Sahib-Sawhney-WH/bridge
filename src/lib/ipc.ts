@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  AppContext, CatalogStatus, CommandSchema, HistoryEntry, IndexEntry, PacProfile, Subscription,
+  AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, Gate, HistoryEntry, IndexEntry,
+  PacProfile, Subscription, SwitchResult,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -11,8 +12,9 @@ export const ipc = {
   getCommand: (id: string) => invoke<CommandSchema>("get_command", { id }),
   catalogStatus: () => invoke<CatalogStatus[]>("catalog_status"),
 
-  runCommand: (runId: string, commandId: string | null, argv: string[], cols: number, rows: number) =>
-    invoke<void>("run_command", { runId, commandId, argv, cols, rows }),
+  runCommand: (runId: string, commandId: string | null, argv: string[], cols: number, rows: number, confirmation: string | null = null) =>
+    invoke<void>("run_command", { runId, commandId, argv, cols, rows, confirmation }),
+  runGate: (commandId: string | null, argv: string[]) => invoke<Gate>("run_gate", { commandId, argv }),
   runWrite: (runId: string, data: string) => invoke<void>("run_write", { runId, data }),
   runResize: (runId: string, cols: number, rows: number) => invoke<void>("run_resize", { runId, cols, rows }),
   cancelRun: (runId: string) => invoke<void>("cancel_run", { runId }),
@@ -29,6 +31,15 @@ export const ipc = {
   listPacProfiles: () => invoke<PacProfile[]>("list_pac_profiles"),
   selectPacProfile: (index: number) => invoke<void>("select_pac_profile", { index }),
   selectEnvironment: (environment: string) => invoke<void>("select_environment", { environment }),
+
+  listContexts: () => invoke<Context[]>("list_contexts"),
+  activeContext: () => invoke<Context>("active_context"),
+  createContext: (name: string, production: boolean) => invoke<Context>("create_context", { name, production }),
+  updateContext: (id: string, patch: ContextPatch) => invoke<Context>("update_context", { id, patch }),
+  /** The switch result when the active context was deleted and Bridge fell back to Default. */
+  deleteContext: (id: string) => invoke<SwitchResult | null>("delete_context", { id }),
+  switchContext: (id: string) => invoke<SwitchResult>("switch_context", { id }),
+  environmentType: (url: string) => invoke<EnvironmentType | null>("environment_type", { url }),
 };
 
 export type RunOutput = { runId: string; data: string };
@@ -42,4 +53,5 @@ export const events = {
   onShellExit: (cb: () => void): Promise<Unlisten> => listen("shell://exit", () => cb()),
   onCatalogUpdated: (cb: (s: CatalogStatus[]) => void): Promise<Unlisten> =>
     listen<CatalogStatus[]>("catalog://updated", (e) => cb(e.payload)),
+  onContextSwitched: (cb: (c: Context) => void): Promise<Unlisten> => listen<Context>("context://switched", (e) => cb(e.payload)),
 };

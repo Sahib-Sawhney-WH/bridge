@@ -79,6 +79,11 @@ pub fn state(launcher: Option<&Launcher>) -> PacState {
     }
 }
 
+/// The `pac auth select --index` value for the profile named `name`, if it still exists.
+pub fn profile_index(profiles: &[PacProfile], name: &str) -> Option<u32> {
+    profiles.iter().find(|p| p.name.as_deref() == Some(name)).map(|p| p.index)
+}
+
 pub fn select_profile(launcher: &Launcher, index: u32) -> AppResult<()> {
     let idx = index.to_string();
     let (code, out, err) = pac(launcher, &["auth", "select", "--index", &idx])?;
@@ -94,6 +99,37 @@ pub fn select_environment(launcher: &Launcher, environment: &str) -> AppResult<(
         return Err(AppError::Process(if err.trim().is_empty() { out } else { err }.trim().to_string()));
     }
     Ok(())
+}
+
+/// (environment URL, type) pairs from `pac admin list`. Columns are found from the header, so
+/// extra or reordered columns don't break it; a header without "Environment Url" and "Type" yields nothing.
+pub fn parse_admin_types(text: &str) -> Vec<(String, String)> {
+    let mut lines = text.lines().skip_while(|l| !l.contains("Environment Url"));
+    let Some(header) = lines.next() else { return vec![] };
+    let (Some(url_at), Some(type_at)) = (header.find("Environment Url"), header.find("Type")) else { return vec![] };
+    let next_col = |from: usize| {
+        // Start of the next header word after `from`'s column name.
+        header[from..].find("  ").and_then(|gap| header[from + gap..].find(|c: char| c != ' ').map(|w| from + gap + w)).unwrap_or(usize::MAX)
+    };
+    let (url_end, type_end) = (next_col(url_at), next_col(type_at));
+    let cell = |l: &str, a: usize, b: usize| l.get(a.min(l.len())..b.min(l.len())).map(str::trim).unwrap_or("").to_string();
+    lines
+        .map(|l| (cell(l, url_at, url_end), cell(l, type_at, type_end)))
+        .filter(|(u, t)| u.starts_with("https://") && !t.is_empty())
+        .collect()
+}
+
+fn same_url(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'))
+}
+
+/// The environment's type in lower case ("production", "sandbox", ...), or None on any failure.
+pub fn environment_type(launcher: &Launcher, url: &str) -> Option<String> {
+    let (code, out, _) = pac(launcher, &["admin", "list"]).ok()?;
+    if code != 0 {
+        return None;
+    }
+    parse_admin_types(&out).into_iter().find(|(u, _)| same_url(u, url)).map(|(_, t)| t.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -118,6 +154,14 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_profile_by_name() {
+        let p = parse_auth_list(&fixture("pac-auth-list.txt"));
+        assert_eq!(profile_index(&p, "prod"), Some(2));
+        assert_eq!(profile_index(&p, "gone"), None);
+        assert_eq!(profile_index(&[], "prod"), None);
+    }
+
+    #[test]
     fn no_profiles_message_is_empty() {
         assert!(parse_auth_list("No profiles were found on this computer. Please run 'pac auth create' to create one.").is_empty());
     }
@@ -127,5 +171,19 @@ mod tests {
         let (name, url) = parse_env_who(&fixture("pac-env-who.txt"));
         assert_eq!(name.as_deref(), Some("Northwind (default)"));
         assert_eq!(url.as_deref(), Some("https://northwind.crm.dynamics.com/"));
+    }
+
+    #[test]
+    fn parses_admin_types() {
+        let t = parse_admin_types(&fixture("pac-admin-list.txt"));
+        assert_eq!(t.len(), 3);
+        assert!(t.contains(&("https://northwind-prod.crm.dynamics.com/".into(), "Production".into())));
+        assert!(t.contains(&("https://northwind-dev.crm.dynamics.com/".into(), "Sandbox".into())));
+        assert!(parse_admin_types("Error: not signed in").is_empty());
+    }
+
+    #[test]
+    fn urls_match_ignoring_case_and_trailing_slash() {
+        assert!(same_url("https://A.crm.dynamics.com/", "https://a.crm.dynamics.com"));
     }
 }

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useQueryClient } from "@tanstack/react-query";
 import { ContextBar } from "./features/contexts/ContextBar";
+import { ConfirmDialog } from "./features/guardrails/ConfirmDialog";
 import { Palette } from "./features/palette/Palette";
 import { runCurrentCommand } from "./features/form/CommandForm";
 import { FormPane } from "./features/form/FormPane";
@@ -28,7 +29,7 @@ export function App() {
       } else if (e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
-        runCurrentCommand();
+        void runCurrentCommand();
       }
     };
     window.addEventListener("keydown", onKey, { capture: true });
@@ -47,6 +48,11 @@ export function App() {
         queryClient.setQueryData(["catalogStatus"], statuses);
         void queryClient.invalidateQueries({ queryKey: ["index"] });
       }),
+      // Also fires when deleting the active context falls back to Default.
+      events.onContextSwitched(() => {
+        void queryClient.invalidateQueries({ queryKey: ["context"] });
+        void queryClient.invalidateQueries({ queryKey: ["activeContext"] });
+      }),
     ];
     return () => subs.forEach((p) => void p.then((off) => off()));
   }, [queryClient]);
@@ -64,6 +70,7 @@ export function App() {
         </Panel>
       </PanelGroup>
       <Palette />
+      <ConfirmDialog />
     </div>
   );
 }
