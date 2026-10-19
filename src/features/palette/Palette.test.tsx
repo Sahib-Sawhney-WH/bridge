@@ -162,6 +162,25 @@ test("Alt+Enter on a history row opens the picker", async () => {
   }
 });
 
+test("a loop item's history row names the item", async () => {
+  missing.history = [
+    { id: 1, ts: 1, cli: "az", commandId: "az group list", argv: ["az", "group", "list", "--password", "***"], context: { runbook: { name: "Ops", step: 3, item: 2 } }, exitCode: 0, durationMs: 1 },
+  ];
+  try {
+    useRunbook.setState({ pending: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    const search = await screen.findByRole("textbox", { name: "Search commands" });
+    await user.click(search);
+    await user.keyboard("{Tab}");
+    await screen.findByRole("textbox", { name: "Search history" });
+    expect(await screen.findByText("Ops · step 3 · item 2")).toBeInTheDocument();
+  } finally {
+    missing.history = [];
+  }
+});
+
 test("the row button captures a history row with a command id and is not a tab stop", async () => {
   missing.history = [
     { id: 1, ts: 1, cli: "az", commandId: "az group list", argv: ["az", "group", "list"], context: {}, exitCode: 0, durationMs: 1 },

@@ -97,6 +97,13 @@ pub struct ParamSchema {
     pub group: Option<String>,
 }
 
+/// A field a command prints in its JSON result, with a friendly label. Curated by overlays only.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ResultField {
+    pub name: String,
+    pub label: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandSchema {
@@ -113,6 +120,8 @@ pub struct CommandSchema {
     pub status: Option<Status>,
     pub supports_json_output: bool,
     pub params: Vec<ParamSchema>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub result_fields: Vec<ResultField>,
     pub source: Source,
 }
 
@@ -147,6 +156,17 @@ mod tests {
         assert_eq!(schema.cli, Cli::Az);
         assert_eq!(schema.params.len(), 6);
         assert_eq!(schema.params[2].secret, Some(true));
+        let back: serde_json::Value = serde_json::to_value(&schema).unwrap();
+        let original: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, original);
+    }
+
+    #[test]
+    fn a_schema_with_result_fields_round_trips() {
+        let text = std::fs::read_to_string(fixtures_dir().join("catalog").join("pac-admin-create.json")).unwrap();
+        let schema: CommandSchema = serde_json::from_str(&text).unwrap();
+        assert_eq!(schema.result_fields[0].name, "EnvironmentId");
+        assert_eq!(schema.result_fields.len(), 2);
         let back: serde_json::Value = serde_json::to_value(&schema).unwrap();
         let original: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(back, original);

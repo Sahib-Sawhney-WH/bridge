@@ -146,6 +146,7 @@ fn to_schema(path: &[String], summary: &str, flags: Vec<PacFlag>, version: &str)
         risk: risk_for_verb(path.last().map(String::as_str).unwrap_or("")),
         status: Some(if preview { Status::Preview } else { Status::Ga }),
         supports_json_output: false,
+        result_fields: vec![],
         params,
         source: Source { generated_from: GeneratedFrom::Help, cli_version: version.to_string(), overlay: None },
     }

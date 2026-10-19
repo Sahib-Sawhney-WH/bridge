@@ -132,6 +132,7 @@ fn map_command(raw: RawCommand, version: &str) -> CommandSchema {
         risk: risk_for_verb(&verb),
         status: Some(status),
         supports_json_output: true,
+        result_fields: vec![],
         params,
         source: Source { generated_from: GeneratedFrom::Knack, cli_version: version.to_string(), overlay: None },
         path,

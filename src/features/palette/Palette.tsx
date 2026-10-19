@@ -352,7 +352,7 @@ function HistoryContext({ context }: { context: Record<string, unknown> }) {
   const rb = context.runbook;
   const tag =
     rb && typeof rb === "object" && "name" in rb && "step" in rb && typeof rb.name === "string" && typeof rb.step === "number"
-      ? `${rb.name} · step ${rb.step}`
+      ? `${rb.name} · step ${rb.step}${"item" in rb && typeof rb.item === "number" ? ` · item ${rb.item}` : ""}`
       : null;
   if (!name && !tag) return null;
   return (

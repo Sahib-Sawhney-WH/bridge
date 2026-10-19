@@ -204,6 +204,7 @@ mod tests {
             risk: Risk::Medium,
             status: None,
             supports_json_output: false,
+            result_fields: vec![],
             params: vec![
                 ParamSchema {
                     name: "--payload".into(),
@@ -267,6 +268,7 @@ mod tests {
             risk: Risk::Medium,
             status: None,
             supports_json_output: false,
+            result_fields: vec![],
             params,
             source: Source { generated_from: GeneratedFrom::Knack, cli_version: "1.0.0".into(), overlay: None },
         }

@@ -127,6 +127,7 @@ mod tests {
             risk,
             status: None,
             supports_json_output: true,
+            result_fields: vec![],
             params,
             source: Source { generated_from: GeneratedFrom::Knack, cli_version: "1".into(), overlay: None },
         }

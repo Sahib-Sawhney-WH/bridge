@@ -4,6 +4,8 @@ export type Risk = "low" | "medium" | "high";
 export type CommandStatus = "ga" | "preview" | "experimental" | "deprecated";
 export type ParamType = "string" | "int" | "bool" | "enum" | "json" | "file" | "list";
 
+export type ResultField = { name: string; label: string };
+
 export type CommandSchema = {
   id: string;
   cli: Cli;
@@ -15,6 +17,8 @@ export type CommandSchema = {
   status?: CommandStatus;
   supportsJsonOutput: boolean;
   params: ParamSchema[];
+  /** Curated JSON result fields (overlays only). Absent when none. */
+  resultFields?: ResultField[];
   source: { generatedFrom: "knack" | "help" | "openapi"; cliVersion: string; overlay?: string };
 };
 
@@ -124,7 +128,7 @@ export type RunbookSummary = { slug: string; name: string; description?: string;
 export type RunbookList = { runbooks: RunbookSummary[]; skipped: string[] };
 export type ExportTarget = "powerShell" | "bash" | "gitHubActions" | "azureDevOps";
 /** Which runbook step a run came from. `step` is 1-based; the name is capped at 200 characters. */
-export type RunbookTag = { name: string; step: number };
+export type RunbookTag = { name: string; step: number; item?: number };
 
 export type Theme = "system" | "light" | "dark";
 export type Settings = { theme: Theme; updateUrl: string | null; updateUrlLocked: boolean; canUpdate: boolean; defaultShell: string | null };

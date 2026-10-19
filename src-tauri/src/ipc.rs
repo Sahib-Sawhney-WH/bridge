@@ -32,6 +32,9 @@ pub struct RunbookTag {
     pub name: String,
     /// 1-based step number.
     pub step: u32,
+    /// 1-based loop item, when the step ran once per item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
 }
 
 const TAG_NAME_MAX: usize = 200;
@@ -40,7 +43,11 @@ const TAG_NAME_MAX: usize = 200;
 pub fn with_runbook(mut context: serde_json::Value, tag: Option<&RunbookTag>) -> serde_json::Value {
     if let (Some(tag), Some(obj)) = (tag, context.as_object_mut()) {
         let name: String = tag.name.chars().take(TAG_NAME_MAX).collect();
-        obj.insert("runbook".into(), serde_json::json!({ "name": name, "step": tag.step }));
+        let mut value = serde_json::json!({ "name": name, "step": tag.step });
+        if let (Some(item), Some(map)) = (tag.item, value.as_object_mut()) {
+            map.insert("item".into(), item.into());
+        }
+        obj.insert("runbook".into(), value);
     }
     context
 }
@@ -754,6 +761,7 @@ mod tests {
             risk: Risk::Medium,
             status: None,
             supports_json_output: false,
+            result_fields: vec![],
             params: vec![
                 param("--payloads", ParamType::List, true),
                 param("--secrets", ParamType::List, false),
@@ -963,12 +971,22 @@ mod tests {
 
     #[test]
     fn a_runbook_tag_lands_in_the_history_context() {
-        let tag = RunbookTag { name: "x".repeat(300), step: 2 };
+        let tag = RunbookTag { name: "x".repeat(300), step: 2, item: None };
         let out = with_runbook(serde_json::json!({"contextName": "C"}), Some(&tag));
         assert_eq!(out["runbook"], serde_json::json!({"name": "x".repeat(200), "step": 2}));
         assert_eq!(out["contextName"], "C");
         let v = serde_json::json!({"contextName": "C"});
         assert_eq!(with_runbook(v.clone(), None), v);
+    }
+
+    #[test]
+    fn the_history_tag_carries_the_item() {
+        let tag = RunbookTag { name: "Ops".into(), step: 3, item: Some(2) };
+        let out = with_runbook(serde_json::json!({}), Some(&tag));
+        assert_eq!(out, serde_json::json!({"runbook": {"name": "Ops", "step": 3, "item": 2}}));
+        let tag = RunbookTag { name: "Ops".into(), step: 3, item: None };
+        let out = with_runbook(serde_json::json!({}), Some(&tag));
+        assert!(out["runbook"].get("item").is_none());
     }
 
     #[test]

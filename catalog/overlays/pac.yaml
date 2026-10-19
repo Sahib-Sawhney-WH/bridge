@@ -11,3 +11,9 @@ commands:
     summary: Choose the default environment for the active profile.
   "pac env who":
     summary: Show which environment you're connected to.
+  "pac admin create":
+    # Field names come from the Bridge spec. Unverified until checked with a live pac:
+    # Microsoft Learn shows no JSON sample for this command.
+    resultFields:
+      - { name: EnvironmentId, label: Environment ID }
+      - { name: EnvironmentUrl, label: Environment URL }

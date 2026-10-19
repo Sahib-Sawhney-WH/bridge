@@ -1,0 +1,19 @@
+{
+  "id": "pac admin create",
+  "cli": "pac",
+  "path": ["admin", "create"],
+  "summary": "Create a new environment.",
+  "examples": [],
+  "risk": "medium",
+  "status": "ga",
+  "supportsJsonOutput": true,
+  "params": [
+    { "name": "--name", "aliases": ["-n"], "type": "string", "required": false, "help": "Name of the environment." },
+    { "name": "--json", "aliases": [], "type": "bool", "required": false, "help": "Print the result as JSON." }
+  ],
+  "resultFields": [
+    { "name": "EnvironmentId", "label": "Environment ID" },
+    { "name": "EnvironmentUrl", "label": "Environment URL" }
+  ],
+  "source": { "generatedFrom": "help", "cliVersion": "1.0.0" }
+}
