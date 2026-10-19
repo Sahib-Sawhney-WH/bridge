@@ -70,8 +70,15 @@ pub fn run_capture_timeout(program: &Path, args: &[String], env: &[(String, Stri
     let stderr = child.stderr.take().map(drain);
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => {
+                // Don't leave the process running when we can no longer wait on it.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.into());
+            }
         }
         if Instant::now() >= deadline {
             let _ = child.kill();

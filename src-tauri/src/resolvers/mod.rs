@@ -217,12 +217,12 @@ pub fn outcome(r: &Resolver, code: i32, stdout: &str, stderr: &str) -> ResolveRe
     }
 }
 
-/// The first line containing "error" (any case) in stderr then stdout, else the first non-empty
-/// line of the same. ANSI stripped, redacted, at most 200 characters.
+/// The first line that starts with "error" (any case: az `ERROR:`, pac `Error:`) in stderr then
+/// stdout, else the first non-empty line of the same. ANSI stripped, redacted, at most 200 characters.
 fn failure_text(cli: Cli, code: i32, stdout: &str, stderr: &str) -> String {
     let lines: Vec<String> =
         stderr.lines().chain(stdout.lines()).map(|l| strip_ansi(l).trim().to_string()).filter(|l| !l.is_empty()).collect();
-    let line = lines.iter().find(|l| l.to_ascii_lowercase().contains("error")).or(lines.first());
+    let line = lines.iter().find(|l| l.to_ascii_lowercase().starts_with("error")).or(lines.first());
     match line {
         Some(l) => crate::redact::redact_text(l).chars().take(MAX_ERROR_CHARS).collect(),
         None => format!("{} exited with code {code}.", cli.program()),
@@ -461,13 +461,17 @@ resolvers:
     }
 
     #[test]
-    fn the_error_line_is_the_first_one_mentioning_error_else_the_first_non_empty() {
+    fn the_error_line_is_the_first_one_starting_with_error_else_the_first_non_empty() {
         let r = group_resolver();
-        // Case-insensitive, and stdout counts when stderr has no such line.
-        assert_eq!(outcome(&r, 1, "boom: Error code 7\n", "WARNING: noise\n").error.as_deref(), Some("boom: Error code 7"));
-        // No line mentions an error: the first non-empty line, stderr before stdout.
+        // Case-insensitive prefix, and stdout counts when stderr has no such line.
+        assert_eq!(outcome(&r, 1, "Error: boom 7\n", "WARNING: noise\n").error.as_deref(), Some("Error: boom 7"));
+        // A WARNING that merely mentions errors, or a data line, never wins over the real one.
+        let stderr = "WARNING: pass --only-show-errors to hide this\nERROR: real problem\n";
+        assert_eq!(outcome(&r, 1, "rg-error-logs", stderr).error.as_deref(), Some("ERROR: real problem"));
+        // No line starts with "error": the first non-empty line, stderr before stdout.
         assert_eq!(outcome(&r, 1, "from stdout", "\n  first line  \nsecond").error.as_deref(), Some("first line"));
         assert_eq!(outcome(&r, 1, "only stdout", "").error.as_deref(), Some("only stdout"));
+        assert_eq!(outcome(&r, 1, "", "has errors inside\nsecond").error.as_deref(), Some("has errors inside"));
     }
 
     #[test]
