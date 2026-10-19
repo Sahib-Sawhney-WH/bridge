@@ -26,3 +26,20 @@ test("run lifecycle", () => {
   s.finishRun("r1", 1, 2300);
   expect(useBridge.getState().run).toMatchObject({ status: "done", exitCode: 1, durationMs: 2300 });
 });
+
+const enumParam = (name: string, dflt: unknown, choices: string[]) => ({
+  name, aliases: [], type: "enum" as const, required: false, default: dflt, choices, help: "",
+});
+
+test("enum defaults take the matching choice's casing", () => {
+  useBridge.getState().selectCommand({ ...schema, params: [enumParam("--sku", "Basic", ["basic", "premium"])] });
+  expect(useBridge.getState().values).toEqual({ "--sku": "basic" });
+});
+
+test("enum defaults that match no choice, or are boolean, are dropped", () => {
+  useBridge.getState().selectCommand({
+    ...schema,
+    params: [enumParam("--commit-trigger-enabled", true, ["false", "true"]), enumParam("--tier", "Gold", ["basic"])],
+  });
+  expect(useBridge.getState().values).toEqual({});
+});

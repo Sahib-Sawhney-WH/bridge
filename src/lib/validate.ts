@@ -22,7 +22,8 @@ export function validate(schema: CommandSchema, values: FormValues): FieldErrors
         errors[p.name] = "Enter valid JSON.";
       }
     }
-    if (p.type === "enum" && p.choices?.length && !p.choices.includes(text)) {
+    // az matches choices case-insensitively, so Bridge does too.
+    if (p.type === "enum" && p.choices?.length && !p.choices.some((c) => c.toLowerCase() === text.toLowerCase())) {
       errors[p.name] = `Pick one of: ${p.choices.join(", ")}.`;
     }
   }

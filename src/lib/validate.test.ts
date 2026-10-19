@@ -26,3 +26,8 @@ test("typed fields", () => {
   expect(validate(typed, { "--sku": "Gold" })["--sku"]).toBe("Pick one of: Basic, Standard.");
   expect(firstError(typed, {})).toBeNull();
 });
+
+test("enum values match choices case-insensitively", () => {
+  expect(validate(typed, { "--sku": "basic" })).toEqual({});
+  expect(validate(typed, { "--sku": "STANDARD" })).toEqual({});
+});

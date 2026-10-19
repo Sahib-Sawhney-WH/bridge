@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { FormValue, FormValues } from "./argv";
-import type { CommandSchema } from "./schema";
+import type { CommandSchema, ParamSchema } from "./schema";
 
 export type RunState = {
   runId: string;
@@ -27,10 +27,22 @@ type BridgeState = {
   failRun: (runId: string, error: string) => void;
 };
 
+/** An enum default in the choice's own casing, or nothing if it matches no choice (az has
+ *  enum params with boolean defaults, and defaults cased differently from their choices). */
+function enumDefault(p: ParamSchema): string | undefined {
+  if (typeof p.default !== "string" && typeof p.default !== "number") return undefined;
+  const text = String(p.default);
+  if (!p.choices?.length) return text;
+  return p.choices.find((c) => c.toLowerCase() === text.toLowerCase());
+}
+
 function defaults(command: CommandSchema): FormValues {
   const out: FormValues = {};
   for (const p of command.params) {
-    if (typeof p.default === "string" || typeof p.default === "boolean") out[p.name] = p.default;
+    if (p.type === "enum") {
+      const value = enumDefault(p);
+      if (value !== undefined) out[p.name] = value;
+    } else if (typeof p.default === "string" || typeof p.default === "boolean") out[p.name] = p.default;
     else if (typeof p.default === "number") out[p.name] = String(p.default);
   }
   return out;
