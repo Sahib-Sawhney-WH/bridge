@@ -26,6 +26,7 @@ vi.mock("../../lib/ipc", () => ({
     listPacProfiles: () => listPacProfiles(),
     selectPacProfile: (index: number) => selectPacProfile(index),
     selectEnvironment: () => Promise.resolve(),
+    updateStatus: () => Promise.resolve(null),
   },
 }));
 

@@ -29,6 +29,8 @@ const pairs: [string, string][] = [
   ["warn", "bg-raised"],
   // The Settings button and the update notice sit on the context bar.
   ["text-faint", "chrome"], ["accent-text", "chrome"],
+  // The context bar's error line and run text, and the danger text on the terminal pane.
+  ["danger", "chrome"], ["danger", "bg-sunken"], ["text", "chrome"],
 ];
 
 function block(selector: string): Record<string, string> {

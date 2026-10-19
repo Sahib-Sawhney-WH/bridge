@@ -308,3 +308,27 @@ test("Ctrl+O in the Runbooks tab imports, and the input announces it", async () 
     useRunbook.getState().closeRunbook();
   }
 });
+
+test("typing 'theme' offers Settings", async () => {
+  useBridge.setState({ paletteOpen: true, settingsOpen: false });
+  render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+  await userEvent.type(screen.getByRole("textbox", { name: "Search commands" }), "theme");
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent("Settings");
+  await userEvent.keyboard("{Enter}");
+  expect(useBridge.getState().settingsOpen).toBe(true);
+  expect(useBridge.getState().paletteOpen).toBe(false);
+  useBridge.setState({ settingsOpen: false });
+});
+
+test("Settings comes after matching commands, and 'update' doesn't offer it", async () => {
+  useBridge.setState({ paletteOpen: true, settingsOpen: false });
+  render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+  const input = screen.getByRole("textbox", { name: "Search commands" });
+  await userEvent.type(input, "set");
+  const options = await screen.findAllByRole("option");
+  expect(options[0]).toHaveTextContent("az keyvault secret set");
+  expect(options.at(-1)).toHaveTextContent("Settings");
+  await userEvent.clear(input);
+  await userEvent.type(input, "update");
+  expect(screen.queryByRole("option", { name: /Settings/ })).toBeNull();
+});

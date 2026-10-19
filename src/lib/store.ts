@@ -34,6 +34,8 @@ type BridgeState = {
   values: FormValues;
   run: RunState | null;
   paletteOpen: boolean;
+  /** The Settings dialog (Ctrl+,). */
+  settingsOpen: boolean;
   activeContext: Context | null;
   confirm: Confirm | null;
   /** "Show results as a table": adds `-o json` (az) or `--json` (pac) to the argv. Off by default, reset per command. */
@@ -51,6 +53,8 @@ type BridgeState = {
   clearCommand: () => void;
   setValue: (name: string, value: FormValue) => void;
   setPaletteOpen: (open: boolean) => void;
+  /** Opening Settings also closes the palette. */
+  setSettingsOpen: (open: boolean) => void;
   startRun: (run: RunState) => void;
   finishRun: (runId: string, exitCode: number | null, durationMs: number) => void;
   failRun: (runId: string, error: string) => void;
@@ -90,6 +94,7 @@ export const useBridge = create<BridgeState>()((set) => ({
   asTable: false,
   run: null,
   paletteOpen: false,
+  settingsOpen: false,
   activeContext: null,
   confirm: null,
   modalOpen: false,
@@ -110,6 +115,7 @@ export const useBridge = create<BridgeState>()((set) => ({
   clearCommand: () => set({ command: null, values: {}, asTable: false, confirm: null }),
   setValue: (name, value) => set((s) => ({ values: { ...s.values, [name]: value } })),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, paletteOpen: false } : { settingsOpen }),
   startRun: (run) => set({ run }),
   finishRun: (runId, exitCode, durationMs) =>
     set((s) => (s.run?.runId === runId ? { run: { ...s.run, status: "done", exitCode, durationMs } } : s)),

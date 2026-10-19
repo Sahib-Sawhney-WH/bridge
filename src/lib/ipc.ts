@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
-  HistoryEntry, IndexEntry, LoadedRunbook, PacProfile, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult,
+  HistoryEntry, IndexEntry, LoadedRunbook, PacProfile, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -57,6 +57,13 @@ export const ipc = {
 
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (patch: SettingsPatch) => invoke<Settings>("set_settings", { patch }),
+
+  /** The update the last check found, or null. Never makes a network call. */
+  updateStatus: () => invoke<UpdateInfo | null>("update_status"),
+  /** Checks the configured address now. Null when there's no update, no address, or the check failed. */
+  checkForUpdates: () => invoke<UpdateInfo | null>("check_for_updates"),
+  /** Downloads, verifies and installs the found update, then restarts. Refused while a run is active. */
+  installUpdate: () => invoke<void>("install_update"),
 };
 
 export type RunOutput = { runId: string; data: string };
@@ -71,4 +78,5 @@ export const events = {
   onCatalogUpdated: (cb: (s: CatalogStatus[]) => void): Promise<Unlisten> =>
     listen<CatalogStatus[]>("catalog://updated", (e) => cb(e.payload)),
   onContextSwitched: (cb: (c: Context) => void): Promise<Unlisten> => listen<Context>("context://switched", (e) => cb(e.payload)),
+  onUpdateAvailable: (cb: (u: UpdateInfo) => void): Promise<Unlisten> => listen<UpdateInfo>("update://available", (e) => cb(e.payload)),
 };

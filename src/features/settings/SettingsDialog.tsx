@@ -1,0 +1,172 @@
+import { type FormEvent, useEffect, useId, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ipc } from "../../lib/ipc";
+import type { Settings, Theme } from "../../lib/schema";
+import { useBridge } from "../../lib/store";
+import { applyTheme } from "../../lib/theme";
+import { errorText } from "../runbooks/store";
+
+export const SETTINGS_KEY = ["settings"] as const;
+export const UPDATE_KEY = ["update"] as const;
+
+const THEMES: { id: Theme; label: string }[] = [
+  { id: "system", label: "System" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
+
+/** Theme and update address. Mounted once in App, opened with Ctrl+, the gear button or the palette. */
+export function SettingsDialog() {
+  const open = useBridge((s) => s.settingsOpen);
+  const setOpen = useBridge((s) => s.setSettingsOpen);
+  const setModalOpen = useBridge((s) => s.setModalOpen);
+
+  // Radix doesn't call onOpenChange on a programmatic open, so the guard follows `open` itself.
+  useEffect(() => {
+    if (!open) return;
+    setModalOpen(true);
+    return () => setModalOpen(false);
+  }, [open, setModalOpen]);
+
+  return (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 bg-scrim data-[state=open]:animate-[fade_120ms_ease-out]" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          className="fixed top-[14vh] left-1/2 w-[min(520px,calc(100vw-48px))] -translate-x-1/2 overflow-hidden rounded-pop border border-line-strong bg-raised text-[13px] shadow-pop data-[state=open]:animate-[palette-in_140ms_cubic-bezier(0.16,1,0.3,1)]"
+        >
+          <div className="border-b border-line px-4 py-3">
+            <Dialog.Title className="text-[14px] font-medium text-fg">Settings</Dialog.Title>
+          </div>
+          {open && <Body />}
+          <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">
+            <Dialog.Close className="rounded-ctl px-3 py-1.5 text-muted hover:text-fg">Close</Dialog.Close>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function Body() {
+  const settings = useQuery({ queryKey: SETTINGS_KEY, queryFn: ipc.getSettings, staleTime: Infinity });
+  if (settings.isError) {
+    return <p className="p-4 text-[12px] text-danger">{errorText(settings.error, "Couldn't read your settings.")}</p>;
+  }
+  if (!settings.data) return <div className="m-4 h-24 rounded-ctl bg-bg" aria-label="Loading settings" />;
+  return <Form settings={settings.data} />;
+}
+
+function Form({ settings }: { settings: Settings }) {
+  const queryClient = useQueryClient();
+  const ids = useId();
+  const [theme, setTheme] = useState<Theme>(settings.theme);
+  const [themeError, setThemeError] = useState<string | null>(null);
+  const [draft, setDraft] = useState(settings.updateUrl ?? "");
+  const [saving, setSaving] = useState(false);
+  const [urlMessage, setUrlMessage] = useState<{ error: boolean; text: string } | null>(null);
+  const urlDisabled = settings.updateUrlLocked || !settings.canUpdate;
+
+  const pickTheme = async (next: Theme) => {
+    const previous = theme;
+    setTheme(next);
+    setThemeError(null);
+    try {
+      // Only the theme: an address under policy must never be sent.
+      const result = await ipc.setSettings({ theme: next });
+      queryClient.setQueryData(SETTINGS_KEY, result);
+      applyTheme(result.theme);
+    } catch (e) {
+      setTheme(previous);
+      setThemeError(errorText(e, "Couldn't save the theme. Try again."));
+    }
+  };
+
+  const saveUrl = async (e: FormEvent) => {
+    e.preventDefault();
+    if (urlDisabled || saving) return;
+    setSaving(true);
+    setUrlMessage(null);
+    try {
+      const result = await ipc.setSettings({ updateUrl: draft });
+      queryClient.setQueryData(SETTINGS_KEY, result);
+      setDraft(result.updateUrl ?? "");
+      setUrlMessage({ error: false, text: result.updateUrl ? "Saved. Bridge checks this address for updates." : "Saved. Bridge won't check for updates." });
+      // A cleared or changed address drops any update found earlier.
+      void queryClient.invalidateQueries({ queryKey: UPDATE_KEY });
+    } catch (err) {
+      setUrlMessage({ error: true, text: errorText(err, "Couldn't save the address. Try again.") });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const noteId = `${ids}-note`;
+  return (
+    <div className="grid gap-5 p-4">
+      <fieldset className="grid gap-2">
+        <legend className="mb-2 text-[12px] text-muted">Theme</legend>
+        <div className="flex flex-wrap gap-2">
+          {THEMES.map((t) => (
+            <label
+              key={t.id}
+              className={`flex cursor-pointer items-center gap-1.5 rounded-ctl border px-2.5 py-1 text-fg has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent ${
+                theme === t.id ? "border-accent" : "border-line-strong"
+              }`}
+            >
+              <input
+                type="radio"
+                name={`${ids}-theme`}
+                checked={theme === t.id}
+                onChange={() => void pickTheme(t.id)}
+                className="accent-accent"
+              />
+              {t.label}
+            </label>
+          ))}
+        </div>
+        <p aria-live="polite" className="text-[12px] text-danger empty:hidden">
+          {themeError ?? ""}
+        </p>
+      </fieldset>
+
+      <form onSubmit={(e) => void saveUrl(e)} className="grid gap-2">
+        <label htmlFor={`${ids}-url`} className="text-[12px] text-muted">
+          Check for updates from
+        </label>
+        <div className="flex gap-2">
+          <input
+            id={`${ids}-url`}
+            // Text, not url: the backend's plain message explains a bad address, not a browser bubble.
+            type="text"
+            inputMode="url"
+            spellCheck={false}
+            value={draft}
+            disabled={urlDisabled}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="https://updates.example.com/bridge.json"
+            aria-describedby={noteId}
+            className="min-w-0 flex-1 rounded-ctl border border-line-strong bg-bg px-2 py-1 font-mono text-[12px] text-fg placeholder:text-faint focus:border-accent disabled:cursor-not-allowed disabled:bg-raised disabled:text-muted"
+          />
+          <button
+            type="submit"
+            disabled={urlDisabled || saving}
+            className="rounded-ctl bg-accent px-3.5 py-1.5 font-medium text-on-accent disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            Save
+          </button>
+        </div>
+        <div id={noteId} className="grid gap-1 text-[12px] text-muted">
+          {settings.updateUrlLocked && <p>Set by your organization's policy.</p>}
+          {!settings.canUpdate && <p>This build can't install updates.</p>}
+          {!urlDisabled && <p>Leave it empty to never check. Bridge makes no network calls of its own without it.</p>}
+        </div>
+        <p aria-live="polite" className={`text-[12px] empty:hidden ${urlMessage?.error ? "text-danger" : "text-muted"}`}>
+          {urlMessage?.text ?? ""}
+        </p>
+      </form>
+    </div>
+  );
+}

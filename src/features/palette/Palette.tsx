@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, ClockCounterClockwise, DownloadSimple, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
+import { BookOpen, ClockCounterClockwise, DownloadSimple, GearSix, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
 import { formatCount } from "../../lib/format";
 import { ipc } from "../../lib/ipc";
 import type { CatalogStatus, HistoryEntry, IndexEntry, RunbookSummary } from "../../lib/schema";
@@ -18,7 +18,15 @@ type Mode = "commands" | "history" | "runbooks";
 type Item =
   | { kind: "command"; entry: IndexEntry }
   | { kind: "history"; entry: HistoryEntry }
-  | { kind: "runbook"; entry: RunbookSummary };
+  | { kind: "runbook"; entry: RunbookSummary }
+  | { kind: "action"; id: "settings" };
+
+/** Words that offer Settings. "update" is left out, so `az ... update` stays first on Enter. */
+const SETTINGS_WORDS = ["settings", "theme", "dark", "light", "preferences"];
+const offersSettings = (query: string): boolean => {
+  const q = query.trim().toLowerCase();
+  return q !== "" && SETTINGS_WORDS.some((w) => w.startsWith(q));
+};
 
 const MODES: Mode[] = ["commands", "history", "runbooks"];
 const nextMode = (m: Mode): Mode => MODES[(MODES.indexOf(m) + 1) % MODES.length] ?? "commands";
@@ -79,7 +87,9 @@ export function Palette() {
     if (mode === "history") return (history.data ?? []).map((entry) => ({ kind: "history", entry }));
     if (mode === "runbooks") return searchRunbooks(runbookList.data?.runbooks ?? [], query).map((entry) => ({ kind: "runbook", entry }));
     const found = query.trim() ? groupByCli(search(targets, query)) : recentCommands(history.data ?? [], index.data ?? [], 6);
-    return found.map((entry) => ({ kind: "command", entry }));
+    const commands: Item[] = found.map((entry) => ({ kind: "command", entry }));
+    // After the commands, so Enter on a query like "set" still opens the command.
+    return offersSettings(query) ? [...commands, { kind: "action", id: "settings" }] : commands;
   }, [mode, query, targets, history.data, index.data, runbookList.data]);
 
   useEffect(() => setActive(0), [query, mode]);
@@ -96,7 +106,9 @@ export function Palette() {
 
   const choose = async (item: Item | undefined) => {
     if (!item) return;
-    if (item.kind === "runbook") {
+    if (item.kind === "action") {
+      useBridge.getState().setSettingsOpen(true);
+    } else if (item.kind === "runbook") {
       // Opening only shows the runbook. Nothing runs.
       try {
         await useRunbook.getState().openRunbook(item.entry.slug);
@@ -215,7 +227,14 @@ export function Palette() {
             {items.length === 0 && <li className="px-2 py-6 text-center text-muted">{empty}</li>}
             {items.map((item, i) => {
               const selected = i === active;
-              const key = item.kind === "command" ? item.entry.id : item.kind === "runbook" ? `rb-${item.entry.slug}` : String(item.entry.id);
+              const key =
+                item.kind === "action"
+                  ? `action-${item.id}`
+                  : item.kind === "command"
+                    ? item.entry.id
+                    : item.kind === "runbook"
+                      ? `rb-${item.entry.slug}`
+                      : String(item.entry.id);
               const prev = items[i - 1];
               const showGroup =
                 mode === "commands" && !!query.trim() && item.kind === "command" && (prev?.kind !== "command" || prev.entry.cli !== item.entry.cli);
@@ -233,7 +252,13 @@ export function Palette() {
                   onClick={() => void choose(item)}
                   className={`flex cursor-default items-baseline gap-4 rounded-ctl px-3 py-2 ${selected ? "bg-bg" : ""}`}
                 >
-                  {item.kind === "runbook" ? (
+                  {item.kind === "action" ? (
+                    <>
+                      <GearSix size={14} weight="regular" aria-hidden className="shrink-0 self-center text-faint" />
+                      <span className="min-w-0 flex-1 truncate text-fg">Settings</span>
+                      <kbd className="shrink-0 rounded-ctl border border-line px-1.5 font-mono text-[12px] text-faint">Ctrl ,</kbd>
+                    </>
+                  ) : item.kind === "runbook" ? (
                     <>
                       <span className="min-w-0 flex-1 truncate">
                         <span className="text-fg">{item.entry.name}</span>

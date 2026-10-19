@@ -1,15 +1,17 @@
 import { useEffect } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ContextBar } from "./features/contexts/ContextBar";
 import { ConfirmDialog } from "./features/guardrails/ConfirmDialog";
 import { AddToRunbookDialog } from "./features/runbooks/AddToRunbookDialog";
 import { RUNBOOKS_KEY, useRunbook } from "./features/runbooks/store";
 import { Palette } from "./features/palette/Palette";
+import { SETTINGS_KEY, SettingsDialog, UPDATE_KEY } from "./features/settings/SettingsDialog";
 import { runCurrentCommand } from "./features/form/CommandForm";
 import { FormPane } from "./features/form/FormPane";
-import { events } from "./lib/ipc";
+import { events, ipc } from "./lib/ipc";
 import { useBridge } from "./lib/store";
+import { applyTheme } from "./lib/theme";
 import { appendOutput, finishCapture } from "./features/results/capture";
 import { OutputTabs } from "./features/results/OutputTabs";
 import { useResults } from "./features/results/store";
@@ -27,6 +29,12 @@ export function App() {
         e.preventDefault();
         e.stopPropagation();
         useBridge.getState().setPaletteOpen(true);
+      } else if (e.key === "," && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        // Settings over another dialog would clear that dialog's Ctrl+Enter guard when it closes.
+        const { modalOpen, confirm, setSettingsOpen } = useBridge.getState();
+        if (!modalOpen && confirm === null) setSettingsOpen(true);
       } else if (e.key === "`") {
         e.preventDefault();
         useResults.getState().setTab("terminal");
@@ -40,6 +48,11 @@ export function App() {
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, []);
+
+  // main.tsx applied the saved theme before the first render; this keeps it in step with later saves.
+  const settings = useQuery({ queryKey: SETTINGS_KEY, queryFn: ipc.getSettings, staleTime: Infinity });
+  const theme = settings.data?.theme;
+  useEffect(() => (theme ? applyTheme(theme) : undefined), [theme]);
 
   // Any saved runbook refreshes the list, wherever the save came from.
   useEffect(() => {
@@ -69,6 +82,8 @@ export function App() {
         void queryClient.invalidateQueries({ queryKey: ["context"] });
         void queryClient.invalidateQueries({ queryKey: ["activeContext"] });
       }),
+      // The startup check may finish before this listens; UpdateNotice also asks for the status on mount.
+      events.onUpdateAvailable((info) => queryClient.setQueryData(UPDATE_KEY, info)),
     ];
     return () => subs.forEach((p) => void p.then((off) => off()));
   }, [queryClient]);
@@ -86,6 +101,7 @@ export function App() {
         </Panel>
       </PanelGroup>
       <Palette />
+      <SettingsDialog />
       <ConfirmDialog />
       <AddToRunbookDialog />
     </div>

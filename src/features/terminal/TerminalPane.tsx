@@ -44,8 +44,8 @@ export function TerminalPane() {
         void navigator.clipboard.readText().then((t) => terminalBus.input(t));
         return false;
       }
-      // App-level shortcuts (Ctrl+K, Ctrl+Enter, Ctrl+backtick) are handled in App.
-      if (e.ctrlKey && !e.shiftKey && ["k", "Enter", "`"].includes(e.key)) return false;
+      // App-level shortcuts (Ctrl+K, Ctrl+Enter, Ctrl+backtick, Ctrl+,) are handled in App.
+      if (e.ctrlKey && !e.shiftKey && ["k", "Enter", "`", ","].includes(e.key)) return false;
       return true;
     });
     const startShell = () => void ipc.shellStart(term.cols, term.rows).catch((err) => term.write(`\r\n${String(err)}\r\n`));

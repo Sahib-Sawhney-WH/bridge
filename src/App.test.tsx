@@ -13,6 +13,8 @@ const runExitHandlers: ((p: RunExit) => void)[] = [];
 type RunOutput = { runId: string; data: string };
 const runOutputHandlers: ((p: RunOutput) => void)[] = [];
 const contextSwitchedHandlers: (() => void)[] = [];
+const updateAvailableHandlers: ((u: { version: string; notes: string | null }) => void)[] = [];
+const base = vi.hoisted(() => ({ theme: "system", updateUrl: null, updateUrlLocked: false, canUpdate: true, defaultShell: null }));
 
 vi.mock("./lib/ipc", () => ({
   ipc: {
@@ -23,6 +25,9 @@ vi.mock("./lib/ipc", () => ({
     listContexts: () => new Promise(() => {}),
     activeContext: () => new Promise(() => {}),
     getCommand: () => Promise.reject(new Error("unused")),
+    getSettings: () => Promise.resolve(base),
+    updateStatus: () => Promise.resolve(null),
+    listRunbooks: () => Promise.resolve({ runbooks: [], skipped: [] }),
   },
   events: {
     onRunOutput: (cb: (p: RunOutput) => void) => {
@@ -34,6 +39,10 @@ vi.mock("./lib/ipc", () => ({
       return Promise.resolve(() => {});
     },
     onCatalogUpdated: () => Promise.resolve(() => {}),
+    onUpdateAvailable: (cb: (u: { version: string; notes: string | null }) => void) => {
+      updateAvailableHandlers.push(cb);
+      return Promise.resolve(() => {});
+    },
     onContextSwitched: (cb: () => void) => {
       contextSwitchedHandlers.push(cb);
       return Promise.resolve(() => {});
@@ -87,4 +96,29 @@ test("a context switch clears the table; Ctrl+backtick returns to the terminal",
   expect(useResults.getState().tab).toBe("terminal");
   act(() => contextSwitchedHandlers.at(-1)?.());
   expect(useResults.getState().result).toBeNull();
+});
+
+test("Ctrl+, opens Settings", () => {
+  renderApp();
+  fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+  expect(useBridge.getState().settingsOpen).toBe(true);
+  act(() => useBridge.getState().setSettingsOpen(false));
+});
+
+test("Ctrl+, does nothing while another dialog or a confirmation is open", () => {
+  renderApp();
+  act(() => useBridge.setState({ modalOpen: true }));
+  fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+  expect(useBridge.getState().settingsOpen).toBe(false);
+  act(() => useBridge.setState({ modalOpen: false, confirm: { kind: "repeat", argv: ["az"], until: Date.now() + 1000 } }));
+  fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+  expect(useBridge.getState().settingsOpen).toBe(false);
+  act(() => useBridge.setState({ confirm: null }));
+});
+
+test("an update found at startup reaches the update status", () => {
+  const client = new QueryClient();
+  renderApp(client);
+  act(() => updateAvailableHandlers.at(-1)?.({ version: "0.2.0", notes: null }));
+  expect(client.getQueryData(["update"])).toEqual({ version: "0.2.0", notes: null });
 });

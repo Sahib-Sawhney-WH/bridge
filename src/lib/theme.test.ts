@@ -50,3 +50,15 @@ test("system_follows_media_query_changes", () => {
   flip(false);
   expect(document.documentElement.dataset.theme).toBe("dark"); // no longer following after cleanup
 });
+
+test("in System mode, an OS flip notifies theme listeners", () => {
+  const flip = mockMedia(false);
+  const cleanup = applyTheme("system");
+  const seen: string[] = [];
+  const off = onThemeChange((t) => seen.push(t));
+  flip(true);
+  flip(false);
+  expect(seen).toEqual(["dark", "light"]);
+  off();
+  cleanup();
+});
