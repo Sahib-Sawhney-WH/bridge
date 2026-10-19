@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { AppContext, Context } from "../../lib/schema";
+import { useBridge } from "../../lib/store";
 import { ContextBar } from "./ContextBar";
 
 const run = vi.fn((..._args: unknown[]) => Promise.resolve());
@@ -14,6 +15,7 @@ const defaultContext: Context = {
 const listSubscriptions = vi.fn();
 const listPacProfiles = vi.fn();
 const setSubscription = vi.fn((_id: string) => Promise.resolve());
+const selectPacProfile = vi.fn((_index: number) => Promise.resolve());
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     getContext: () => Promise.resolve(context),
@@ -22,7 +24,7 @@ vi.mock("../../lib/ipc", () => ({
     listSubscriptions: () => listSubscriptions(),
     setSubscription: (id: string) => setSubscription(id),
     listPacProfiles: () => listPacProfiles(),
-    selectPacProfile: () => Promise.resolve(),
+    selectPacProfile: (index: number) => selectPacProfile(index),
     selectEnvironment: () => Promise.resolve(),
   },
 }));
@@ -45,6 +47,24 @@ beforeEach(() => {
     { id: "s2", name: "Northwind-Dev", tenantId: "t", isDefault: false },
   ]);
   listPacProfiles.mockReset().mockResolvedValue([]);
+  selectPacProfile.mockClear();
+  useBridge.setState({ pacProfileMissing: null });
+});
+
+test("a context's missing pac profile shows a warning until you choose another", async () => {
+  useBridge.setState({ pacProfileMissing: "old-profile" });
+  listPacProfiles.mockResolvedValue([
+    { index: 1, active: true, name: "prod", user: "ines@northwind.com", cloud: null, environmentName: null, environmentUrl: null },
+  ]);
+  renderBar();
+  const trigger = await screen.findByRole("button", { name: "Power Platform: Profile 'old-profile' not found" });
+  expect(screen.getByText("Profile 'old-profile' not found")).toHaveClass("text-warn");
+  await userEvent.click(trigger);
+  expect(await screen.findByText(/Choose another profile/)).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole("button", { name: /prod/ }));
+  expect(selectPacProfile).toHaveBeenCalledWith(1);
+  await waitFor(() => expect(useBridge.getState().pacProfileMissing).toBeNull());
+  expect(await screen.findByRole("button", { name: "Power Platform: Northwind (default)" })).toBeInTheDocument();
 });
 
 test("signed in shows tenant, subscription and environment", async () => {

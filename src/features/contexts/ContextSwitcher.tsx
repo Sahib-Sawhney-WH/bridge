@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretDown, Check, Stack } from "@phosphor-icons/react";
@@ -22,23 +22,40 @@ export function ContextSwitcher() {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"new" | "edit" | null>(null);
+  const [switching, setSwitching] = useState(false);
+  // State updates are async; the ref stops a second pick in the same tick.
+  const switchingRef = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (active.data) useBridge.getState().setActiveContext(active.data);
   }, [active.data]);
+
+  // While the menu or the dialog is open, Ctrl+Enter must not run the form behind it.
+  useEffect(() => {
+    useBridge.getState().setModalOpen(open || dialog !== null);
+  }, [open, dialog]);
+  useEffect(() => () => useBridge.getState().setModalOpen(false), []);
 
   if (active.isLoading) return <div className="mx-2 h-3.5 w-24 rounded-ctl bg-raised" aria-label="Loading contexts" />;
   if (!active.data) return <span className="px-2 text-[12px] text-danger">Couldn't read contexts: {String(active.error)}</span>;
   const current = active.data;
 
   const switchTo = async (id: string) => {
+    if (switchingRef.current) return;
+    switchingRef.current = true;
+    setSwitching(true);
     setError(null);
     try {
-      await ipc.switchContext(id);
+      const result = await ipc.switchContext(id);
+      useBridge.getState().setPacProfileMissing(result.pacProfileMissing);
       refreshContexts(queryClient);
       setOpen(false);
     } catch (err) {
       setError(String(err));
+    } finally {
+      switchingRef.current = false;
+      setSwitching(false);
     }
   };
 
@@ -52,6 +69,7 @@ export function ContextSwitcher() {
         }}
       >
         <DropdownMenu.Trigger
+          ref={triggerRef}
           disabled={running}
           title={running ? "Wait for the current run to finish" : undefined}
           aria-label={`Context: ${current.name}${current.production ? ", production" : ""}`}
@@ -66,23 +84,41 @@ export function ContextSwitcher() {
           <DropdownMenu.Content align="start" sideOffset={6} className={popoverClass}>
             <div className="p-1">
               <DropdownMenu.Label className="px-2.5 pt-2 pb-1 text-[12px] text-faint">Contexts</DropdownMenu.Label>
-              {contexts.isError && <p className="px-2.5 py-1 text-[12px] text-danger">Couldn't load your contexts: {String(contexts.error)}</p>}
-              {(contexts.data ?? []).map((c) => (
-                <DropdownMenu.Item
-                  key={c.id}
-                  onSelect={(e) => {
-                    if (c.id === current.id) return;
-                    e.preventDefault();
-                    void switchTo(c.id);
-                  }}
-                  className={itemClass}
-                >
-                  <span className="w-4">{c.id === current.id && <Check size={14} className="text-accent-fg" />}</span>
-                  <span className="min-w-0 flex-1 truncate text-fg">{c.name}</span>
-                  {c.production && <ProdBadge />}
-                </DropdownMenu.Item>
-              ))}
-              {error && <p className="px-2.5 py-1 text-[12px] text-danger">{error}</p>}
+              {contexts.isError && (
+                <p role="alert" className="px-2.5 py-1 text-[12px] text-danger">
+                  Couldn't load your contexts: {String(contexts.error)}
+                </p>
+              )}
+              <DropdownMenu.RadioGroup value={current.id}>
+                {(contexts.data ?? []).map((c) => (
+                  <DropdownMenu.RadioItem
+                    key={c.id}
+                    value={c.id}
+                    disabled={switching}
+                    onSelect={(e) => {
+                      if (c.id === current.id) return;
+                      // Keep the menu open until the switch settles, so an error can show here.
+                      e.preventDefault();
+                      void switchTo(c.id);
+                    }}
+                    className={`${itemClass} data-[disabled]:opacity-50`}
+                  >
+                    <span className="w-4">{c.id === current.id && <Check size={14} className="text-accent-fg" />}</span>
+                    <span className="min-w-0 flex-1 truncate text-fg">{c.name}</span>
+                    {c.production && <ProdBadge />}
+                  </DropdownMenu.RadioItem>
+                ))}
+              </DropdownMenu.RadioGroup>
+              {switching && (
+                <p role="status" className="px-2.5 py-1 text-[12px] text-muted">
+                  Switching…
+                </p>
+              )}
+              {error && (
+                <p role="alert" className="px-2.5 py-1 text-[12px] text-danger">
+                  {error}
+                </p>
+              )}
             </div>
             <DropdownMenu.Separator className="h-px bg-line" />
             <div className="p-1">
@@ -103,6 +139,7 @@ export function ContextSwitcher() {
         context={dialog === "edit" ? current : undefined}
         open={dialog !== null}
         onOpenChange={(o) => !o && setDialog(null)}
+        returnFocusTo={triggerRef}
       />
     </>
   );

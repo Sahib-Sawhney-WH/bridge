@@ -24,6 +24,12 @@ type BridgeState = {
   paletteOpen: boolean;
   activeContext: Context | null;
   confirm: Confirm | null;
+  /** A dialog or menu other than the form is open (the context menu or dialog): Ctrl+Enter must not run. */
+  modalOpen: boolean;
+  /** The active context's pac profile that couldn't be selected on the last switch. */
+  pacProfileMissing: string | null;
+  setModalOpen: (open: boolean) => void;
+  setPacProfileMissing: (name: string | null) => void;
   setActiveContext: (c: Context | null) => void;
   setConfirm: (c: Confirm | null) => void;
   selectCommand: (command: CommandSchema, values?: FormValues) => void;
@@ -70,6 +76,10 @@ export const useBridge = create<BridgeState>()((set) => ({
   paletteOpen: false,
   activeContext: null,
   confirm: null,
+  modalOpen: false,
+  pacProfileMissing: null,
+  setModalOpen: (modalOpen) => set({ modalOpen }),
+  setPacProfileMissing: (pacProfileMissing) => set({ pacProfileMissing }),
   setActiveContext: (activeContext) => set({ activeContext }),
   setConfirm: (confirm) => set({ confirm }),
   selectCommand: (command, values) =>

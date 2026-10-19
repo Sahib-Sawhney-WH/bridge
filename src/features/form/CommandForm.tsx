@@ -29,9 +29,9 @@ function dismissErrors() {
 
 /** Only called from an explicit Run press or Ctrl+Enter. Never from selection or history. */
 export async function runCurrentCommand(): Promise<void> {
-  const { command, values, run, paletteOpen, confirm, setConfirm } = useBridge.getState();
-  // While the palette is open the form's preview is hidden behind the modal; never run unseen.
-  if (!command || paletteOpen || run?.status === "running") return;
+  const { command, values, run, paletteOpen, modalOpen, confirm, setConfirm } = useBridge.getState();
+  // While the palette or a context menu or dialog is open, the form's preview is behind it; never run unseen.
+  if (!command || paletteOpen || modalOpen || run?.status === "running") return;
   // The PROD dialog is open: only its own Run button may start this run.
   if (confirm?.kind === "typeName") return;
   if (Object.keys(validate(command, values)).length) return;
@@ -53,7 +53,7 @@ export async function runCurrentCommand(): Promise<void> {
   }
   // The check is async: never run something the preview no longer shows.
   const now = useBridge.getState();
-  if (now.paletteOpen || now.command?.id !== command.id || !same(buildCommand(now.command, now.values).argv)) return;
+  if (now.paletteOpen || now.modalOpen || now.command?.id !== command.id || !same(buildCommand(now.command, now.values).argv)) return;
   if (gate.kind === "repeat") {
     setConfirm({ kind: "repeat", argv: built.argv, until: Date.now() + REPEAT_MS });
     return;

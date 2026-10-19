@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ipc } from "../../lib/ipc";
 import type { Context, EnvironmentType } from "../../lib/schema";
+import { useBridge } from "../../lib/store";
 
 const DEFAULT_ID = "default";
 
@@ -18,15 +19,21 @@ type Props = {
   context?: Context;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Gets focus when the dialog closes. It opens from a menu item that's gone by then. */
+  returnFocusTo: RefObject<HTMLElement>;
 };
 
-export function ContextDialog({ mode, context, open, onOpenChange }: Props) {
+export function ContextDialog({ mode, context, open, onOpenChange, returnFocusTo }: Props) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-scrim data-[state=open]:animate-[fade_120ms_ease-out]" />
         <Dialog.Content
           aria-describedby={undefined}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            returnFocusTo.current?.focus();
+          }}
           className="fixed top-[16vh] left-1/2 w-[min(440px,calc(100vw-48px))] -translate-x-1/2 overflow-hidden rounded-pop border border-line-strong bg-raised text-[13px] shadow-pop data-[state=open]:animate-[palette-in_140ms_cubic-bezier(0.16,1,0.3,1)]"
         >
           <ContextForm mode={mode} context={context} close={() => onOpenChange(false)} />
@@ -129,7 +136,11 @@ function ContextForm({ mode, context, close }: { mode: "new" | "edit"; context?:
                   </option>
                 ))}
               </select>
-              {profiles.isError && <span className="text-danger">Couldn't load your profiles: {String(profiles.error)}</span>}
+              {profiles.isError && (
+                <span role="alert" className="text-danger">
+                  Couldn't load your profiles: {String(profiles.error)}
+                </span>
+              )}
             </label>
             <label className={labelClass}>
               <span>Environment <code className="font-mono">--environment</code></span>
@@ -150,7 +161,11 @@ function ContextForm({ mode, context, close }: { mode: "new" | "edit"; context?:
             )}
           </>
         )}
-        {error && <p className="text-[12px] text-danger">{error}</p>}
+        {error && (
+          <p role="alert" className="text-[12px] text-danger">
+            {error}
+          </p>
+        )}
       </div>
       {editing && context.id !== DEFAULT_ID && (
         <div className="flex items-center gap-2 border-t border-line px-4 py-3 text-[12px]">
@@ -160,7 +175,13 @@ function ContextForm({ mode, context, close }: { mode: "new" | "edit"; context?:
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void act(() => ipc.deleteContext(context.id))}
+                onClick={() =>
+                  void act(async () => {
+                    const fallback = await ipc.deleteContext(context.id);
+                    // Deleting the active context switched to Default.
+                    if (fallback) useBridge.getState().setPacProfileMissing(fallback.pacProfileMissing);
+                  })
+                }
                 className="rounded-ctl bg-danger px-2.5 py-1 font-medium text-on-danger"
               >
                 Delete

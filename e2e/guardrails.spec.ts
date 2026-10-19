@@ -16,7 +16,7 @@ test("a high-risk command in a PROD context needs the typed name", async () => {
   await expect(newContext).toBeHidden();
 
   await page.getByRole("button", { name: /^Context: Default/ }).click();
-  await page.getByRole("menuitem", { name: /Contoso PROD/ }).click();
+  await page.getByRole("menuitemradio", { name: /Contoso PROD/ }).click();
   await expect(page.getByRole("button", { name: "Context: Contoso PROD, production" })).toBeVisible();
 
   // Open az group delete and fill it.

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Context, ContextPatch, EnvironmentType } from "../../lib/schema";
+import type { Context, ContextPatch, EnvironmentType, SwitchResult } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { ContextSwitcher } from "./ContextSwitcher";
 
@@ -13,9 +13,9 @@ const contoso = ctx({ id: "c1", name: "Contoso", production: true, azConfigDir: 
 
 let contexts: Context[];
 let active: Context;
-const switchContext = vi.fn((_id: string) => Promise.resolve(contoso));
+const switchContext = vi.fn((_id: string): Promise<SwitchResult> => Promise.resolve({ context: contoso, pacProfileMissing: null }));
 const updateContext = vi.fn((_id: string, _p: ContextPatch) => Promise.resolve(active));
-const deleteContext = vi.fn((_id: string) => Promise.resolve());
+const deleteContext = vi.fn((_id: string): Promise<SwitchResult | null> => Promise.resolve(null));
 const environmentType = vi.fn((_url: string): Promise<EnvironmentType | null> => Promise.resolve(null));
 vi.mock("../../lib/ipc", () => ({
   ipc: {
@@ -50,6 +50,7 @@ beforeEach(() => {
   switchContext.mockClear();
   updateContext.mockClear();
   deleteContext.mockClear();
+  useBridge.setState({ pacProfileMissing: null, modalOpen: false });
   environmentType.mockReset().mockResolvedValue(null);
   useBridge.setState({ run: null, activeContext: null });
 });
@@ -77,8 +78,72 @@ test("picking another context switches to it", async () => {
   const user = userEvent.setup();
   renderSwitcher();
   await user.click(await screen.findByRole("button", { name: /^Context: Contoso/ }));
-  await user.click(await screen.findByRole("menuitem", { name: "Default" }));
+  await user.click(await screen.findByRole("menuitemradio", { name: "Default" }));
   expect(switchContext).toHaveBeenCalledWith("default");
+});
+
+test("the active context is the checked menu item", async () => {
+  const user = userEvent.setup();
+  renderSwitcher();
+  await user.click(await screen.findByRole("button", { name: /^Context: Contoso/ }));
+  expect(await screen.findByRole("menuitemradio", { name: /Contoso/ })).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByRole("menuitemradio", { name: "Default" })).toHaveAttribute("aria-checked", "false");
+});
+
+test("a second pick while a switch is pending doesn't switch again", async () => {
+  const fabrikam = ctx({ id: "c3", name: "Fabrikam", createdAt: 2 });
+  contexts = [defaultCtx, contoso, fabrikam];
+  let finish: (r: SwitchResult) => void = () => {};
+  switchContext.mockImplementationOnce(() => new Promise<SwitchResult>((r) => (finish = r)));
+  const user = userEvent.setup();
+  renderSwitcher();
+  await user.click(await screen.findByRole("button", { name: /^Context: Contoso/ }));
+  await user.click(await screen.findByRole("menuitemradio", { name: "Default" }));
+  expect(await screen.findByText("Switching…")).toBeInTheDocument();
+  const other = screen.getByRole("menuitemradio", { name: "Fabrikam" });
+  expect(other).toHaveAttribute("aria-disabled", "true");
+  await user.click(other);
+  expect(switchContext).toHaveBeenCalledTimes(1);
+  await act(async () => finish({ context: defaultCtx, pacProfileMissing: null }));
+  await waitFor(() => expect(screen.queryByText("Switching…")).not.toBeInTheDocument());
+});
+
+test("a switch remembers a pac profile that wasn't found", async () => {
+  switchContext.mockResolvedValueOnce({ context: defaultCtx, pacProfileMissing: "old-profile" });
+  const user = userEvent.setup();
+  renderSwitcher();
+  await user.click(await screen.findByRole("button", { name: /^Context: Contoso/ }));
+  await user.click(await screen.findByRole("menuitemradio", { name: "Default" }));
+  await waitFor(() => expect(useBridge.getState().pacProfileMissing).toBe("old-profile"));
+  // The next switch that finds its profile clears it.
+  switchContext.mockResolvedValueOnce({ context: contoso, pacProfileMissing: null });
+  await user.click(await screen.findByRole("button", { name: /^Context: Contoso/ }));
+  await user.click(await screen.findByRole("menuitemradio", { name: "Default" }));
+  await waitFor(() => expect(useBridge.getState().pacProfileMissing).toBeNull());
+});
+
+test("the menu and the dialog count as open modals, so Ctrl+Enter can't run behind them", async () => {
+  const user = userEvent.setup();
+  renderSwitcher();
+  await screen.findByRole("button", { name: /^Context: Contoso/ });
+  expect(useBridge.getState().modalOpen).toBe(false);
+  await user.click(screen.getByRole("button", { name: /^Context: Contoso/ }));
+  await waitFor(() => expect(useBridge.getState().modalOpen).toBe(true));
+  await user.click(await screen.findByRole("menuitem", { name: "Edit 'Contoso'…" }));
+  await screen.findByRole("dialog");
+  expect(useBridge.getState().modalOpen).toBe(true);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(useBridge.getState().modalOpen).toBe(false);
+});
+
+test("closing the dialog puts focus back on the context trigger", async () => {
+  const user = userEvent.setup();
+  renderSwitcher();
+  await openEdit(user);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: /^Context: Contoso/ })).toHaveFocus();
 });
 
 test("shows a switch error inside the menu", async () => {
@@ -86,8 +151,8 @@ test("shows a switch error inside the menu", async () => {
   const user = userEvent.setup();
   renderSwitcher();
   await user.click(await screen.findByRole("button", { name: /^Context: Contoso/ }));
-  await user.click(await screen.findByRole("menuitem", { name: "Default" }));
-  expect(await screen.findByText("Wait for the current run to finish.")).toBeInTheDocument();
+  await user.click(await screen.findByRole("menuitemradio", { name: "Default" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Wait for the current run to finish.");
 });
 
 test("the trigger is disabled while a run is in progress", async () => {
@@ -153,6 +218,16 @@ test("delete asks for confirmation inside the dialog first", async () => {
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
 
+test("deleting the active context reports the fallback's missing pac profile", async () => {
+  deleteContext.mockResolvedValueOnce({ context: defaultCtx, pacProfileMissing: "gone" });
+  const user = userEvent.setup();
+  renderSwitcher();
+  await openEdit(user);
+  await user.click(screen.getByRole("button", { name: "Delete context" }));
+  await user.click(screen.getByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(useBridge.getState().pacProfileMissing).toBe("gone"));
+});
+
 test("a delete error shows inline and keeps the dialog open", async () => {
   deleteContext.mockRejectedValueOnce("Couldn't remove the sign-in folder for 'Contoso'. Close any az windows using it and try again.");
   const user = userEvent.setup();
@@ -160,7 +235,7 @@ test("a delete error shows inline and keeps the dialog open", async () => {
   await openEdit(user);
   await user.click(screen.getByRole("button", { name: "Delete context" }));
   await user.click(screen.getByRole("button", { name: "Delete" }));
-  expect(await screen.findByText(/Couldn't remove the sign-in folder for 'Contoso'/)).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Couldn't remove the sign-in folder for 'Contoso'/);
   expect(screen.getByRole("dialog")).toBeInTheDocument();
 });
 

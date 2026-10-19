@@ -66,6 +66,14 @@ impl Contexts {
         }
     }
 
+    /// Drops what the UI last saw, after a switch: until it reads the new context, history rows
+    /// name no tenant rather than the previous one.
+    pub fn forget(&self) {
+        if let Ok(mut l) = self.last.lock() {
+            *l = None;
+        }
+    }
+
     pub fn snapshot(&self) -> serde_json::Value {
         let Ok(l) = self.last.lock() else { return serde_json::json!({}) };
         let Some(ctx) = l.as_ref() else { return serde_json::json!({}) };
@@ -122,5 +130,8 @@ mod tests {
         assert_eq!(s["tenant"], "Northwind");
         assert_eq!(s["subscription"], "Sub");
         assert_eq!(s["environment"], "Dev");
+        // After a switch the old tenant must not be recorded against the next run.
+        c.forget();
+        assert_eq!(c.snapshot(), serde_json::json!({}));
     }
 }

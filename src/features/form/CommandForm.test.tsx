@@ -20,7 +20,7 @@ beforeEach(() => {
   run.mockClear();
   runGate.mockClear();
   gate = { kind: "none" };
-  useBridge.setState({ command: schema, values: {}, run: null, confirm: null, paletteOpen: false });
+  useBridge.setState({ command: schema, values: {}, run: null, confirm: null, paletteOpen: false, modalOpen: false });
 });
 
 afterEach(() => {
@@ -199,6 +199,23 @@ test("nothing runs if the palette opened while the gate was being checked", asyn
   render(<CommandForm />);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Run/ })));
   act(() => useBridge.setState({ paletteOpen: true }));
+  await act(async () => resolve({ kind: "none" }));
+  expect(run).not.toHaveBeenCalled();
+});
+
+test("Ctrl+Enter starts nothing while a context menu or dialog is open", async () => {
+  useBridge.setState({ values: filled, modalOpen: true });
+  await act(() => runCurrentCommand());
+  expect(runGate).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+});
+
+test("nothing runs if a context dialog opened while the gate was being checked", async () => {
+  const resolve = deferredGate();
+  useBridge.setState({ values: filled });
+  render(<CommandForm />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Run/ })));
+  act(() => useBridge.setState({ modalOpen: true }));
   await act(async () => resolve({ kind: "none" }));
   expect(run).not.toHaveBeenCalled();
 });

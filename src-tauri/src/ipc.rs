@@ -16,6 +16,8 @@ pub struct AppState {
     pub contexts: Arc<crate::contexts::Contexts>,
     pub history: crate::history::History,
     pub store: Arc<crate::contexts::store::ContextStore>,
+    /// Held across a whole switch (set_active + after_switch), so two never interleave.
+    pub switching: tokio::sync::Mutex<()>,
 }
 
 #[tauri::command]
@@ -303,21 +305,37 @@ pub async fn update_context(state: State<'_, AppState>, id: String, patch: Conte
     state.store.update(&id, patch).await
 }
 
+/// What a switch did. `pac_profile_missing` names the context's pac profile when Bridge couldn't
+/// select it (gone, or `pac auth select` failed), so pac still points at the previous profile.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchResult {
+    pub context: Context,
+    pub pac_profile_missing: Option<String>,
+}
+
+fn begin_switch(lock: &tokio::sync::Mutex<()>) -> AppResult<tokio::sync::MutexGuard<'_, ()>> {
+    lock.try_lock().map_err(|_| AppError::Invalid("A switch is already in progress.".into()))
+}
+
+/// Returns the switch result when deleting the active context fell back to Default.
 #[tauri::command]
-pub async fn delete_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<()> {
+pub async fn delete_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<Option<SwitchResult>> {
+    let _switching = begin_switch(&state.switching)?;
     let was_active = state.store.active().id == id;
     if was_active && state.runner.is_running() {
         return Err(AppError::Invalid("Wait for the current run to finish.".into()));
     }
     state.store.delete(&id).await?;
-    if was_active {
-        after_switch(&app, &state).await;
+    if !was_active {
+        return Ok(None);
     }
-    Ok(())
+    Ok(Some(after_switch(&app, &state).await))
 }
 
 #[tauri::command]
-pub async fn switch_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<Context> {
+pub async fn switch_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<SwitchResult> {
+    let _switching = begin_switch(&state.switching)?;
     if state.runner.is_running() {
         return Err(AppError::Invalid("Wait for the current run to finish.".into()));
     }
@@ -325,23 +343,28 @@ pub async fn switch_context(app: AppHandle, state: State<'_, AppState>, id: Stri
     Ok(after_switch(&app, &state).await)
 }
 
-/// Points pac at the context's profile (best effort: a missing profile is reported by the pac
-/// segment, not here), restarts the shell so it inherits the new env, and tells the UI.
-async fn after_switch(app: &AppHandle, state: &AppState) -> Context {
+/// Points pac at the context's profile, restarts the shell so it inherits the new env, and tells
+/// the UI. The switch succeeds even when the profile can't be selected; the result says so.
+async fn after_switch(app: &AppHandle, state: &AppState) -> SwitchResult {
     let ctx = state.store.active();
-    if let (Some(profile), Ok(l)) = (ctx.pac_profile.clone(), launcher_for(state, Cli::Pac)) {
-        let _ = blocking(move || {
-            let found = contexts::pac::profiles(&l)?.into_iter().find(|p| p.name.as_deref() == Some(profile.as_str()));
-            match found {
-                Some(p) => contexts::pac::select_profile(&l, p.index),
-                None => Ok(()),
-            }
-        })
-        .await;
-    }
-    let _ = state.runner.stop_shell();
+    state.contexts.forget();
+    let pac_profile_missing = match (ctx.pac_profile.clone(), launcher_for(state, Cli::Pac)) {
+        (Some(profile), Ok(l)) => {
+            let name = profile.clone();
+            let selected = blocking(move || {
+                let index = contexts::pac::profile_index(&contexts::pac::profiles(&l)?, &name).ok_or(AppError::NotFound(name))?;
+                contexts::pac::select_profile(&l, index)
+            })
+            .await;
+            selected.is_err().then_some(profile)
+        }
+        // No profile named, or pac isn't installed (the pac segment already says so).
+        _ => None,
+    };
+    // The event goes first, so the UI expects the shell exit that stop_shell causes.
     let _ = app.emit("context://switched", ctx.clone());
-    ctx
+    let _ = state.runner.stop_shell();
+    SwitchResult { context: ctx, pac_profile_missing }
 }
 
 #[tauri::command]
@@ -496,6 +519,24 @@ mod tests {
         assert_eq!(gate_with(&svc, &prod(), None, &argv), Gate::TypeName { expected: "s1".into(), hint: "--name".into() });
         // A low-risk command still runs without a gate.
         assert_eq!(gate_with(&svc, &prod(), Some("az group list"), &v(&["az", "group", "list"])), Gate::None);
+    }
+
+    #[test]
+    fn a_second_switch_is_refused_while_one_is_in_progress() {
+        let lock = tokio::sync::Mutex::new(());
+        let first = begin_switch(&lock).unwrap();
+        assert_eq!(begin_switch(&lock).unwrap_err().to_string(), "A switch is already in progress.");
+        drop(first);
+        assert!(begin_switch(&lock).is_ok());
+    }
+
+    #[test]
+    fn switch_result_serializes_for_the_ui() {
+        let j = serde_json::to_value(SwitchResult { context: prod(), pac_profile_missing: Some("old".into()) }).unwrap();
+        assert_eq!(j["context"]["name"], "Contoso");
+        assert_eq!(j["pacProfileMissing"], "old");
+        let j = serde_json::to_value(SwitchResult { context: prod(), pac_profile_missing: None }).unwrap();
+        assert!(j["pacProfileMissing"].is_null());
     }
 
     #[test]

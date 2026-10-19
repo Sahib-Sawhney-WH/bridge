@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, Gate, HistoryEntry, IndexEntry,
-  PacProfile, Subscription,
+  PacProfile, Subscription, SwitchResult,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -36,8 +36,9 @@ export const ipc = {
   activeContext: () => invoke<Context>("active_context"),
   createContext: (name: string, production: boolean) => invoke<Context>("create_context", { name, production }),
   updateContext: (id: string, patch: ContextPatch) => invoke<Context>("update_context", { id, patch }),
-  deleteContext: (id: string) => invoke<void>("delete_context", { id }),
-  switchContext: (id: string) => invoke<Context>("switch_context", { id }),
+  /** The switch result when the active context was deleted and Bridge fell back to Default. */
+  deleteContext: (id: string) => invoke<SwitchResult | null>("delete_context", { id }),
+  switchContext: (id: string) => invoke<SwitchResult>("switch_context", { id }),
   environmentType: (url: string) => invoke<EnvironmentType | null>("environment_type", { url }),
 };
 

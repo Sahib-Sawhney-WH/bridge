@@ -79,6 +79,11 @@ pub fn state(launcher: Option<&Launcher>) -> PacState {
     }
 }
 
+/// The `pac auth select --index` value for the profile named `name`, if it still exists.
+pub fn profile_index(profiles: &[PacProfile], name: &str) -> Option<u32> {
+    profiles.iter().find(|p| p.name.as_deref() == Some(name)).map(|p| p.index)
+}
+
 pub fn select_profile(launcher: &Launcher, index: u32) -> AppResult<()> {
     let idx = index.to_string();
     let (code, out, err) = pac(launcher, &["auth", "select", "--index", &idx])?;
@@ -146,6 +151,14 @@ mod tests {
         assert_eq!(p[1].name.as_deref(), Some("prod"));
         assert_eq!(p[1].environment_name.as_deref(), Some("Northwind (default)"));
         assert_eq!(p[1].environment_url.as_deref(), Some("https://northwind.crm.dynamics.com/"));
+    }
+
+    #[test]
+    fn finds_a_profile_by_name() {
+        let p = parse_auth_list(&fixture("pac-auth-list.txt"));
+        assert_eq!(profile_index(&p, "prod"), Some(2));
+        assert_eq!(profile_index(&p, "gone"), None);
+        assert_eq!(profile_index(&[], "prod"), None);
     }
 
     #[test]
