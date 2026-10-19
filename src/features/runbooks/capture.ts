@@ -1,4 +1,4 @@
-import { buildCommand, type FormValues } from "../../lib/argv";
+import { buildCommand, canShowTable, type FormValues } from "../../lib/argv";
 import { friendlyLabel } from "../../lib/labels";
 import type { CommandSchema, HistoryEntry, RunbookFile, RunbookVariable } from "../../lib/schema";
 import { validate } from "../../lib/validate";
@@ -48,11 +48,15 @@ export function captureFromForm(command: CommandSchema, values: FormValues, asTa
     if (kind === "flag") flag = el;
     argv.push(escapeLiteral(el));
   });
-  // buildCommand skips empty values, so a secret the user left blank would vanish from the step.
+  // buildCommand skips empty values, so a required secret left blank would vanish from the step.
+  // Optional empty secrets stay out. The table switch's `-o json` stays last, as in the form preview.
+  const tail = asTable && canShowTable(command) ? 2 : 0;
+  const missing: string[] = [];
   for (const p of command.params) {
-    if (!p.secret || p.type === "bool" || built.argv.includes(p.name)) continue;
-    argv.push(p.name, secretPlaceholder(p.name, variables, p.resolver));
+    if (!p.secret || !p.required || p.type === "bool" || built.argv.includes(p.name)) continue;
+    missing.push(p.name, secretPlaceholder(p.name, variables, p.resolver));
   }
+  argv.splice(argv.length - tail, 0, ...missing);
   return { title: titleFrom(command.summary, command.id), argv, variables };
 }
 

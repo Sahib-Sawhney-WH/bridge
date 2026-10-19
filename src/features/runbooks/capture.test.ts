@@ -84,3 +84,13 @@ test("form capture keeps a required secret the user left empty", () => {
   expect(c.argv.slice(-2)).toEqual(["--value", "${value}"]);
   expect(c.variables.value?.secret).toBe(true);
 });
+
+test("an optional empty secret is not added, and -o json stays last", () => {
+  const optional = captureFromForm(schema, { "--name": "s", "--vault-name": "kv" }, false);
+  expect(optional.argv).not.toContain("--value");
+  expect(optional.variables).toEqual({});
+
+  const required: CommandSchema = { ...schema, params: schema.params.map((p) => (p.name === "--value" ? { ...p, required: true } : p)) };
+  const c = captureFromForm(required, { "--name": "s", "--vault-name": "kv" }, true);
+  expect(c.argv.slice(-4)).toEqual(["--value", "${value}", "-o", "json"]);
+});
