@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Collapsible from "@radix-ui/react-collapsible";
+import { create } from "zustand";
 import { CaretRight, Play, X } from "@phosphor-icons/react";
 import { buildCommand, exampleToValues, formatForDisplay } from "../../lib/argv";
 import { ipc } from "../../lib/ipc";
-import type { ParamSchema } from "../../lib/schema";
+import type { Gate, ParamSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { firstError, validate } from "../../lib/validate";
 import { whatIfArgv, whatIfFor } from "../../lib/whatif";
@@ -14,6 +15,18 @@ import { Preview } from "./Preview";
 
 const REPEAT_MS = 5000;
 
+/** What the footer shows in red: a failed gate check, or which failed run the user has already moved past. */
+const useFormStatus = create<{ gateError: string | null; dismissedRunId: string | null }>(() => ({
+  gateError: null,
+  dismissedRunId: null,
+}));
+
+/** Clears the inline error: the user edited a value or is running again. */
+function dismissErrors() {
+  const run = useBridge.getState().run;
+  useFormStatus.setState({ gateError: null, dismissedRunId: run?.status === "failed" ? run.runId : null });
+}
+
 /** Only called from an explicit Run press or Ctrl+Enter. Never from selection or history. */
 export async function runCurrentCommand(): Promise<void> {
   const { command, values, run, paletteOpen, confirm, setConfirm } = useBridge.getState();
@@ -22,6 +35,7 @@ export async function runCurrentCommand(): Promise<void> {
   // The PROD dialog is open: only its own Run button may start this run.
   if (confirm?.kind === "typeName") return;
   if (Object.keys(validate(command, values)).length) return;
+  dismissErrors();
   const built = buildCommand(command, values);
   const display = formatForDisplay(built);
   const same = (a: string[]) => a.length === built.argv.length && a.every((x, i) => x === built.argv[i]);
@@ -30,7 +44,16 @@ export async function runCurrentCommand(): Promise<void> {
     void runInTerminal(built.argv, display, { commandId: command.id });
     return;
   }
-  const gate = await ipc.runGate(command.id, built.argv);
+  let gate: Gate;
+  try {
+    gate = await ipc.runGate(command.id, built.argv);
+  } catch (err) {
+    useFormStatus.setState({ gateError: err instanceof Error ? err.message : String(err) });
+    return;
+  }
+  // The check is async: never run something the preview no longer shows.
+  const now = useBridge.getState();
+  if (now.paletteOpen || now.command?.id !== command.id || !same(buildCommand(now.command, now.values).argv)) return;
   if (gate.kind === "repeat") {
     setConfirm({ kind: "repeat", argv: built.argv, until: Date.now() + REPEAT_MS });
     return;
@@ -63,6 +86,9 @@ export function CommandForm() {
   const running = useBridge((s) => s.run?.status === "running");
   const repeatUntil = useBridge((s) => (s.confirm?.kind === "repeat" ? s.confirm.until : null));
   const arming = repeatUntil !== null;
+  const failedRun = useBridge((s) => (s.run?.status === "failed" ? s.run : null));
+  const gateError = useFormStatus((s) => s.gateError);
+  const dismissedRunId = useFormStatus((s) => s.dismissedRunId);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState(false);
   const fieldsRef = useRef<HTMLDivElement>(null);
@@ -79,10 +105,11 @@ export function CommandForm() {
     return () => window.clearTimeout(t);
   }, [commandId]);
 
-  // Changing any value cancels a pending "Run again to confirm".
+  // Changing any value cancels a pending "Run again to confirm" and clears an inline error.
   useEffect(() => {
     const { confirm, setConfirm } = useBridge.getState();
     if (confirm?.kind === "repeat") setConfirm(null);
+    dismissErrors();
   }, [values]);
 
   // The repeat window closes on its own after 5 seconds.
@@ -104,6 +131,12 @@ export function CommandForm() {
   const optionalSet = optional.filter((p) => values[p.name] !== undefined && values[p.name] !== "" && values[p.name] !== false).length;
   const blocked = firstError(command, errors);
   const whatIfId = whatIfFor(command.id);
+  // A run of this command (or its what-if) that never started, e.g. refused by the PROD check.
+  const runError =
+    failedRun && failedRun.runId !== dismissedRunId && (failedRun.commandId === command.id || failedRun.commandId === whatIfId)
+      ? (failedRun.error ?? null)
+      : null;
+  const error = gateError ?? runError;
   const field = (p: ParamSchema) => (
     <Field
       key={p.name}
@@ -226,13 +259,19 @@ export function CommandForm() {
               Preview changes <code className="ml-1 font-mono text-[12px] text-faint">what-if</code>
             </button>
           )}
-          <span className="min-w-0 truncate text-[12px] text-muted">
-            {running
-              ? "A command is running. Stop it in the terminal to run another."
-              : arming
-                ? "This is a high-risk command. Press Run again within 5 seconds to run it."
-                : blocked}
-          </span>
+          {!running && error ? (
+            <span role="alert" className="min-w-0 truncate text-[12px] text-danger" title={error}>
+              {error}
+            </span>
+          ) : (
+            <span className="min-w-0 truncate text-[12px] text-muted">
+              {running
+                ? "A command is running. Stop it in the terminal to run another."
+                : arming
+                  ? `This is a ${command.risk}-risk command. Press Run again within 5 seconds to run it.`
+                  : blocked}
+            </span>
+          )}
         </div>
       </footer>
     </section>

@@ -7,12 +7,28 @@ import { CommandForm } from "../form/CommandForm";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RiskTag } from "./RiskTag";
 
+// Spied, and optionally passed through to the real runInTerminal so the failRun path runs.
+let realRun = false;
 const run = vi.fn((..._args: unknown[]) => Promise.resolve());
-vi.mock("../terminal/runInTerminal", () => ({ runInTerminal: (...a: unknown[]) => run(...a) }));
+vi.mock("../terminal/runInTerminal", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../terminal/runInTerminal")>();
+  return {
+    runInTerminal: (...a: Parameters<typeof actual.runInTerminal>) => {
+      void run(...a);
+      return realRun ? actual.runInTerminal(...a) : Promise.resolve();
+    },
+  };
+});
 
 let gate: Gate = { kind: "none" };
 const runGate = vi.fn((_id: string | null, _argv: string[]) => Promise.resolve(gate));
-vi.mock("../../lib/ipc", () => ({ ipc: { runGate: (id: string | null, argv: string[]) => runGate(id, argv) } }));
+const runCommand = vi.fn((..._a: unknown[]) => Promise.resolve());
+vi.mock("../../lib/ipc", () => ({
+  ipc: {
+    runGate: (id: string | null, argv: string[]) => runGate(id, argv),
+    runCommand: (...a: unknown[]) => runCommand(...a),
+  },
+}));
 
 const schema = fixture as CommandSchema;
 const contoso: Context = {
@@ -23,6 +39,9 @@ const argv = ["az", "keyvault", "secret", "set", "--name", "rg-x", "--vault-name
 beforeEach(() => {
   run.mockClear();
   runGate.mockClear();
+  runCommand.mockReset();
+  runCommand.mockImplementation(() => Promise.resolve());
+  realRun = false;
   gate = { kind: "none" };
   useBridge.setState({
     command: schema,
@@ -43,8 +62,8 @@ test("RiskTag shows nothing for low, and a text label for medium and high", () =
   expect(screen.getByText("High risk")).toBeInTheDocument();
 });
 
-async function openDialog() {
-  gate = { kind: "typeName", expected: "rg-x", hint: "--name" };
+async function openDialog(hint = "--name") {
+  gate = { kind: "typeName", expected: "rg-x", hint };
   render(
     <>
       <CommandForm />
@@ -68,7 +87,7 @@ test("a typeName gate opens the PROD dialog with a masked preview", async () => 
 test("Run in the dialog is enabled only for the exact value, and sends it as confirmation", async () => {
   const user = userEvent.setup();
   await openDialog();
-  const input = screen.getByLabelText(/Type rg-x to confirm/);
+  const input = screen.getByLabelText("Type rg-x (--name) to confirm");
   const confirmRun = screen.getByRole("button", { name: "Run" });
   expect(confirmRun).toBeDisabled();
   await user.type(input, "rg-X");
@@ -93,7 +112,7 @@ test("Run in the dialog is enabled only for the exact value, and sends it as con
 test("the dialog's Run button submits too", async () => {
   const user = userEvent.setup();
   await openDialog();
-  await user.type(screen.getByLabelText(/Type rg-x to confirm/), "rg-x");
+  await user.type(screen.getByLabelText("Type rg-x (--name) to confirm"), "rg-x");
   await user.click(screen.getByRole("button", { name: "Run" }));
   expect(run).toHaveBeenCalledTimes(1);
   expect(run.mock.calls[0]?.[2]).toEqual({ commandId: "az keyvault secret set", confirmation: "rg-x" });
@@ -115,4 +134,27 @@ test("Cancel closes the dialog without running", async () => {
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(useBridge.getState().confirm).toBeNull();
   expect(run).not.toHaveBeenCalled();
+});
+
+test("the dialog names the context when the value is the context name", async () => {
+  await openDialog("context name");
+  expect(screen.getByLabelText("Type rg-x (the context name) to confirm")).toBeInTheDocument();
+});
+
+test("a backend refusal after the dialog shows inline in the form and starts nothing", async () => {
+  const user = userEvent.setup();
+  realRun = true;
+  const refusal = "This is a high-risk command in a production context. Type the --name to confirm.";
+  runCommand.mockImplementation(() => Promise.reject(refusal));
+  await openDialog();
+  await user.type(screen.getByLabelText("Type rg-x (--name) to confirm"), "rg-x{Enter}");
+  expect(runCommand).toHaveBeenCalledTimes(1);
+  expect(runCommand.mock.calls[0]?.[5]).toBe("rg-x");
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(refusal);
+  expect(alert).toHaveClass("text-danger");
+  expect(useBridge.getState().run?.status).toBe("failed");
+  // Editing a value clears it.
+  act(() => useBridge.getState().setValue("--vault-name", "kv2"));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

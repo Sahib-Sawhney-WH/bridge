@@ -123,7 +123,7 @@ test("a none gate runs at once", async () => {
 test("a repeat gate needs a second Run within 5 seconds", async () => {
   vi.useFakeTimers();
   gate = { kind: "repeat" };
-  useBridge.setState({ values: filled });
+  useBridge.setState({ command: { ...schema, risk: "high" }, values: filled });
   render(<CommandForm />);
   const button = screen.getByRole("button", { name: /^Run/ });
   await act(async () => fireEvent.click(button));
@@ -148,6 +148,8 @@ test("a repeat gate expires after 5 seconds and asks the gate again", async () =
   const button = screen.getByRole("button", { name: /^Run/ });
   await act(async () => fireEvent.click(button));
   expect(button).toHaveTextContent("Run again to confirm");
+  // The copy follows the command's own risk (the fixture is medium).
+  expect(screen.getByText("This is a medium-risk command. Press Run again within 5 seconds to run it.")).toBeInTheDocument();
   act(() => vi.advanceTimersByTime(5001));
   expect(button).not.toHaveTextContent("Run again to confirm");
   expect(button).toHaveTextContent(/^Run/);
@@ -170,6 +172,46 @@ test("changing a value cancels a pending repeat", async () => {
   await act(async () => fireEvent.click(button));
   expect(run).not.toHaveBeenCalled();
   expect(runGate).toHaveBeenCalledTimes(2);
+});
+
+test("a failed gate check shows the error inline and runs nothing", async () => {
+  runGate.mockImplementationOnce(() => Promise.reject(new Error("catalog is not ready")));
+  useBridge.setState({ values: filled });
+  render(<CommandForm />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Run/ })));
+  expect(run).not.toHaveBeenCalled();
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("catalog is not ready");
+  expect(alert).toHaveClass("text-danger");
+  act(() => useBridge.getState().setValue("--name", "t"));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+function deferredGate() {
+  let resolve: (g: Gate) => void = () => {};
+  runGate.mockImplementationOnce(() => new Promise<Gate>((r) => (resolve = r)));
+  return (g: Gate) => resolve(g);
+}
+
+test("nothing runs if the palette opened while the gate was being checked", async () => {
+  const resolve = deferredGate();
+  useBridge.setState({ values: filled });
+  render(<CommandForm />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Run/ })));
+  act(() => useBridge.setState({ paletteOpen: true }));
+  await act(async () => resolve({ kind: "none" }));
+  expect(run).not.toHaveBeenCalled();
+});
+
+test("nothing runs if the command changed while the gate was being checked", async () => {
+  const resolve = deferredGate();
+  useBridge.setState({ values: filled });
+  render(<CommandForm />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Run/ })));
+  act(() => useBridge.getState().setValue("--name", "other"));
+  await act(async () => resolve({ kind: "none" }));
+  expect(run).not.toHaveBeenCalled();
+  expect(useBridge.getState().confirm).toBeNull();
 });
 
 const deployment: CommandSchema = {

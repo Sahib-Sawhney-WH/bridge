@@ -56,7 +56,15 @@ function ConfirmBody({ confirm }: { confirm: TypeName }) {
         {built && <Preview built={built} />}
         <label className="grid gap-1 text-[12px] text-muted">
           <span>
-            Type <strong className="font-mono text-fg">{confirm.expected}</strong> to confirm
+            Type <strong className="font-mono text-fg">{confirm.expected}</strong>{" "}
+            {confirm.hint.startsWith("-") ? (
+              <>
+                (<code className="font-mono text-faint">{confirm.hint}</code>)
+              </>
+            ) : (
+              `(the ${confirm.hint})`
+            )}{" "}
+            to confirm
           </span>
           <input
             autoFocus
