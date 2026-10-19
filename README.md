@@ -42,6 +42,14 @@ list of real values from the active context.
   command, or Bridge refuses it at load.
 - **Privacy:** resolver output is never logged or written to history.
 
+## Results table
+
+- Commands that can print JSON show a **Show results as a table** switch (`-o json`). Turning it on adds `-o json` to the command, so you see it in the preview and it is copied with it.
+- When a command exits successfully and prints a JSON list or object, a **Table** tab appears next to **Terminal** with the row count. If you turned the switch on, Bridge opens the tab for you.
+- Click a column header to sort (numbers, dates and text each sort the right way). Filter across every cell, copy a cell, or copy the rows as CSV.
+- Bridge shows the first 5,000 rows; filter to find the rest. Output larger than 20 MB gets no table.
+- The table holds only your latest run, in memory. It is never saved or written to history, because command output can contain secrets.
+
 ## Principles
 
 - Never hide the command. Every form shows the exact command it will run.
