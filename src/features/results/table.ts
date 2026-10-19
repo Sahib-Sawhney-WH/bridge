@@ -21,8 +21,6 @@ export type RunSource = {
   keepable: boolean;
   /** The step's template argv when it ran. The step index only means this step while the argv is unchanged. */
   argv: string[];
-  /** The file's `modified` when it ran. */
-  modified: number;
 };
 export type ColumnKind = "number" | "date" | "string";
 export type SortState = { column: string; direction: "asc" | "desc" };

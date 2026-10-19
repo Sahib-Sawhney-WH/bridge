@@ -32,7 +32,7 @@ function prepare(open: LoadedRunbook, i: number, overrides?: Record<string, stri
     const again = substitute(nowStep, now.runbook, valuesNow());
     return "argv" in again && again.argv.length === sub.argv.length && again.argv.every((x, k) => x === sub.argv[k]);
   };
-  const source: RunSource = { slug: open.slug, step: i, secretFields: secretKeptFields(open.runbook, i), keepable: !step.forEach, argv: [...step.argv], modified: open.modified };
+  const source: RunSource = { slug: open.slug, step: i, secretFields: secretKeptFields(open.runbook, i), keepable: !step.forEach, argv: [...step.argv] };
   return { built, commandId: open.steps[i]?.commandId ?? null, isCurrent, source };
 }
 

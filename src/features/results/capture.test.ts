@@ -132,7 +132,7 @@ test("a new run moves focus from the table to the Terminal tab before the table 
   document.body.innerHTML = "";
 });
 
-const SRC = { slug: "s", step: 1, secretFields: [], keepable: true, argv: [], modified: 1 };
+const SRC = { slug: "s", step: 1, secretFields: [], keepable: true, argv: [] };
 
 test("parsedFor returns the finished run's rows and forgets them at the next run", () => {
   startCapture("r1", ARGV_JSON, 120, true, SRC);
@@ -159,7 +159,7 @@ test("a failed run or non-object result has no parsed rows", () => {
 });
 
 test("a runbook source masks its secret fields' columns", () => {
-  const source = { slug: "s", step: 1, secretFields: ["password"], keepable: true, argv: [], modified: 1 };
+  const source = { slug: "s", step: 1, secretFields: ["password"], keepable: true, argv: [] };
   startCapture("r1", ARGV_JSON, 120, true, source);
   appendOutput("r1", JSON.stringify({ appId: "x", password: "p" }));
   finishCapture("r1", 0);

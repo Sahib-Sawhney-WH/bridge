@@ -84,7 +84,7 @@ test("afterExit gets the run id, and a runbook step is captured without a comman
   vi.spyOn(terminalBus, "write").mockImplementation(() => {});
   vi.spyOn(terminalBus, "size").mockReturnValue({ cols: 80, rows: 24 });
   const seen: [number | null, string][] = [];
-  const source = { slug: "s", step: 1, secretFields: [], keepable: true, argv: [], modified: 1 };
+  const source = { slug: "s", step: 1, secretFields: [], keepable: true, argv: [] };
   await runInTerminal(["az", "group", "list", "-o", "json"], "az group list -o json", {
     runbook: { name: "R", step: 1 },
     source,

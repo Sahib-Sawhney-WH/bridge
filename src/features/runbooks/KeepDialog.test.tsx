@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { parse } from "yaml";
 import type { CommandSchema, LoadedRunbook, RunbookFile } from "../../lib/schema";
@@ -7,6 +7,7 @@ import { useBridge } from "../../lib/store";
 import { appendOutput, finishCapture, startCapture } from "../results/capture";
 import { KeepDialog } from "./KeepDialog";
 import { type KeepTarget, useRunbook } from "./store";
+import { moveStep } from "./yamlEdit";
 
 const m = vi.hoisted(() => ({ save: vi.fn(), command: vi.fn() }));
 vi.mock("../../lib/ipc", () => ({
@@ -15,6 +16,7 @@ vi.mock("../../lib/ipc", () => ({
 
 const ENV_ID = "11111111-2222-3333-4444-555555555555";
 const JSON_TEXT = 'name: Setup\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--name", "x", "--json"]\n';
+const TWO_STEPS = JSON_TEXT + '  - title: Other\n    argv: ["pac", "admin", "list", "--json"]\n';
 const PLAIN_TEXT = 'name: Setup\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--name", "x"]\n';
 const WITH_VAR = 'name: Setup\nvariables:\n  env:\n    label: Env\nsteps:\n  - title: Create\n    argv: ["pac", "admin", "create", "--name", "x", "--json"]\n';
 
@@ -51,7 +53,7 @@ const noFields: CommandSchema = withoutFields;
 const oldPac: CommandSchema = { ...withoutFields, params: [] };
 
 function ran(runId: string, rows: unknown) {
-  startCapture(runId, ["pac", "admin", "create", "--json"], 120, true, { slug: "setup", step: 0, secretFields: [], keepable: true, argv: ["pac", "admin", "create", "--name", "x", "--json"], modified: 1 });
+  startCapture(runId, ["pac", "admin", "create", "--json"], 120, true, { slug: "setup", step: 0, secretFields: [], keepable: true, argv: ["pac", "admin", "create", "--name", "x", "--json"] });
   appendOutput(runId, JSON.stringify(rows));
   finishCapture(runId, 0);
 }
@@ -196,15 +198,50 @@ test("a secret-looking field can't be a list, and says why", async () => {
   expect(screen.getByText("This field looks like a secret, so it is always kept as one.")).toBeInTheDocument();
 });
 
-test("a step that changed since the run is kept but not filled from the old output", async () => {
+test("an argv edit while the dialog is open refuses outright and saves nothing", async () => {
   ran("r1", { EnvironmentId: ENV_ID });
   await mount(JSON_TEXT, create, { step: 0, field: "EnvironmentId", rows: 1, runId: "r1" });
-  const text = JSON_TEXT.replace('"x"', '"y"');
-  useRunbook.setState({ open: loadedFrom(text, 1) });
+  act(() => useRunbook.setState({ open: loadedFrom(JSON_TEXT.replace('"x"', '"y"'), 2) }));
   await userEvent.click(screen.getByRole("button", { name: "Keep" }));
-  await waitFor(() => expect(m.save).toHaveBeenCalled());
-  await waitFor(() => expect(useRunbook.getState().stepNote[0]).toBe("This step changed since that run, so Bridge didn't fill the value in. Run the step again."));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The value wasn't saved, because the runbook changed. Close this and try again.");
+  expect(m.save).not.toHaveBeenCalled();
   expect(useRunbook.getState().values.environment_id).toBeUndefined();
+});
+
+test("a move queued ahead of Keep leaves the file unchanged", async () => {
+  ran("r1", { EnvironmentId: ENV_ID });
+  await mount(TWO_STEPS, create, { step: 0, field: "EnvironmentId", rows: 1, runId: "r1" });
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  m.save.mockImplementationOnce(async (_s: string, text: string, expected: number) => {
+    await gate;
+    return loadedFrom(text, expected + 1);
+  });
+  const move = useRunbook.getState().applyEdit((t) => moveStep(t, 0, 1), { structural: true });
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  release();
+  await move;
+  await waitFor(() => expect(useRunbook.getState().open?.runbook.steps[1]?.title).toBe("Create"));
+  expect(m.save).toHaveBeenCalledTimes(1);
+  expect(useRunbook.getState().open?.runbook.steps.every((st) => st.keep === undefined)).toBe(true);
+  expect(useRunbook.getState().values.environment_id).toBeUndefined();
+});
+
+test("a newer run in the table is not the step changing", async () => {
+  ran("r1", { EnvironmentId: ENV_ID });
+  await mount(JSON_TEXT, create, { step: 0, field: "EnvironmentId", rows: 1, runId: "r1" });
+  act(() => ran("r2", { EnvironmentId: "other" }));
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The table now shows a newer run. Use the button on that run.");
+  expect(m.save).not.toHaveBeenCalled();
+});
+
+test("a field the run didn't return is kept, and the step needs attention", async () => {
+  ran("r1", { EnvironmentId: ENV_ID });
+  await mount(JSON_TEXT, create, { step: 0, field: "Nope", rows: 1, runId: "r1" });
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(useRunbook.getState().stepNote[0]).toBe("Expected one Nope, found none."));
+  expect(useRunbook.getState().stepStatus[0]).toBe("attention");
 });
 
 test("a reserved name is refused the way the edit refuses it", async () => {

@@ -111,8 +111,11 @@ export function maskedColumns(secretFields: string[], columns: string[]): string
 
 /** True while the open runbook still has the step this result came from: same file, and the step at that index has the same argv. */
 export function sourceMatches(open: { slug: string; runbook: RunbookFile } | null, source: { slug: string; step: number; argv: string[] }): boolean {
-  const argv = open?.slug === source.slug ? open.runbook.steps[source.step]?.argv : undefined;
-  return argv !== undefined && argv.length === source.argv.length && argv.every((a, i) => a === source.argv[i]);
+  return argvEqual(open?.slug === source.slug ? open.runbook.steps[source.step]?.argv : undefined, source.argv);
+}
+
+export function argvEqual(a: string[] | undefined, b: string[]): boolean {
+  return a !== undefined && a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
 /** The fields the step (0-based) keeps into secret variables. */

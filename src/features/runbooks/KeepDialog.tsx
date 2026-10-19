@@ -1,15 +1,16 @@
 import { type FormEvent, useEffect, useId, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery } from "@tanstack/react-query";
+import { parse } from "yaml";
 import { BookmarkSimple } from "@phosphor-icons/react";
 import { requestsJson, tableArgs } from "../../lib/argv";
 import { ipc } from "../../lib/ipc";
-import type { LoadedRunbook } from "../../lib/schema";
+import type { LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { hadJson, parsedFor } from "../results/capture";
 import { isPlainObject, type JsonObject } from "../results/parse";
 import { useResults } from "../results/store";
-import { extractList, extractOne, isSecretField, sourceMatches, suggestKeepName } from "./keep";
+import { argvEqual, extractList, extractOne, isSecretField, suggestKeepName } from "./keep";
 import { isValidName, ownVariable, RESERVED } from "./placeholders";
 import { errorText, type KeepTarget, useRunbook } from "./store";
 import { addJsonOutput, addKeep, NAME_RESERVED, NAME_RULE } from "./yamlEdit";
@@ -19,7 +20,8 @@ export const NEEDS_JSON = "This step must ask for JSON output first.";
 export const DOT_KEY = "Bridge can't keep a field whose name contains a dot.";
 const OTHER = "\u0000other";
 
-export const STALE_STEP = "This step changed since that run, so Bridge didn't fill the value in. Run the step again.";
+export const CHANGED = "The value wasn't saved, because the runbook changed. Close this and try again.";
+export const NEWER_RUN = "The table now shows a newer run. Use the button on that run.";
 export const SECRET_NOT_LIST = "A secret can't be a list.";
 
 /** True when walking `path` through `node` passes a raw key that contains a dot, at any depth. */
@@ -144,10 +146,25 @@ function Body({ loaded, target, onClose }: BodyProps) {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (disabled) return;
+    // The step must still be the one this dialog was opened against, now and when the save runs.
+    let expected = loaded.runbook.steps[target.step]!.argv;
+    if (target.runId !== undefined) {
+      const shown = useResults.getState().result;
+      if (shown?.runId !== target.runId || !shown.source) {
+        setError(NEWER_RUN);
+        return;
+      }
+      expected = shown.source.argv;
+    }
+    const current = useRunbook.getState().open;
+    if (current?.slug !== loaded.slug || !argvEqual(current.runbook.steps[target.step]?.argv, expected)) {
+      setError(CHANGED);
+      return;
+    }
     const def = { name, label: label.trim() || field, field, list, secret };
     // Checked here first, so a refusal shows in the dialog instead of dropping the edit queue.
     try {
-      addKeep(loaded.text, target.step, def);
+      addKeep(current.text, target.step, def);
     } catch (err) {
       setError(errorText(err, "Couldn't keep this value."));
       return;
@@ -156,7 +173,11 @@ function Body({ loaded, target, onClose }: BodyProps) {
     setError(null);
     const { applyEdit, clearSaveError } = useRunbook.getState();
     clearSaveError();
-    await applyEdit((text) => addKeep(text, target.step, def));
+    await applyEdit((text) => {
+      // A move or edit queued ahead may have changed which step sits here: write nothing then.
+      const argv = (parse(text) as RunbookFile).steps?.[target.step]?.argv;
+      return argvEqual(argv, expected) ? addKeep(text, target.step, def) : text;
+    });
     const after = useRunbook.getState();
     setBusy(false);
     if (after.saveError) {
@@ -164,16 +185,14 @@ function Body({ loaded, target, onClose }: BodyProps) {
       return;
     }
     if (after.open?.slug !== loaded.slug || after.open.runbook.steps[target.step]?.keep?.[name] !== field) {
-      setError("The value wasn't saved, because the runbook changed. Close this and try again.");
+      setError(CHANGED);
       return;
     }
     // A test run is still in memory: fill the value now, the way the step's own run would.
     if (target.runId !== undefined) {
-      const shown = useResults.getState().result;
-      const fresh = shown?.runId === target.runId && shown.source !== undefined && sourceMatches(after.open, shown.source);
-      const rows = fresh ? parsedFor(target.runId) : null;
+      const rows = parsedFor(target.runId);
       const why = rows === null && hadJson(target.runId) ? "notList" : undefined;
-      const got = !fresh ? { error: STALE_STEP } : list ? extractList(rows, field, why) : extractOne(rows, field, why);
+      const got = list ? extractList(rows, field, why) : extractOne(rows, field, why);
       if ("error" in got) {
         after.setStepNote(target.step, got.error);
         after.setStepStatus(target.step, "attention");
@@ -234,6 +253,7 @@ function Body({ loaded, target, onClose }: BodyProps) {
               {pick === OTHER && (
                 <input
                   aria-label="Field name"
+                  aria-describedby={fieldDescribedBy}
                   value={typed}
                   autoFocus
                   autoComplete="off"

@@ -24,7 +24,7 @@ function loaded(keep: Record<string, string>): LoadedRunbook {
   return { slug: "setup", text: "", runbook, steps: [{ commandId: "az ad sp create", risk: "low" }], warnings: [], modified: 1 };
 }
 const secretRows = buildTable([{ appId: "a1", password: "pw-secret" }]);
-const source = { slug: "setup", step: 0, secretFields: [], keepable: true, argv: ["az", "ad", "sp", "create", "-o", "json"], modified: 1 };
+const source = { slug: "setup", step: 0, secretFields: [], keepable: true, argv: ["az", "ad", "sp", "create", "-o", "json"] };
 
 test("only the Terminal tab shows until a run has a table", () => {
   render(<OutputTabs />);
