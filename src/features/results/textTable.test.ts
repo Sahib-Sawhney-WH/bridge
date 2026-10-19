@@ -80,6 +80,46 @@ test("help text, env who and a bare preamble give no table", () => {
   expect(extractTextTable("", 120)).toBeNull();
 });
 
+test("no file of pac help text gives a table", () => {
+  const help = import.meta.glob<string>("../../../tests/fixtures/catalog/pac/*.txt", { query: "?raw", import: "default", eager: true });
+  const files = Object.entries(help);
+  expect(files.length).toBeGreaterThanOrEqual(4);
+  for (const [path, text] of files) expect([path, extractTextTable(text, 0)]).toEqual([path, null]);
+});
+
+test("key/value lines and a warning are not a header", () => {
+  expect(parseTextTable("Org ID:      123\nUnique Name: unq1\n")).toBeNull();
+  expect(parseTextTable("Warning:  the old flag is deprecated.\nUse --new instead.\n")).toBeNull();
+});
+
+test("a top border is not the header", () => {
+  const t = parseTextTable("=====  =====\nName   Kind\n-----  ----\na      b\n");
+  expect(t?.columns).toEqual(["Name", "Kind"]);
+  expect(t?.rows.map((r) => r.cells)).toEqual([{ Name: "a", Kind: "b" }]);
+});
+
+// Linear in the number of lines: a quadratic scan takes many seconds here.
+test("a long run of separator lines finishes and gives no table", () => {
+  expect(parseTextTable(`Name  Kind\n${"----  ----\n".repeat(50_000)}`)).toBeNull();
+}, 2000);
+
+test("accented names keep their columns", () => {
+  const t = parseTextTable("Name          Kind\nCafé Ünïcode  dev\nNorthwind     prod\n");
+  expect(t?.rows.map((r) => r.cells)).toEqual([{ Name: "Café Ünïcode", Kind: "dev" }, { Name: "Northwind", Kind: "prod" }]);
+});
+
+test("a numbered name never collides with a header that already has that name", () => {
+  expect(parseTextTable("Name  Name  Name (2)\na     b     c\n")?.columns).toEqual(["Name", "Name (3)", "Name (2)"]);
+  expect(parseTextTable("Name  Name (2)  Name\na     b         c\n")?.columns).toEqual(["Name", "Name (2)", "Name (3)"]);
+});
+
+test("known limit: one row with a space under a header's inner space splits it", () => {
+  // One row gives no evidence either way (see constraints.md). This pins today's behaviour.
+  const t = parseTextTable("Active Display Name   ID\n*      Contoso Sales  1\n");
+  expect(t?.columns).toEqual(["Active", "Display", "Name", "ID"]);
+  expect(t?.rows[0]?.cells).toMatchObject({ Display: "Contoso", Name: "Sales" });
+});
+
 test("a __proto__ header stays a plain column", () => {
   const t = parseTextTable("__proto__  Kind\nx          dev\n");
   expect(Object.keys(t?.rows[0]?.cells ?? {})).toEqual(["__proto__", "Kind"]);

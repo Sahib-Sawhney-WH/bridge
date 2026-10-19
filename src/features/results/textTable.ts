@@ -25,8 +25,9 @@ function columnStarts(header: string[], rows: string[][]): number[] {
     if (!isWordStart(header, p)) continue;
     // A weak start (one space before it) is a column only if every row has a gutter at p-1 and
     // some row has data at p. A space inside a header like "Display Name" rarely lines up so.
-    const weakOk = rows.every((r) => isSpace(r[p - 1])) && rows.some((r) => !isSpace(r[p]));
-    if (isStrong(header, p) || weakOk) starts.push(p);
+    if (isStrong(header, p) || (rows.every((r) => isSpace(r[p - 1])) && rows.some((r) => !isSpace(r[p])))) {
+      starts.push(p);
+    }
   }
   return starts;
 }
@@ -37,10 +38,22 @@ function strongStartCount(chars: string[]): number {
   return n;
 }
 
-/** The first line that can head a table: no indent, two strong starts, then a data line. */
+/**
+ * A first column ending in ":" (the text before the first gap of two spaces or a tab) is a
+ * key/value line ("Org ID:      123") or a message ("Warning:  …"), not a header.
+ */
+const startsWithLabel = (line: string) => (line.split(/ {2,}|\t/)[0] ?? "").trimEnd().endsWith(":");
+
+/**
+ * The first line that can head a table: no indent, not a separator or a label, two strong starts,
+ * then a data line. Separators are never candidates, which keeps a top border out of the header
+ * and keeps the scan linear on a long run of separator lines.
+ */
 function findHeader(lines: string[]): number {
   for (let i = 0; i < lines.length; i++) {
-    const chars = Array.from(lines[i] ?? "");
+    const line = lines[i] ?? "";
+    if (isSeparator(line) || startsWithLabel(line)) continue;
+    const chars = Array.from(line);
     if (isSpace(chars[0]) || strongStartCount(chars) < 2) continue;
     let j = i + 1;
     while (j < lines.length && isSeparator(lines[j] ?? "")) j++;
@@ -69,13 +82,17 @@ export function parseTextTable(text: string): TextTable | null {
   if (data.length === 0) return null;
 
   const starts = columnStarts(header, data);
-  // A Map, not an object: a "__proto__" header must count like any other name.
-  const seen = new Map<string, number>();
-  const columns = starts.map((s, k) => {
-    const name = slice(header, s, starts[k + 1]);
-    const n = (seen.get(name) ?? 0) + 1;
-    seen.set(name, n);
-    return n === 1 ? name : `${name} (${n})`;
+  // A Set, not an object: a "__proto__" header must count like any other name.
+  const names = starts.map((s, k) => slice(header, s, starts[k + 1]));
+  const used = new Set(names);
+  const columns = names.map((name, k) => {
+    if (names.indexOf(name) === k) return name;
+    // A repeat: the next number no header uses yet, so "Name, Name, Name (2)" can't collide.
+    let n = 2;
+    while (used.has(`${name} (${n})`)) n++;
+    const unique = `${name} (${n})`;
+    used.add(unique);
+    return unique;
   });
 
   const rows: TableRow[] = data.map((chars, index) => {
