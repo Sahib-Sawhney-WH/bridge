@@ -36,7 +36,15 @@ test("an empty variable refuses with its label", () => {
 test("a value that would read as a flag is refused", () => {
   const rb = file({ n: { label: "Secret name" }, env: {} });
   const step = { title: "t", argv: ["az", "x", "--name", "${n}", "--tags=env=${env}"] };
-  expect(substitute(step, rb, { n: "--yes", env: "p" })).toEqual({ error: "Secret name can't start with '-' here." });
+  expect(substitute(step, rb, { n: "--yes", env: "p" })).toEqual({
+    error: `Secret name can't start with '-' here. To use a value like this, edit the runbook's YAML and write the flag and the value as one item: "--name=\${n}".`,
+  });
+  // The `=` form it suggests takes the same value.
+  const joined = { title: "t", argv: ["az", "x", "--name=${n}", "--tags=env=${env}"] };
+  expect(substitute(joined, rb, { n: "--yes", env: "p" })).toEqual({ argv: ["az", "x", "--name=--yes", "--tags=env=p"] });
+  // Without a flag before it, the message uses a stand-in.
+  const bare = { title: "t", argv: ["az", "x", "${n}"] };
+  expect(substitute(bare, rb, { n: "-x" })).toMatchObject({ error: expect.stringContaining('"--flag=${n}"') });
   expect(substitute(step, rb, { n: "-5", env: "p" })).toEqual({ argv: ["az", "x", "--name", "-5", "--tags=env=p"] });
   expect(substitute(step, rb, { n: "-1.5", env: "-x" })).toEqual({ argv: ["az", "x", "--name", "-1.5", "--tags=env=-x"] });
 });

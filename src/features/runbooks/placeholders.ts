@@ -83,7 +83,7 @@ export function substitute(
   values: Record<string, string>,
 ): { argv: string[] } | { error: string } {
   const argv: string[] = [];
-  for (const el of step.argv) {
+  for (const [index, el] of step.argv.entries()) {
     const ps = parts(el);
     let text = "";
     for (const [i, p] of ps.entries()) {
@@ -94,7 +94,12 @@ export function substitute(
       const v = Object.hasOwn(values, p.var) ? (values[p.var] ?? "") : "";
       if (v === "") return { error: `Fill in ${labelOf(rb, p.var)}.` };
       if (i === 0 && v.startsWith("-") && !NUMBER.test(v)) {
-        return { error: `${labelOf(rb, p.var)} can't start with '-' here.` };
+        // argparse would read the value as a flag. Joined to its flag with `=`, it reads as the value.
+        const prev = step.argv[index - 1] ?? "";
+        const flag = /^--?[A-Za-z][A-Za-z0-9-]*$/.test(prev) ? prev : "--flag";
+        return {
+          error: `${labelOf(rb, p.var)} can't start with '-' here. To use a value like this, edit the runbook's YAML and write the flag and the value as one item: "${flag}=\${${p.var}}".`,
+        };
       }
       text += v;
     }
