@@ -46,7 +46,11 @@ rb_list() {
 /// `.cmd` files: cmd parses `& | < > ^ % !`, a `)` closes the `IF EXIST (...)` block around `%*`, a
 /// line break silently drops the rest of the command line (exit 0), a CR is dropped, and Windows
 /// PowerShell splits on `"`. A kept value or loop item holding one is refused, without printing it
-/// (it may be secret). `$env:OS` comes first, so 5.1 under Set-StrictMode never reads `$IsWindows`.
+/// (it may be secret). So is one with whitespace that ends in `\`: legacy argument passing (Windows
+/// PowerShell 5.1, and pwsh 7.3+ for `.cmd` files unless the script sets `Standard`) quotes it as
+/// `"a b\"`, where `\"` reads as an escaped quote and the arguments after it are silently swallowed.
+/// `$env:OS` comes first, so 5.1 under Set-StrictMode never reads `$IsWindows`, and the passing mode
+/// is read only where it exists.
 pub(super) const PS_CHECK: &str = r##"# Assert-RbValue stops before a value that cmd (az.cmd, pac.cmd) would run or change, or that would read as a flag.
 function Assert-RbValue([string]$At, [string]$What, [string]$Value, [switch]$NoFlag) {
     if ($env:OS -eq 'Windows_NT' -or $IsWindows) {
@@ -54,6 +58,10 @@ function Assert-RbValue([string]$At, [string]$What, [string]$Value, [switch]$NoF
             if ($_ -eq "`n") { 'a line break' } elseif ($_ -eq "`r") { 'a carriage return' } else { [string]$_ }
         })
         if ($bad.Count -gt 0) { [Console]::Error.Write("${At}: $What contains $($bad -join ' '), which cmd would run or change.`n"); exit 1 }
+        $standard = $PSVersionTable.PSVersion.Major -ge 7 -and (Test-Path variable:PSNativeCommandArgumentPassing) -and $PSNativeCommandArgumentPassing -eq 'Standard'
+        if (-not $standard -and $Value -match '\s' -and $Value.EndsWith('\')) {
+            [Console]::Error.Write("${At}: $What contains a space and ends in \, which PowerShell would pass to cmd wrongly.`n"); exit 1
+        }
     }
     if ($NoFlag -and $Value.StartsWith('-') -and $Value -notmatch '^-[0-9]+(\.[0-9]+)?$') {
         [Console]::Error.Write("${At}: a value for $What starts with '-' and would read as a flag.`n"); exit 1
@@ -200,6 +208,33 @@ pub(super) fn bash_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]
     out
 }
 
+/// A list's items in PowerShell, one item per line everywhere: each element is split on line ends,
+/// trimmed, and blanks dropped.
+fn ps_items(var: &str) -> String {
+    format!("@(${var} | ForEach-Object {{ \"$_\" -split \"`n\" }} | ForEach-Object {{ $_.Trim() }} | Where-Object {{ $_ -ne '' }})")
+}
+
+/// The app's message for a list with no items: "Fill in Team members."
+fn fill_in(rb: &RunbookFile, name: &str) -> String {
+    format!("Fill in {}.", label(rb, name))
+}
+
+/// Stops a typed list that holds no item after trimming (blank lines, spaces, or CI's " , "), as the
+/// app does, before any command runs.
+pub(super) fn bash_list_filled(rb: &RunbookFile, name: &str) -> String {
+    let x = env_name(name);
+    format!("[[ \"${{{x}:-}}\" == *[![:space:]]* ]] || {{ echo {} >&2; exit 1; }}", bash_quote(&fill_in(rb, name)))
+}
+
+/// The PowerShell form of `bash_list_filled`: `[Parameter(Mandatory)]` accepts `' '`.
+pub(super) fn ps_list_filled(rb: &RunbookFile, name: &str) -> String {
+    format!(
+        "if ({}.Count -eq 0) {{ [Console]::Error.Write({} + \"`n\"); exit 1 }}",
+        ps_items(name),
+        ps_quote(&fill_in(rb, name))
+    )
+}
+
 /// One step of a PowerShell script: its comment, then the plain, keep or loop shape.
 pub(super) fn ps_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]) -> Vec<String> {
     let mut out = vec![comment(&format!("Step {n}: {}", step.title))];
@@ -207,10 +242,7 @@ pub(super) fn ps_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]) 
     let at = ps_quote(&format!("Step {n}"));
     if let Some(each) = &step.for_each {
         let line = ps_line_in(p, Some(each));
-        // One item per line everywhere: each element is split on line ends, trimmed, and blanks dropped.
-        let items = format!(
-            "@(${each} | ForEach-Object {{ \"$_\" -split \"`n\" }} | ForEach-Object {{ $_.Trim() }} | Where-Object {{ $_ -ne '' }})"
-        );
+        let items = ps_items(each);
         let noflag = if starts_an_element(rb, each) { " -NoFlag" } else { "" };
         // Every item is checked before any runs, so a bad item can't stop the loop half-way.
         out.push(format!(
@@ -270,6 +302,7 @@ pub(super) fn ci_loop_script(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<P
     lines.extend(secret_guards(rb, p, target));
     if let Some(each) = step.for_each.as_deref().filter(|e| is_list(rb, e) && keeper(rb, e).is_none()) {
         lines.push(ci_list_conversion(each));
+        lines.push(bash_list_filled(rb, each));
     }
     lines.extend(bash_step(rb, n, step, p));
     lines.push("exit \"$rb_status\"".to_string());
@@ -297,7 +330,10 @@ pub(super) fn ci_one_step_script(rb: &RunbookFile, target: Target) -> Result<Str
     if let Some(unset) = bash_unset_kept(rb) {
         lines.push(unset);
     }
-    lines.extend(typed(rb).filter(|(_, v)| v.list).map(|(name, _)| ci_list_conversion(name)));
+    for (name, _) in typed(rb).filter(|(_, v)| v.list) {
+        lines.push(ci_list_conversion(name));
+        lines.push(bash_list_filled(rb, name));
+    }
     for ((i, step), p) in rb.steps.iter().enumerate().zip(&all) {
         if continues_in_ci(step) {
             // A failure the runbook says to continue past still turns the job red at the end.
@@ -317,7 +353,8 @@ pub(super) fn ci_one_step_script(rb: &RunbookFile, target: Target) -> Result<Str
     Ok(lines.join("\n"))
 }
 
-/// The bash lines for the typed variables: a default, or a check that stops when it's missing.
+/// The bash lines for a typed variable: a default, or a check that stops when it's missing (and,
+/// for a list, when it holds no item).
 pub(super) fn bash_variable(rb: &RunbookFile, name: &str, var: &Variable) -> String {
     let x = env_name(name);
     let lbl = label(rb, name);
@@ -331,12 +368,19 @@ pub(super) fn bash_variable(rb: &RunbookFile, name: &str, var: &Variable) -> Str
     } else {
         format!("Set {x} ({lbl}).")
     };
-    format!("[ -n \"${{{x}:-}}\" ] || {{ echo {} >&2; exit 1; }}", bash_quote(&msg))
+    let set = format!("[ -n \"${{{x}:-}}\" ] || {{ echo {} >&2; exit 1; }}", bash_quote(&msg));
+    if var.list {
+        format!("{set}\n{}", bash_list_filled(rb, name))
+    } else {
+        set
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::harness::{golden_check, golden_text, run_flow_bash, run_flow_ps, run_stub_bash, FlowRun, Reply};
+    use super::super::harness::{
+        golden_check, golden_text, run_flow_bash, run_flow_ps, run_flow_ps51, run_stub_bash, FlowRun, Reply,
+    };
     use super::super::{export, Target};
     use crate::runbooks::{parse_yaml, RunbookFile};
 
@@ -750,6 +794,47 @@ mod tests {
             ),
             None => println!("skipped: no PowerShell"),
         }
+        trailing_backslash_round_trip("PowerShell", run_flow_ps);
+    }
+
+    /// `run_flow_ps` or `run_flow_ps51`.
+    type RunPs = fn(&str, &str, &[(&str, Option<&str>)], &[Reply]) -> Option<FlowRun>;
+
+    /// The legacy quoting of Windows PowerShell 5.1 (and of pwsh 7.3+ for `.cmd` files, unless the
+    /// script sets `Standard`) turns the closing `\"` of `"a b\"` into an escaped quote, so the
+    /// arguments after it are silently swallowed. A kept value or item with whitespace that ends in
+    /// `\` is refused; one without whitespace passes through as it is.
+    fn trailing_backslash_round_trip(shell: &str, run_ps: RunPs) {
+        let kept = Reply { path: "pac admin create", stdout: "{\"EnvironmentId\": \"C:\\\\Program Files\\\\\"}", reads_stdin: false, prints_env: false };
+        let Some(run) = run_ps(&text(&setup(), Target::PowerShell), "-name c2-sandbox -group team-c2", &[], &[kept, members()]) else {
+            println!("skipped: no {shell}");
+            return;
+        };
+        let msg = "Step 1: EnvironmentId contains a space and ends in \\, which PowerShell would pass to cmd wrongly.\n";
+        stopped(shell, &run, &[create_call()], msg, "Program Files");
+        let team = text(&team(), Target::PowerShell);
+        let run = run_ps(&team, "-name c2-sandbox -members 'a@fabrikam.example','b c\\'", &[], &[create()]).unwrap();
+        let msg = "Step 2: members contains a space and ends in \\, which PowerShell would pass to cmd wrongly.\n";
+        stopped(shell, &run, &[create_call()], msg, "b c");
+        // No whitespace: the value reaches the command unchanged.
+        let run = run_ps(&team, "-name c2-sandbox -members 'a@fabrikam.example','b\\'", &[], &[create()]).unwrap();
+        assert_eq!(run.calls, vec![create_call(), assign("a@fabrikam.example"), assign("b\\")], "{shell}: {}", run.stderr);
+        assert_eq!(run.code, 0, "{shell}: {}", run.stderr);
+    }
+
+    /// The same scripts under Windows PowerShell 5.1, even where pwsh is installed (as on CI).
+    #[test]
+    fn windows_powershell_51_round_trips() {
+        let Some(run) = run_flow_ps51(&text(&setup(), Target::PowerShell), "-name c2-sandbox -group team-c2", &[], &[create(), members()]) else {
+            println!("skipped: no Windows PowerShell 5.1");
+            return;
+        };
+        check_setup_run("PowerShell 5.1", &run);
+        trailing_backslash_round_trip("PowerShell 5.1", run_flow_ps51);
+        let team = text(&team(), Target::PowerShell);
+        let run = run_flow_ps51(&team, "-name c2-sandbox -members ' ','  '", &[], &[create()]).unwrap();
+        assert!(run.calls.is_empty(), "{:?}", run.calls);
+        assert_eq!((run.code, err(&run).as_str()), (1, "Fill in Team members.\n"));
     }
 
     #[test]
@@ -1076,18 +1161,50 @@ mod tests {
         }
     }
 
+    /// A typed list with no items after trimming stops the script with the app's own message, in
+    /// every export and both CI layouts, before any command runs.
     #[test]
-    fn a_whitespace_only_ci_list_runs_no_items_and_succeeds() {
-        let rb = rb(CI_LOOP);
-        let gh = ci_yaml(&rb, Target::GitHubActions);
-        let ado = ci_yaml(&rb, Target::AzureDevOps);
-        for (shell, step, key) in [("GitHub", &gh["jobs"]["run"]["steps"][1], "run"), ("Azure DevOps", &ado["steps"][1], "bash")] {
-            let Some(run) = run_ci_step(step, key, &[("RB_MEMBERS", Some(" , "))], &[]) else {
-                println!("skipped: no bash");
-                return;
-            };
+    fn a_blank_typed_list_is_refused_in_every_export() {
+        const FILL: &str = "Fill in Team members.\n";
+        let refused = |shell: &str, run: FlowRun| {
             assert!(run.calls.is_empty(), "{shell}: {:?}", run.calls);
-            assert_eq!(run.code, 0, "{shell}: {}", run.stderr);
+            assert_eq!(run.code, 1, "{shell}: {}", run.stderr);
+            assert_eq!(err(&run), FILL, "{shell}");
+        };
+        // CI, per-step layout (no keep): the comma-separated input holds no item.
+        let ci = rb(CI_LOOP);
+        let gh = ci_yaml(&ci, Target::GitHubActions);
+        let ado = ci_yaml(&ci, Target::AzureDevOps);
+        for (shell, step, key) in [("GitHub", &gh["jobs"]["run"]["steps"][1], "run"), ("Azure DevOps", &ado["steps"][1], "bash")] {
+            for members in [" , ", ",", " \r\n "] {
+                match run_ci_step(step, key, &[("RB_MEMBERS", Some(members))], &[]) {
+                    Some(run) => refused(shell, run),
+                    None => println!("skipped: no bash"),
+                }
+            }
+        }
+        // CI, one-step layout (keep): refused before step 1 runs.
+        let team = team();
+        let gh = ci_yaml(&team, Target::GitHubActions);
+        let ado = ci_yaml(&team, Target::AzureDevOps);
+        for (shell, step, key) in [("GitHub", &gh["jobs"]["run"]["steps"][0], "run"), ("Azure DevOps", &ado["steps"][0], "bash")] {
+            match run_ci_step(step, key, &[("RB_NAME", Some("c2-sandbox")), ("RB_MEMBERS", Some(" , "))], &[create()]) {
+                Some(run) => refused(shell, run),
+                None => println!("skipped: bash with jq not found"),
+            }
+        }
+        // bash: blank lines, spaces and a CRLF.
+        if let Some(run) = run_stub_bash(&text(&rb(LOOP_ONLY), Target::Bash), &[("RB_MEMBERS", Some("  \r\n \n\t"))], &[]) {
+            refused("bash", run);
+        }
+        match run_flow_bash(&text(&team, Target::Bash), &[("RB_NAME", Some("c2-sandbox")), ("RB_MEMBERS", Some(" \n "))], &[create()]) {
+            Some(run) => refused("bash with keep", run),
+            None => println!("skipped: bash with jq not found"),
+        }
+        // PowerShell: Mandatory accepts whitespace-only elements, so the script checks.
+        match run_flow_ps(&text(&rb(LOOP_ONLY), Target::PowerShell), "-members ' ',\"`r`n \"", &[], &[]) {
+            Some(run) => refused("PowerShell", run),
+            None => println!("skipped: no PowerShell"),
         }
     }
 }

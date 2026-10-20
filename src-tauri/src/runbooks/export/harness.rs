@@ -227,11 +227,30 @@ fn ps_stub(replies: &[Reply]) -> String {
 pub(super) fn run_flow_ps(script: &str, args: &str, env: &[(&str, Option<&str>)], replies: &[Reply]) -> Option<FlowRun> {
     let exe = if has_pwsh() {
         "pwsh"
-    } else if cfg!(windows) && found("powershell.exe") {
+    } else if has_ps51() {
         "powershell.exe"
     } else {
         return None;
     };
+    run_ps_in(exe, script, args, env, replies)
+}
+
+/// True on Windows when Windows PowerShell 5.1 (`powershell.exe`) runs. Looked up once per test run.
+fn has_ps51() -> bool {
+    static PS51: OnceLock<bool> = OnceLock::new();
+    *PS51.get_or_init(|| cfg!(windows) && found("powershell.exe"))
+}
+
+/// Like `run_flow_ps`, but always Windows PowerShell 5.1, even where `pwsh` is installed (CI's
+/// windows-latest has both). `None` off Windows.
+pub(super) fn run_flow_ps51(script: &str, args: &str, env: &[(&str, Option<&str>)], replies: &[Reply]) -> Option<FlowRun> {
+    if !has_ps51() {
+        return None;
+    }
+    run_ps_in("powershell.exe", script, args, env, replies)
+}
+
+fn run_ps_in(exe: &str, script: &str, args: &str, env: &[(&str, Option<&str>)], replies: &[Reply]) -> Option<FlowRun> {
     let script = if exe == "powershell.exe" { script.replace("#Requires -Version 7.3\n", "") } else { script.to_string() };
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(script.as_bytes());

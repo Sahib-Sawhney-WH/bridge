@@ -13,6 +13,10 @@ function Assert-RbValue([string]$At, [string]$What, [string]$Value, [switch]$NoF
             if ($_ -eq "`n") { 'a line break' } elseif ($_ -eq "`r") { 'a carriage return' } else { [string]$_ }
         })
         if ($bad.Count -gt 0) { [Console]::Error.Write("${At}: $What contains $($bad -join ' '), which cmd would run or change.`n"); exit 1 }
+        $standard = $PSVersionTable.PSVersion.Major -ge 7 -and (Test-Path variable:PSNativeCommandArgumentPassing) -and $PSNativeCommandArgumentPassing -eq 'Standard'
+        if (-not $standard -and $Value -match '\s' -and $Value.EndsWith('\')) {
+            [Console]::Error.Write("${At}: $What contains a space and ends in \, which PowerShell would pass to cmd wrongly.`n"); exit 1
+        }
     }
     if ($NoFlag -and $Value.StartsWith('-') -and $Value -notmatch '^-[0-9]+(\.[0-9]+)?$') {
         [Console]::Error.Write("${At}: a value for $What starts with '-' and would read as a flag.`n"); exit 1

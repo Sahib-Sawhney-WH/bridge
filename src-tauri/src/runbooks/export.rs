@@ -445,6 +445,9 @@ fn powershell(rb: &RunbookFile) -> Result<String, String> {
             ps_quote(label(rb, name))
         ));
     }
+    for (name, _) in flow::typed(rb).filter(|(_, v)| v.list) {
+        out.push(flow::ps_list_filled(rb, name));
+    }
     for (i, step) in rb.steps.iter().enumerate() {
         let n = i + 1;
         out.push(String::new());
