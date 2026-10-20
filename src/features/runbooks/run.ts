@@ -141,8 +141,10 @@ async function start(open: LoadedRunbook, i: number, p: Prepared, armConfirm: bo
     },
   });
   // The exit event can arrive before run_command resolves; never overwrite its status.
-  if (outcome === "started" && !exited && useRunbook.getState().open?.slug === open.slug) {
-    useRunbook.getState().setStepStatus(i, "running");
+  if (outcome === "started" && useRunbook.getState().open?.slug === open.slug) {
+    // Something ran: the context-switch message has done its job. A refused run keeps it.
+    useRunbook.getState().setNotice(null);
+    if (!exited) useRunbook.getState().setStepStatus(i, "running");
   }
   return { outcome, exit };
 }
@@ -155,7 +157,6 @@ export async function runStep(i: number): Promise<GateOutcome | "confirmLoop" | 
   // Between two items no command is running, so the terminal's own check can't hold this back.
   if (loopActive || loopGating) return { error: LOOP_RUNNING };
   if (!isRunAllActive()) useRunbook.getState().setRunAllState(null);
-  useRunbook.getState().setNotice(null);
   const forEach = open.runbook.steps[i]?.forEach;
   if (forEach) return runLoopStep(open, i, forEach);
   const p = prepare(open, i);
@@ -310,6 +311,7 @@ async function loopItems(open: LoadedRunbook, i: number, ready: LoopReady, opts:
   useRunbook.setState({ loopStop: false });
   rb.setStepNote(i, null);
   rb.setStepStatus(i, "running");
+  rb.setNotice(null);
 
   const failed: string[] = [];
   let stoppedAfter: number | null = null;
@@ -391,7 +393,6 @@ export async function runAll(): Promise<void> {
   const token = Symbol("run all");
   runAllToken = token;
   rb.setRunAllState({ step: 1, stopping: false, message: null });
-  rb.setNotice(null);
   const live = () => runAllToken === token && isRunAllActive();
   const update = (patch: Partial<RunAllState>) => {
     const s = useRunbook.getState();
@@ -416,7 +417,7 @@ export async function runAll(): Promise<void> {
     if (forEach) {
       const ready = await loopReady(open, i, forEach);
       if (!live()) return;
-      if ("error" in ready) return update({ message: before(n, ready.error) });
+      if ("error" in ready) return update({ message: before(n, ready.error === flagItem(forEach) ? lowerFirst(ready.error) : ready.error) });
       // Run all never asks: a loop that needs confirmation runs only on its own.
       if (ready.gate.kind !== "none") return update({ message: before(n, "this step needs confirmation. Run it on its own.") });
       const sum = await runLoop(open, i, ready, { covered: { level: "none", contextId }, extraCheck: sameContext });

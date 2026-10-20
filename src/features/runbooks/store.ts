@@ -146,14 +146,24 @@ export const useRunbook = create<RunbookState>((set, get) => ({
       const contextEpoch = s.contextEpoch + 1;
       if (!s.open) return { contextEpoch };
       const values = { ...s.values };
+      const kept = new Set<string>();
       let cleared = false;
       for (const step of s.open.runbook.steps) {
         for (const name of Object.keys(step.keep ?? {})) {
+          kept.add(name);
           if (values[name]) cleared = true;
           delete values[name];
         }
       }
-      return cleared ? { contextEpoch, values, notice: KEPT_CLEARED } : { contextEpoch, values };
+      // A loop over a kept list showed the old tenant's items: its last run goes too.
+      const loops = { ...s.loops };
+      s.open.runbook.steps.forEach((step, i) => {
+        if (step.forEach !== undefined && kept.has(step.forEach) && loops[i]) {
+          delete loops[i];
+          cleared = true;
+        }
+      });
+      return cleared ? { contextEpoch, values, loops, notice: KEPT_CLEARED } : { contextEpoch, values, loops };
     }),
   onSaved: null,
   setOnSaved: (fn) => set({ onSaved: fn }),

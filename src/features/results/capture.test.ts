@@ -1,4 +1,4 @@
-import { appendOutput, discardCapture, finishCapture, forgetParsed, hadJson, MAX_CAPTURE_CHARS, parsedFor, startCapture } from "./capture";
+import { appendOutput, contextSwitched, discardCapture, finishCapture, forgetParsed, hadJson, MAX_CAPTURE_CHARS, parsedFor, ranInOtherContext, startCapture } from "./capture";
 import { useResults } from "./store";
 
 const ARGV_JSON = ["az", "group", "list", "-o", "json"];
@@ -186,4 +186,24 @@ test("hadJson is false for plain text and a pac text table; runs without a sourc
   finishCapture("r4", 0);
   forgetParsed();
   expect(parsedFor("r4")).toBeNull();
+});
+
+test("a run that ends after a context switch gets no table and no rows", () => {
+  const source = { slug: "s", step: 0, secretFields: [], keepable: true, argv: ARGV_JSON };
+  startCapture("r1", ARGV_JSON, 120, true, source);
+  appendOutput("r1", OUTPUT.slice(0, 10));
+  contextSwitched();
+  appendOutput("r1", OUTPUT.slice(10));
+  finishCapture("r1", 0);
+  expect(useResults.getState().result).toBeNull();
+  expect(parsedFor("r1")).toBeNull();
+  expect(hadJson("r1")).toBe(false);
+  expect(ranInOtherContext("r1")).toBe(true);
+  // The next run, in the new context, works as before.
+  startCapture("r2", ARGV_JSON, 120, true, source);
+  appendOutput("r2", OUTPUT);
+  finishCapture("r2", 0);
+  expect(useResults.getState().result?.runId).toBe("r2");
+  expect(parsedFor("r2")).toHaveLength(2);
+  expect(ranInOtherContext("r2")).toBe(false);
 });

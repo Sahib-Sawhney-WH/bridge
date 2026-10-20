@@ -559,7 +559,8 @@ test("run all stops before a loop with an item that would read as a flag", async
   await exitWith(1, 0, create);
   await done;
   expect(m.runCommand).toHaveBeenCalledTimes(1);
-  expect(message()).toBe(`Run all stopped before step 2: ${FLAG_ITEM}`);
+  // Mid-sentence it reads like the scripts' text after "Step N:".
+  expect(message()).toBe("Run all stopped before step 2: a value for members starts with '-' and would read as a flag.");
 });
 
 test("a value edited between items stops the loop and says so", async () => {
@@ -835,4 +836,25 @@ test("a keeping step that ends after a context switch keeps nothing", async () =
   expect(values().env).toBeUndefined();
   expect(useRunbook.getState().stepStatus[0]).toBe("attention");
   expect(useRunbook.getState().stepNote[0]).toBe(CONTEXT_CHANGED_DURING_RUN);
+});
+
+test("a context switch also drops the last run of a loop over a kept list", () => {
+  useRunbook.setState({
+    open: loadedAs(SETUP),
+    values: { env: ENV_ID, members: MEMBERS },
+    loops: { 2: { items: ITEMS, displays: ITEMS, results: ["done", "done", "done"], note: null } },
+  });
+  useRunbook.getState().forgetKept();
+  expect(loopOf(2)).toBeUndefined();
+});
+
+test("a run refused before it starts keeps the context-switch message", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { group: "g", env: ENV_ID } });
+  useRunbook.getState().forgetKept();
+  // Step 1 needs a name: refused before it starts.
+  expect(await runStep(0)).toEqual({ error: "Fill in Environment name." });
+  expect(useRunbook.getState().notice).toBe(KEPT_CLEARED);
+  // A loop refused for its empty list keeps it too.
+  expect(await runStep(2)).toEqual({ error: "Fill in Team members." });
+  expect(useRunbook.getState().notice).toBe(KEPT_CLEARED);
 });

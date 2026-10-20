@@ -5,8 +5,8 @@ import { parse } from "yaml";
 import adminList from "../../../tests/fixtures/results/pac-admin-list.txt?raw";
 import type { CommandSchema, LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
-import { appendOutput, finishCapture, startCapture } from "../results/capture";
-import { KeepDialog } from "./KeepDialog";
+import { appendOutput, contextSwitched, finishCapture, startCapture } from "../results/capture";
+import { KeepDialog, OTHER_CONTEXT } from "./KeepDialog";
 import { type KeepTarget, useRunbook } from "./store";
 import { moveStep } from "./yamlEdit";
 
@@ -106,6 +106,27 @@ test("a keep that fills in clears an older Needs attention note on the step", as
   await waitFor(() => expect(useRunbook.getState().values.environment_id).toBe(ENV_ID));
   expect(useRunbook.getState().stepNote[0]).toBeUndefined();
   expect(useRunbook.getState().stepStatus[0]).toBe("done");
+});
+
+test("a run from another context fills nothing and saves nothing", async () => {
+  // The run finished in the old context; the dialog opens after the switch.
+  ran("r1", { EnvironmentId: ENV_ID });
+  contextSwitched();
+  await mount(JSON_TEXT, create, { step: 0, field: "EnvironmentId", rows: 1, runId: "r1" });
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  expect(await screen.findByText(OTHER_CONTEXT)).toBeInTheDocument();
+  expect(OTHER_CONTEXT).toBe("That run was in a different context. Run the step again.");
+  expect(m.save).not.toHaveBeenCalled();
+  expect(useRunbook.getState().values.environment_id).toBeUndefined();
+});
+
+test("a context switch while the dialog is open refuses the keep", async () => {
+  ran("r1", { EnvironmentId: ENV_ID });
+  await mount(JSON_TEXT, create, { step: 0, field: "EnvironmentId", rows: 1, runId: "r1" });
+  act(() => useRunbook.getState().forgetKept());
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  expect(await screen.findByText(OTHER_CONTEXT)).toBeInTheDocument();
+  expect(m.save).not.toHaveBeenCalled();
 });
 
 test("more than one row defaults to a list", async () => {

@@ -14,7 +14,7 @@ import { FormPane } from "./features/form/FormPane";
 import { events, ipc } from "./lib/ipc";
 import { useBridge } from "./lib/store";
 import { applyTheme } from "./lib/theme";
-import { appendOutput, finishCapture, forgetParsed } from "./features/results/capture";
+import { appendOutput, contextSwitched, finishCapture } from "./features/results/capture";
 import { OutputTabs } from "./features/results/OutputTabs";
 import { useResults } from "./features/results/store";
 import { handleRunExit } from "./features/terminal/runInTerminal";
@@ -80,7 +80,8 @@ export function App() {
       events.onContextSwitched(() => {
         // The table showed the previous tenant's output.
         useResults.getState().clear();
-        forgetParsed();
+        // A run still going when the context changed gets no table or rows when it ends.
+        contextSwitched();
         // Kept values came from the old tenant: they must never reach a command in the new one.
         useRunbook.getState().forgetKept();
         void queryClient.invalidateQueries({ queryKey: ["context"] });

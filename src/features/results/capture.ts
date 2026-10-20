@@ -17,7 +17,15 @@ type Capture = {
   size: number;
   overflow: boolean;
   source?: RunSource;
+  /** The context epoch the run started in. */
+  epoch: number;
 };
+
+/** Bumped on every context switch. A run that ends in another epoch than it started in gets no table. */
+let contextEpoch = 0;
+
+/** The last run that started: its id and the context epoch it started in. A switch never clears it. */
+let lastRun: { runId: string; epoch: number } | null = null;
 
 /** The one run being captured. Its text lives here until exit, then only the parsed table is kept. */
 let current: Capture | null = null;
@@ -25,9 +33,23 @@ let current: Capture | null = null;
 /** The last finished run's parsed rows. Memory only, never logged; the next `startCapture` drops them. */
 let parsed: { runId: string; rows: JsonObject[] | null; json: boolean } | null = null;
 
-/** Drops the parsed rows (the context changed). */
+/** Drops the parsed rows (the runbook closed). */
 export function forgetParsed(): void {
   parsed = null;
+}
+
+/**
+ * The context changed: the parsed rows go, and a run still going gets no table or rows when it ends
+ * (its output came from the old tenant). The terminal still shows what the CLI printed.
+ */
+export function contextSwitched(): void {
+  contextEpoch++;
+  parsed = null;
+}
+
+/** True when `runId` is the last run and it started in another context than the active one. */
+export function ranInOtherContext(runId: string): boolean {
+  return lastRun?.runId === runId && lastRun.epoch !== contextEpoch;
 }
 
 /** The finished run's rows (an array of objects, or one object as a row), or null. Valid until the next run starts. */
@@ -52,8 +74,9 @@ export function startCapture(runId: string, argv: string[], cols: number, captur
   }
   useResults.getState().clear();
   parsed = null;
+  lastRun = { runId, epoch: contextEpoch };
   current = capture
-    ? { runId, cols, wantTable: requestsJson(argv), pac: argv[0] === "pac", chunks: [], size: 0, overflow: false, source }
+    ? { runId, cols, wantTable: requestsJson(argv), pac: argv[0] === "pac", chunks: [], size: 0, overflow: false, source, epoch: contextEpoch }
     : null;
 }
 
@@ -83,7 +106,8 @@ export function finishCapture(runId: string, code: number | null): void {
   const c = current;
   if (!c || c.runId !== runId) return;
   current = null;
-  if (code !== 0 || c.overflow) return;
+  // Started before a context switch: its rows belong to the old tenant (final I5).
+  if (code !== 0 || c.overflow || c.epoch !== contextEpoch) return;
   const raw = c.chunks.join("");
   const json = extractJson(raw, c.cols);
   const objects = toObjects(json);

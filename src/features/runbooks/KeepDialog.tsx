@@ -7,7 +7,7 @@ import { requestsJson, tableArgs } from "../../lib/argv";
 import { ipc } from "../../lib/ipc";
 import type { LoadedRunbook, RunbookFile } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
-import { hadJson, parsedFor } from "../results/capture";
+import { hadJson, parsedFor, ranInOtherContext } from "../results/capture";
 import { isPlainObject, type JsonObject } from "../results/parse";
 import { useResults } from "../results/store";
 import { argvEqual, extractList, extractOne, isSecretField, suggestKeepName } from "./keep";
@@ -22,6 +22,7 @@ const OTHER = "\u0000other";
 
 export const CHANGED = "The value wasn't saved, because the runbook changed. Close this and try again.";
 export const NEWER_RUN = "The table now shows a newer run. Use the button on that run.";
+export const OTHER_CONTEXT = "That run was in a different context. Run the step again.";
 export const SECRET_NOT_LIST = "A secret can't be a list.";
 export const NO_JSON_RUN = "That run didn't return JSON. Run the step again, then keep the value from the new run.";
 
@@ -84,6 +85,8 @@ function Body({ loaded, target, onClose }: BodyProps) {
   // The argv this dialog was opened against, captured once. `loaded` is the live runbook, so it can't serve.
   // Only the dialog's own "Show results as a table" moves it on, to the argv that edit wrote.
   const [openedArgv, setOpenedArgv] = useState(() => (step ? [...step.argv] : null));
+  // The context this dialog opened in: a switch while it is open makes its run belong elsewhere.
+  const [openedEpoch] = useState(() => useRunbook.getState().contextEpoch);
   const commandId = loaded.steps[target.step]?.commandId;
   const ids = useId();
 
@@ -188,6 +191,11 @@ function Body({ loaded, target, onClose }: BodyProps) {
       return;
     }
     let expected = openedArgv;
+    // A run from another context (or a dialog opened before a switch) must never fill a value here.
+    if (target.runId !== undefined && (ranInOtherContext(target.runId) || useRunbook.getState().contextEpoch !== openedEpoch)) {
+      setError(OTHER_CONTEXT);
+      return;
+    }
     if (target.runId !== undefined) {
       const shown = useResults.getState().result;
       if (shown?.runId !== target.runId || !shown.source) {
