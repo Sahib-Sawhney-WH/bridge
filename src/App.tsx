@@ -81,6 +81,8 @@ export function App() {
         // The table showed the previous tenant's output.
         useResults.getState().clear();
         forgetParsed();
+        // Kept values came from the old tenant: they must never reach a command in the new one.
+        useRunbook.getState().forgetKept();
         void queryClient.invalidateQueries({ queryKey: ["context"] });
         void queryClient.invalidateQueries({ queryKey: ["activeContext"] });
       }),

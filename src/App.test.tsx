@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { App } from "./App";
 import { startCapture } from "./features/results/capture";
 import { useResults } from "./features/results/store";
+import { KEPT_CLEARED, useRunbook } from "./features/runbooks/store";
 import { useBridge } from "./lib/store";
 
 // xterm needs a real canvas, so the terminal pane is stubbed here.
@@ -101,6 +102,26 @@ test("a context switch clears the table; Ctrl+backtick returns to the terminal",
   expect(useResults.getState().tab).toBe("terminal");
   act(() => contextSwitchedHandlers.at(-1)?.());
   expect(useResults.getState().result).toBeNull();
+});
+
+test("a context switch clears the open runbook's kept values, not its typed ones", () => {
+  renderApp();
+  const runbook = {
+    name: "Setup",
+    variables: { name: { label: "Name" }, env: { label: "Environment" } },
+    steps: [{ title: "Create", argv: ["pac", "admin", "create", "--name", "${name}", "--json"], keep: { env: "EnvironmentId" } }],
+  };
+  act(() =>
+    useRunbook.setState({
+      open: { slug: "s", text: "x", runbook, steps: [{ risk: "low" }], warnings: [], modified: 1 },
+      values: { name: "c2", env: "6a2f" },
+      notice: null,
+    }),
+  );
+  act(() => contextSwitchedHandlers.at(-1)?.());
+  expect(useRunbook.getState().values).toEqual({ name: "c2" });
+  expect(useRunbook.getState().notice).toBe(KEPT_CLEARED);
+  act(() => useRunbook.getState().closeRunbook());
 });
 
 test("Ctrl+, opens Settings", () => {

@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Play } from "@phosphor-icons/react";
-import type { LoadedRunbook } from "../../lib/schema";
+import type { LoadedRunbook, RunbookStep } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { Preview } from "../form/Preview";
 import { RiskTag } from "../guardrails/RiskTag";
 import { keptBy, listItems } from "./keep";
 import { stepBuilt, substitute } from "./placeholders";
-import { runAll } from "./run";
+import { loopDisplays, runAll } from "./run";
 import { useRunbook } from "./store";
 
 export const HIGH_RISK_TEXT = "This runbook has high-risk steps. Run it step by step.";
@@ -35,6 +35,41 @@ export function runAllBlocked(open: LoadedRunbook, values: Record<string, string
 }
 
 type Props = { open: boolean; onClose: (ran: boolean) => void };
+
+/**
+ * A loop step as Run all will run it (final I1): its template, then the item count and every item's
+ * masked command. A kept list is filled in by its keeping step during the run, so its items aren't
+ * known yet; the step says where they come from instead of showing an old list.
+ */
+function LoopStep({ loaded, step, n, forEach, values }: { loaded: LoadedRunbook; step: RunbookStep; n: number; forEach: string; values: Record<string, string> }) {
+  const keeper = keptBy(loaded.runbook, forEach);
+  const template = <Preview built={stepBuilt(step, loaded.runbook, { ...values, [forEach]: "" })} />;
+  if (keeper !== null) {
+    return (
+      <>
+        {template}
+        <p className="text-[12px] text-muted">
+          {`Runs once for each item that step ${keeper + 1} keeps. Each item's command shows under step ${n} once step ${keeper + 1} has run.`}
+        </p>
+      </>
+    );
+  }
+  const items = listItems(values[forEach] ?? "");
+  const lines = loopDisplays(step, loaded.runbook, forEach, items, values);
+  return (
+    <>
+      {template}
+      <p className="text-[12px] text-muted">{`Runs once for each of ${items.length} ${items.length === 1 ? "item" : "items"}:`}</p>
+      <ol aria-label={`Step ${n} items`} className="grid gap-1 rounded-ctl border border-line bg-sunken px-3 py-2 text-[12px]">
+        {lines.map((line, k) => (
+          <li key={k}>
+            <code className="font-mono break-words text-muted">{line}</code>
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
 
 /** Ruling 19: the one confirmation for run all. Lists every step; Run is the only way to start it. */
 export function RunAllDialog({ open, onClose }: Props) {
@@ -91,7 +126,11 @@ export function RunAllDialog({ open, onClose }: Props) {
                   <span className="min-w-0 flex-1 truncate font-medium text-fg">{step.title}</span>
                   {loaded.steps[i] && <RiskTag risk={loaded.steps[i].risk} />}
                 </div>
-                <Preview built={stepBuilt(step, loaded.runbook, values)} />
+                {step.forEach !== undefined ? (
+                  <LoopStep loaded={loaded} step={step} n={i + 1} forEach={step.forEach} values={values} />
+                ) : (
+                  <Preview built={stepBuilt(step, loaded.runbook, values)} />
+                )}
               </li>
             ))}
           </ol>

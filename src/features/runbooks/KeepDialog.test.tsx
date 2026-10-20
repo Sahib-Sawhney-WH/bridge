@@ -95,6 +95,19 @@ test("suggests a name and saves a keep that fills in at once", async () => {
   expect(useRunbook.getState().keepRequest).toBeNull();
 });
 
+test("a keep that fills in clears an older Needs attention note on the step", async () => {
+  ran("r1", { EnvironmentId: ENV_ID });
+  await mount(JSON_TEXT, create, { step: 0, field: "EnvironmentId", rows: 1, runId: "r1" });
+  act(() => {
+    useRunbook.getState().setStepStatus(0, "attention");
+    useRunbook.getState().setStepNote(0, "Expected one name, found 3.");
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(useRunbook.getState().values.environment_id).toBe(ENV_ID));
+  expect(useRunbook.getState().stepNote[0]).toBeUndefined();
+  expect(useRunbook.getState().stepStatus[0]).toBe("done");
+});
+
 test("more than one row defaults to a list", async () => {
   ran("r1", [{ Name: "a" }, { Name: "b" }]);
   await mount(JSON_TEXT, create, { step: 0, field: "Name", rows: 2, runId: "r1" });

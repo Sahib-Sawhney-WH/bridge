@@ -7,8 +7,8 @@ import { useBridge } from "../../lib/store";
 import { appendOutput, finishCapture } from "../results/capture";
 import { handleRunExit, runInTerminal } from "../terminal/runInTerminal";
 import { runAllBlocked } from "./RunAllDialog";
-import { CHANGED_DURING_RUN, LOOP_RUNNING, lowerFirst, runAll, runStep, stopRunAll } from "./run";
-import { useRunbook } from "./store";
+import { CHANGED_DURING_RUN, CONTEXT_CHANGED_DURING_RUN, LOOP_RUNNING, lowerFirst, runAll, runStep, stopRunAll } from "./run";
+import { KEPT_CLEARED, useRunbook } from "./store";
 
 let gates: Gate[] = [];
 const m = vi.hoisted(() => ({ runGate: vi.fn(), runCommand: vi.fn(), startCapture: vi.fn() }));
@@ -521,20 +521,55 @@ test("a loop runs every item in order and keeps going past a failure", async () 
   await exitWith(3, 0);
   await vi.waitFor(() => expect(statusOf(2)).toBe("failed"));
   expect([0, 1, 2].map((n) => userOf(argvOf(n)))).toEqual(ITEMS);
-  expect(loopOf(2)).toEqual({ items: ITEMS, results: ["done", "failed", "done"], note: null });
+  expect(loopOf(2)).toMatchObject({ items: ITEMS, results: ["done", "failed", "done"], note: null });
+  // Each item's command as it ran is stored with the loop, so later edits can't change what it shows.
+  expect(loopOf(2)?.displays).toHaveLength(3);
+  expect(loopOf(2)?.displays[1]).toContain("casey@fail.example");
   expect(m.runCommand.mock.calls.map((c) => c[6])).toEqual([1, 2, 3].map((item) => ({ name: SETUP.name, step: 3, item })));
   // Every item's run goes through its own gate, after the loop's gate over every item.
   expect(m.runGate.mock.calls.filter((c) => isAssign(c[1] as string[]))).toHaveLength(6);
 });
 
-test("an item that can't be substituted fails and the loop goes on", async () => {
+const FLAG_ITEM = "A value for members starts with '-' and would read as a flag.";
+
+test("an item that would read as a flag refuses the whole loop before any item runs, as the scripts do", async () => {
   useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: "a@x\n-bad\nb@x" } });
+  expect(await runStep(2)).toEqual({ error: FLAG_ITEM });
+  expect(m.runGate).not.toHaveBeenCalled();
+  expect(m.runCommand).not.toHaveBeenCalled();
+  expect(loopOf(2)).toBeUndefined();
+  // A negative number is a value, not a flag.
+  useRunbook.setState({ values: { env: "e1", members: "-5\n-1.5" } });
   expect(await runStep(2)).toBe("started");
   await exitWith(1, 0);
   await exitWith(2, 0);
-  await vi.waitFor(() => expect(statusOf(2)).toBe("failed"));
-  expect(loopOf(2)?.results).toEqual(["done", "failed", "done"]);
-  expect(m.runCommand).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("done"));
+  expect([0, 1].map((n) => userOf(argvOf(n)))).toEqual(["-5", "-1.5"]);
+});
+
+test("run all stops before a loop with an item that would read as a flag", async () => {
+  const { members: _, ...vars } = SETUP.variables;
+  const typed: RunbookFile = {
+    ...SETUP,
+    variables: { ...vars, members: { label: "Team members", list: true } },
+    steps: [SETUP.steps[0]!, SETUP.steps[2]!],
+  };
+  useRunbook.setState({ open: loadedAs(typed), values: { name: "x", members: "a@x\n-bad" } });
+  const done = runAll();
+  await exitWith(1, 0, create);
+  await done;
+  expect(m.runCommand).toHaveBeenCalledTimes(1);
+  expect(message()).toBe(`Run all stopped before step 2: ${FLAG_ITEM}`);
+});
+
+test("a value edited between items stops the loop and says so", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { env: "e1", members: MEMBERS } });
+  expect(await runStep(2)).toBe("started");
+  await vi.waitFor(() => expect(m.runCommand).toHaveBeenCalledTimes(1));
+  useRunbook.getState().setValue("env", "e2");
+  await exitWith(1, 0);
+  await vi.waitFor(() => expect(statusOf(2)).toBe("attention"));
+  expect(noteOf(2)).toBe("Stopped before item 2: a value changed.");
 });
 
 test("a loop with no items asks for them", async () => {
@@ -766,4 +801,38 @@ test("run all's stop message adds the item failures when a loop failed items and
   await exitWith(3, 1);
   await done;
   expect(message()).toBe("Run all stopped in step 3 after item 1 of 3. Step 3: 1 of 3 items failed.");
+});
+
+// A context switch (final I5).
+
+test("a context switch clears kept values only, and says so", () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: ENV_ID, members: MEMBERS } });
+  useRunbook.getState().forgetKept();
+  expect(values()).toEqual({ name: "x", group: "g" });
+  expect(useRunbook.getState().notice).toBe(KEPT_CLEARED);
+  expect(KEPT_CLEARED).toBe("Kept values were cleared because you switched context. Run the keeping steps again.");
+});
+
+test("a context switch with nothing kept leaves no message", () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", env: "" }, notice: null });
+  useRunbook.getState().forgetKept();
+  expect(values()).toEqual({ name: "x" });
+  expect(useRunbook.getState().notice).toBeNull();
+});
+
+test("the next run clears the message", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g", env: ENV_ID } });
+  useRunbook.getState().forgetKept();
+  expect(await runStep(0)).toBe("started");
+  expect(useRunbook.getState().notice).toBeNull();
+});
+
+test("a keeping step that ends after a context switch keeps nothing", async () => {
+  useRunbook.setState({ open: loadedAs(SETUP), values: { name: "x", group: "g" } });
+  expect(await runStep(0)).toBe("started");
+  useRunbook.getState().forgetKept();
+  await exitWith(1, 0, create);
+  expect(values().env).toBeUndefined();
+  expect(useRunbook.getState().stepStatus[0]).toBe("attention");
+  expect(useRunbook.getState().stepNote[0]).toBe(CONTEXT_CHANGED_DURING_RUN);
 });

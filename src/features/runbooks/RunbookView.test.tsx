@@ -10,7 +10,7 @@ import { useBridge } from "../../lib/store";
 import { ConfirmDialog } from "../guardrails/ConfirmDialog";
 import { handleRunExit } from "../terminal/runInTerminal";
 import { RunbookView } from "./RunbookView";
-import { useRunbook } from "./store";
+import { KEPT_CLEARED, useRunbook } from "./store";
 
 const m = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), command: vi.fn(), resolve: vi.fn(), runGate: vi.fn(), runCommand: vi.fn() }));
 vi.mock("../../lib/ipc", () => ({
@@ -416,6 +416,8 @@ steps:
     forEach: members
 `;
 const MEMBERS3 = "avery@fabrikam.example\ncasey@fail.example\nrowan@fabrikam.example";
+/** Each item's command as a loop ran it (stored with the loop). */
+const RAN = MEMBERS3.split("\n").map((u) => `pac admin assign-user --environment e1 --user '${u}'`);
 const stepItem = (n: number) => screen.getByRole("listitem", { name: `Step ${n}` });
 
 test("a list variable is a one-item-per-line box with a count", async () => {
@@ -458,6 +460,9 @@ test("a keeping step's stop box is locked on", async () => {
   expect(box).toBeChecked();
   expect(box).toBeDisabled();
   expect(box.closest("label")).toHaveAttribute("title", "A step that keeps values always stops if it fails.");
+  // The reason is on screen too, not only in a tooltip, and the box points at it.
+  const reason = within(stepItem(1)).getByText("A step that keeps values always stops if it fails.", { selector: "span" });
+  expect(box).toHaveAttribute("aria-describedby", reason.id);
 });
 
 test("Keep from the result opens the keep dialog with no field, and is absent on a loop step", async () => {
@@ -494,7 +499,7 @@ test("a loop step shows its failures and copies them", async () => {
   act(() => {
     useRunbook.getState().setValue("members", MEMBERS3);
     useRunbook.getState().setValue("env", "e1");
-    useRunbook.getState().setLoop(1, { items: MEMBERS3.split("\n"), results: ["done", "failed", "done"], note: null });
+    useRunbook.getState().setLoop(1, { items: MEMBERS3.split("\n"), displays: RAN, results: ["done", "failed", "done"], note: null });
   });
   const step = stepItem(2);
   expect(within(step).getByText("1 of 3 failed")).toBeInTheDocument();
@@ -505,20 +510,77 @@ test("a loop step shows its failures and copies them", async () => {
   // Expanded: one line per item with its own preview and result.
   const lines = within(within(step).getByRole("list", { name: "Items" })).getAllByRole("listitem");
   expect(lines).toHaveLength(3);
-  expect(lines[1]).toHaveTextContent("--user 'casey@fail.example'");
+  expect(lines[1]).toHaveTextContent("--environment e1 --user 'casey@fail.example'");
   expect(lines[1]).toHaveTextContent("Failed");
+  // The list matches what ran, so no second list shows.
+  expect(within(step).queryByRole("list", { name: "Commands to run" })).not.toBeInTheDocument();
+  // Lines show what ran, not what the values say now; the next run's commands show apart.
+  act(() => useRunbook.getState().setValue("env", "e2"));
+  expect(within(within(step).getByRole("list", { name: "Items" })).getAllByRole("listitem")[1]).toHaveTextContent("--environment e1");
+  const next = within(within(step).getByRole("list", { name: "Commands to run" })).getAllByRole("listitem");
+  expect(next[1]).toHaveTextContent("--environment e2 --user 'casey@fail.example'");
+});
+
+test("a loop step shows every item's command before its first run", async () => {
+  await mount(SETUP);
+  act(() => {
+    useRunbook.getState().setValue("members", MEMBERS3);
+    useRunbook.getState().setValue("env", "e1");
+  });
+  const list = within(stepItem(2)).getByRole("list", { name: "Commands to run" });
+  expect(list.closest("details")).toHaveAttribute("open");
+  const lines = within(list).getAllByRole("listitem");
+  expect(lines).toHaveLength(3);
+  expect(lines[0]).toHaveTextContent("pac admin assign-user --environment e1 --user 'avery@fabrikam.example'");
+  expect(lines[2]).toHaveTextContent("rowan@fabrikam.example");
+});
+
+test("Run all shows a loop step as its template, the item count and every item's command", async () => {
+  await mount(SETUP);
+  act(() => useRunbook.getState().setValue("members", MEMBERS3));
+  await userEvent.click(screen.getByRole("button", { name: "Run all…" }));
+  const dialog = await screen.findByRole("dialog");
+  const step2 = within(within(dialog).getByRole("list", { name: "Steps to run" })).getAllByRole("listitem")[1]!;
+  expect(within(step2).getByLabelText("Command preview")).toHaveTextContent("--user '${members}'");
+  expect(within(step2).getByText("Runs once for each of 3 items:")).toBeInTheDocument();
+  const lines = within(within(step2).getByRole("list", { name: "Step 2 items" })).getAllByRole("listitem");
+  expect(lines).toHaveLength(3);
+  expect(lines[1]).toHaveTextContent("--user 'casey@fail.example'");
+});
+
+test("Run all says a kept list's items come from the keeping step", async () => {
+  const kept = SETUP.replace("    keep:\n      env: EnvironmentId", "    keep:\n      env: EnvironmentId\n      members: users");
+  await mount(kept);
+  // A list from an earlier run: the keeping step replaces it, so it isn't shown as what will run.
+  act(() => useRunbook.getState().setValue("members", MEMBERS3));
+  await userEvent.click(screen.getByRole("button", { name: "Run all…" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    within(dialog).getByText("Runs once for each item that step 1 keeps. Each item's command shows under step 2 once step 1 has run."),
+  ).toBeInTheDocument();
+  expect(within(dialog).queryByRole("list", { name: "Step 2 items" })).not.toBeInTheDocument();
+});
+
+test("a context switch's message shows in the runbook", async () => {
+  await mount(SETUP);
+  act(() => {
+    useRunbook.getState().setValue("env", "e1");
+    useRunbook.getState().forgetKept();
+  });
+  expect(screen.getByRole("status")).toHaveTextContent(KEPT_CLEARED);
+  expect(useRunbook.getState().values).toEqual({ name: "contoso" });
 });
 
 test("a finished loop with no failures says all done; a running loop can be stopped", async () => {
   await mount(SETUP);
   act(() => {
     useRunbook.getState().setValue("members", "a@x\nb@x");
-    useRunbook.getState().setLoop(1, { items: ["a@x", "b@x"], results: ["done", "done"], note: null });
+    useRunbook.getState().setLoop(1, { items: ["a@x", "b@x"], displays: ["a", "b"], results: ["done", "done"], note: null });
   });
   expect(within(stepItem(2)).getByText("All 2 done")).toBeInTheDocument();
   expect(within(stepItem(2)).queryByRole("button", { name: "Stop after this item" })).not.toBeInTheDocument();
   act(() => {
-    useRunbook.getState().setLoop(1, { items: ["a@x", "b@x"], results: ["running", "waiting"], note: null });
+    useRunbook.getState().setLoop(1, { items: ["a@x", "b@x"], displays: ["a", "b"], results: ["running", "waiting"], note: null });
     useRunbook.getState().setStepStatus(1, "running");
   });
   await userEvent.click(within(stepItem(2)).getByRole("button", { name: "Stop after this item" }));

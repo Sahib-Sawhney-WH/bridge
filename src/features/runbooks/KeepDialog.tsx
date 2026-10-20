@@ -241,6 +241,11 @@ function Body({ loaded, target, onClose }: BodyProps) {
         after.setStepStatus(target.step, "attention");
       } else {
         after.setValue(name, "items" in got ? got.items.join("\n") : got.value);
+        // An older keep's "Needs attention" no longer applies: this run's value is in.
+        if (after.stepNote[target.step] !== undefined || after.stepStatus[target.step] === "attention") {
+          after.setStepNote(target.step, null);
+          if (after.stepStatus[target.step] === "attention") after.setStepStatus(target.step, "done");
+        }
       }
     }
     onClose();

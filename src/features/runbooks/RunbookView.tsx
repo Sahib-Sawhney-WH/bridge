@@ -1,6 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, BracketsCurly, Copy, DownloadSimple, Export, Play, Stop, Trash, X } from "@phosphor-icons/react";
-import { type BuiltCommand, formatForDisplay } from "../../lib/argv";
 import type { LoadedRunbook, RunbookStep } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { Preview } from "../form/Preview";
@@ -10,9 +9,9 @@ import { KeepDialog } from "./KeepDialog";
 import { MakeVariableDialog, type MakeTarget } from "./MakeVariableDialog";
 import { stepBuilt, substitute } from "./placeholders";
 import { HIGH_RISK_TEXT, RunAllDialog } from "./RunAllDialog";
-import { runStep, stopRunAll } from "./run";
+import { loopDisplays, runStep, stopRunAll } from "./run";
 import { listItems } from "./keep";
-import { type ItemResult, type StepStatus, useRunbook } from "./store";
+import { type ItemResult, type LoopState, type StepStatus, useRunbook } from "./store";
 import { itemCount, VariablePanel } from "./VariablePanel";
 import { deleteStep, literalText, moveStep, removeKeep, renameStep, setStopOnFailure, variableCandidates } from "./yamlEdit";
 
@@ -26,6 +25,7 @@ export function RunbookView() {
   const open = useRunbook((s) => s.open);
   const values = useRunbook((s) => s.values);
   const saveError = useRunbook((s) => s.saveError);
+  const notice = useRunbook((s) => s.notice);
   const closeRunbook = useRunbook((s) => s.closeRunbook);
   const [target, setTarget] = useState<MakeTarget | null>(null);
   const [focusAfter, setFocusAfter] = useState<FocusAfter | null>(null);
@@ -144,6 +144,9 @@ export function RunbookView() {
             {saveError}
           </p>
         )}
+        <p role="status" className="mt-3 text-[12px] text-warn empty:hidden">
+          {notice ?? ""}
+        </p>
 
         <div className="mt-6">
           <VariablePanel runbook={rb} />
@@ -261,6 +264,11 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
   const loopStop = useRunbook((s) => s.loopStop);
   const forEach = step.forEach;
   const keeps = Object.entries(step.keep ?? {});
+  const lockId = `runbook-step-${n}-stop-lock`;
+  // Every item's command, masked, as the next run would run it (final I1: shown before any run).
+  const items = forEach === undefined ? [] : listItems(Object.hasOwn(values, forEach) ? (values[forEach] ?? "") : "");
+  const upcoming = forEach === undefined ? [] : loopDisplays(step, loaded.runbook, forEach, items, values);
+  const sameAsRan = loop !== undefined && loop.displays.length === upcoming.length && loop.displays.every((d, k) => d === upcoming[k]);
   const repeat = useBridge((s) => (s.confirm?.kind === "repeat" ? s.confirm.argv : null));
   const sub = substitute(step, loaded.runbook, values);
   // Ruling 17: matched by argv, exactly as the form does.
@@ -320,7 +328,7 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
 
       {forEach !== undefined && (
         <p className="text-[12px] text-muted">
-          {`Runs once for each item in \${${forEach}} (${itemCount(listItems(Object.hasOwn(values, forEach) ? (values[forEach] ?? "") : "").length)})`}
+          {`Runs once for each item in \${${forEach}} (${itemCount(items.length)})`}
         </p>
       )}
       {/* A loop's template is built without the list, so ${name} shows; each item has its own line below. */}
@@ -383,6 +391,7 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
             type="checkbox"
             checked={stopOnFailure || keeps.length > 0}
             disabled={locked || keeps.length > 0}
+            aria-describedby={keeps.length > 0 ? lockId : undefined}
             onChange={(e) => {
               // Read now: the edit runs later, after React has reset this controlled box.
               const on = e.target.checked;
@@ -393,6 +402,11 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
           />
           Stop if this step fails
         </label>
+        {keeps.length > 0 && (
+          <span id={lockId} className="text-[12px] text-muted">
+            {KEEP_LOCK}
+          </span>
+        )}
         {forEach === undefined && (
           <button type="button" disabled={locked} onClick={() => useRunbook.getState().requestKeep({ step: index })} className={iconButton}>
             <DownloadSimple size={14} weight="regular" aria-hidden />
@@ -425,8 +439,18 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
       <p aria-live="polite" className="text-[12px] text-warn empty:hidden">
         {note ?? ""}
       </p>
-      {forEach !== undefined && loop && (
-        <LoopResult step={step} loaded={loaded} values={values} forEach={forEach} loop={loop} running={status === "running"} />
+      {forEach !== undefined && loop && <LoopResult loop={loop} running={status === "running"} />}
+      {forEach !== undefined && upcoming.length > 0 && status !== "running" && !sameAsRan && (
+        <details open className="rounded-ctl border border-line bg-sunken px-3 py-2 text-[12px]">
+          <summary className="cursor-pointer text-fg">{loop ? "Commands the next run will run" : "Commands this step will run"}</summary>
+          <ol aria-label="Commands to run" className="mt-2 grid gap-1">
+            {upcoming.map((line, k) => (
+              <li key={k}>
+                <code className="font-mono break-words text-muted">{line}</code>
+              </li>
+            ))}
+          </ol>
+        </details>
       )}
       {runError ? (
         <p role="alert" className="text-[12px] text-danger">
@@ -440,22 +464,8 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
   );
 }
 
-/** A loop's last run: the counts, the failed items to copy, and (expanded) one line per item. */
-function LoopResult({
-  step,
-  loaded,
-  values,
-  forEach,
-  loop,
-  running,
-}: {
-  step: RunbookStep;
-  loaded: LoadedRunbook;
-  values: Record<string, string>;
-  forEach: string;
-  loop: { items: string[]; results: ItemResult[] };
-  running: boolean;
-}) {
+/** A loop's last run: the counts, the failed items to copy, and (expanded) each item's command as it ran. */
+function LoopResult({ loop, running }: { loop: LoopState; running: boolean }) {
   const [copied, setCopied] = useState(false);
   const total = loop.items.length;
   const failed = loop.items.filter((_, k) => loop.results[k] === "failed");
@@ -476,11 +486,6 @@ function LoopResult({
       // The clipboard can be blocked; the items stay on screen to select.
     }
   };
-  // Each line is the step with that item in place, secrets masked as everywhere else.
-  const lineFor = (item: string): string => {
-    const built: BuiltCommand = stepBuilt(step, loaded.runbook, { ...values, [forEach]: item });
-    return formatForDisplay(built);
-  };
   return (
     <div className="grid gap-2 text-[12px]">
       <details className="rounded-ctl border border-line bg-sunken px-3 py-2">
@@ -490,7 +495,7 @@ function LoopResult({
             const result = loop.results[k] ?? "waiting";
             return (
               <li key={k} className="flex items-start gap-3">
-                <code className="min-w-0 flex-1 font-mono break-words text-muted">{lineFor(item)}</code>
+                <code className="min-w-0 flex-1 font-mono break-words text-muted">{loop.displays[k] ?? item}</code>
                 <span className={`shrink-0 ${result === "failed" ? "text-danger" : "text-muted"}`}>{ITEM_TEXT[result]}</span>
               </li>
             );

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { ipc } from "../../lib/ipc";
 import type { LoadedRunbook } from "../../lib/schema";
+import { forgetParsed } from "../results/capture";
 import type { Capture } from "./capture";
 
 /** The TanStack Query key for `ipc.listRunbooks()`. The palette's Runbooks tab and the add dialog share it. */
@@ -18,8 +19,13 @@ export type RunAllState = { step: number; stopping: boolean; message: string | n
 /** How one item of a "for each" loop went. */
 export type ItemResult = "waiting" | "running" | "done" | "failed";
 
-/** A "for each" step's last loop: its items (values, memory only), each item's result, and why it stopped early. */
-export type LoopState = { items: string[]; results: ItemResult[]; note: string | null };
+/**
+ * A "for each" step's last loop: its items (values, memory only), each item's masked command as it ran,
+ * each item's result, and why it stopped early.
+ */
+export type LoopState = { items: string[]; displays: string[]; results: ItemResult[]; note: string | null };
+
+export const KEPT_CLEARED = "Kept values were cleared because you switched context. Run the keeping steps again.";
 
 type RunbookState = {
   /** A captured step waiting for the user to pick a runbook. Holds placeholders, never secret values. */
@@ -51,6 +57,13 @@ type RunbookState = {
   setRunAllState: (state: RunAllState | null) => void;
   saveError: string | null;
   clearSaveError: () => void;
+  /** A runbook-wide message, such as why kept values went. Cleared when a run starts. */
+  notice: string | null;
+  setNotice: (notice: string | null) => void;
+  /** Bumped on every context switch, so a keeping step that started before it keeps nothing. */
+  contextEpoch: number;
+  /** The context changed: kept values came from the old tenant, so they go. Typed values stay. */
+  forgetKept: () => void;
   openRunbook: (slug: string) => Promise<void>;
   /** Shows a runbook the caller already loaded (an import). */
   showLoaded: (loaded: LoadedRunbook) => void;
@@ -125,6 +138,23 @@ export const useRunbook = create<RunbookState>((set, get) => ({
   setRunAllState: (runAllState) => set({ runAllState }),
   saveError: null,
   clearSaveError: () => set({ saveError: null }),
+  notice: null,
+  setNotice: (notice) => set({ notice }),
+  contextEpoch: 0,
+  forgetKept: () =>
+    set((s) => {
+      const contextEpoch = s.contextEpoch + 1;
+      if (!s.open) return { contextEpoch };
+      const values = { ...s.values };
+      let cleared = false;
+      for (const step of s.open.runbook.steps) {
+        for (const name of Object.keys(step.keep ?? {})) {
+          if (values[name]) cleared = true;
+          delete values[name];
+        }
+      }
+      return cleared ? { contextEpoch, values, notice: KEPT_CLEARED } : { contextEpoch, values };
+    }),
   onSaved: null,
   setOnSaved: (fn) => set({ onSaved: fn }),
 
@@ -136,10 +166,13 @@ export const useRunbook = create<RunbookState>((set, get) => ({
     for (const [name, def] of Object.entries(loaded.runbook.variables)) {
       if (!def.secret && def.default !== undefined) values[name] = def.default;
     }
-    set({ open: loaded, values, stepStatus: {}, stepNote: {}, keepRequest: null, loops: {}, loopStop: false, runAllState: null, saveError: null });
+    set({ open: loaded, values, stepStatus: {}, stepNote: {}, keepRequest: null, loops: {}, loopStop: false, runAllState: null, saveError: null, notice: null });
   },
-  closeRunbook: () =>
-    set({ open: null, values: {}, stepStatus: {}, stepNote: {}, keepRequest: null, loops: {}, loopStop: false, runAllState: null, saveError: null }),
+  closeRunbook: () => {
+    // The last run's rows may hold a kept secret: they go with the runbook.
+    forgetParsed();
+    set({ open: null, values: {}, stepStatus: {}, stepNote: {}, keepRequest: null, loops: {}, loopStop: false, runAllState: null, saveError: null, notice: null });
+  },
 
   applyEdit: (change, opts) => {
     const mine = epoch;
