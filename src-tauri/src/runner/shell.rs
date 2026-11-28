@@ -290,7 +290,9 @@ mod tests {
     #[test]
     fn windows_defaults_to_powershell_51_and_offers_pwsh_when_installed() {
         let env = env_of(&[("SystemRoot", "C:\\Windows"), ("ProgramFiles", "C:\\Program Files")]);
-        let exists = fs_of(&["C:\\Program Files\\PowerShell\\7\\pwsh.exe"]);
+        let pwsh_path = PathBuf::from("C:\\Program Files").join("PowerShell").join("7").join("pwsh.exe");
+        let pwsh_str = pwsh_path.to_string_lossy().into_owned();
+        let exists = fs_of(&[pwsh_str.as_str()]);
         let no_path = |_: &[&str]| None;
 
         let choices = candidates_for(HostOs::Windows, &env, &exists, &no_path);

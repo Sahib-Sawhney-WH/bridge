@@ -5,6 +5,7 @@ import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
 import type { CommandSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { CommandForm } from "../form/CommandForm";
+import { installCommand } from "../contexts/install";
 import { useRunbook } from "../runbooks/store";
 import { Palette } from "./Palette";
 
@@ -109,7 +110,7 @@ test("Enter on the focused Copy button copies and does not open a command", asyn
     expect(copy).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
-    expect(await navigator.clipboard.readText()).toBe("winget install Microsoft.PowerAppsCLI");
+    expect(await navigator.clipboard.readText()).toBe(installCommand("pac"));
     expect(useBridge.getState().command).toBeNull();
   } finally {
     missing.on = false;
@@ -425,8 +426,8 @@ test("installed kubectl commands group under their own heading; missing optional
     expect(await screen.findByRole("button", { name: "More CLIs" })).toBeInTheDocument();
     expect(screen.queryByText("Install kubectl:")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "More CLIs" }));
-    expect(await screen.findByText("winget install Kubernetes.kubectl")).toBeInTheDocument();
-    expect(screen.getByText("winget install Microsoft.Azd")).toBeInTheDocument();
+    expect(await screen.findByText(installCommand("kubectl"))).toBeInTheDocument();
+    expect(screen.getByText(installCommand("azd"))).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
 
     await userEvent.type(screen.getByRole("textbox", { name: "Search commands" }), "kubectl");

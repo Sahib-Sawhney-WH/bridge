@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { AppContext, Context } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { ContextBar } from "./ContextBar";
+import { installCommand } from "./install";
 
 const run = vi.fn((..._args: unknown[]) => Promise.resolve());
 vi.mock("../terminal/runInTerminal", () => ({ runInTerminal: (...a: unknown[]) => run(...a) }));
@@ -98,7 +99,7 @@ test("missing CLI shows the shared install command", async () => {
   context = { az: { state: "missing" }, pac: { state: "signedOut" }, kube: { state: "missing" } };
   renderBar();
   await userEvent.click(await screen.findByRole("button", { name: /Azure: Azure CLI not found/ }));
-  expect(screen.getByText("winget install Microsoft.AzureCLI")).toBeInTheDocument();
+  expect(screen.getByText(installCommand("az"))).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
 });
 
