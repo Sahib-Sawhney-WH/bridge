@@ -1,0 +1,11 @@
+Group
+    az group : Manage resource groups and template deployments.
+
+Subgroups:
+    lock              : Manage Azure resource group locks.
+
+Commands:
+    create            : Create a new resource group.
+    delete            : Delete a resource group.
+    list              : List resource groups.
+    show [Deprecated] : Gets a resource group.
