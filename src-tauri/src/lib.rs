@@ -50,9 +50,10 @@ impl CliAdapter for FakeAdapter {
         self.0
     }
     fn locate(&self) -> Option<Launcher> {
-        // fake-cli.exe (src/bin/fake_cli.rs) sits next to bridge.exe and echoes its argv,
+        // fake-cli (src/bin/fake_cli.rs) sits next to bridge and echoes its argv,
         // so e2e can assert that exactly the previewed argv ran. No shell is involved.
-        let program = std::env::current_exe().ok()?.with_file_name("fake-cli.exe");
+        let name = format!("fake-cli{}", std::env::consts::EXE_SUFFIX);
+        let program = std::env::current_exe().ok()?.with_file_name(name);
         Some(Launcher { program, prefix_args: vec![], env: vec![] })
     }
     fn version(&self, _: &Launcher) -> error::AppResult<String> {

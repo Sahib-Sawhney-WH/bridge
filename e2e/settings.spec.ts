@@ -8,6 +8,7 @@ test("switching to the light theme needs no restart", async () => {
   await page.keyboard.press("Control+,");
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("Default shell")).toHaveValue("");
   await expect(dialog.getByLabel("Check for updates from")).toHaveValue("");
   await dialog.getByRole("radio", { name: "Light" }).check();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");

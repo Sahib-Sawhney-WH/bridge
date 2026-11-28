@@ -6,7 +6,7 @@ import { ipc } from "../../lib/ipc";
 import type { PacState } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { runInTerminal } from "../terminal/runInTerminal";
-import { CopyButton, INSTALL_COMMAND } from "./install";
+import { CopyButton, installCommand } from "./install";
 import { popoverClass, segmentClass } from "./styles";
 
 export function PacSegment({ pac }: { pac: PacState }) {
@@ -73,8 +73,8 @@ export function PacSegment({ pac }: { pac: PacState }) {
             <div className="grid gap-2 p-3">
               <p className="text-muted">Install the Power Platform CLI, then restart Bridge.</p>
               <div className="flex items-center gap-3">
-                <code className="min-w-0 flex-1 rounded-ctl bg-sunken px-2 py-1.5 font-mono text-[12px]">{INSTALL_COMMAND.pac}</code>
-                <CopyButton text={INSTALL_COMMAND.pac} />
+                <code className="min-w-0 flex-1 rounded-ctl bg-sunken px-2 py-1.5 font-mono text-[12px]">{installCommand("pac")}</code>
+                <CopyButton text={installCommand("pac")} />
               </div>
             </div>
           ) : (

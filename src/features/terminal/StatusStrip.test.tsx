@@ -9,10 +9,13 @@ const base = { runId: "r1", display: "az group list", commandId: "az group list"
 
 beforeEach(() => cancel.mockClear());
 
-test("idle", () => {
-  useBridge.setState({ run: null });
+test("idle shows the active shell label and platform shortcut", () => {
+  useBridge.setState({ run: null, shellLabel: "Windows PowerShell" });
   render(<StatusStrip />);
-  expect(screen.getByText("PowerShell")).toBeInTheDocument();
+  expect(screen.getByText("Windows PowerShell")).toBeInTheDocument();
+  expect(screen.getByText("Type here, or press Ctrl K to find a command")).toBeInTheDocument();
+  act(() => useBridge.setState({ shellLabel: "zsh" }));
+  expect(screen.getByText("zsh")).toBeInTheDocument();
 });
 
 test("running shows Stop", () => {

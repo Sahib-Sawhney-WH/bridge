@@ -1,0 +1,11 @@
+Group
+    az
+
+Subgroups:
+    group             : Manage resource groups and template deployments.
+    keyvault [Preview]: Manage KeyVault keys, secrets, and certificates.
+    vm                : Manage Linux or Windows virtual machines.
+
+Commands:
+    login             : Log in to Azure.
+    version           : Show the versions of Azure CLI modules and extensions.

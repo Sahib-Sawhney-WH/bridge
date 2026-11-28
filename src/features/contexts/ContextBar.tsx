@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { GearSix } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
+import { ariaMod, modLabel } from "../../lib/platform";
 import { useBridge } from "../../lib/store";
 import { AzSegment } from "./AzSegment";
 import { ContextSwitcher } from "./ContextSwitcher";
@@ -11,6 +12,8 @@ export function ContextBar() {
   const context = useQuery({ queryKey: ["context"], queryFn: ipc.getContext, staleTime: 60_000 });
   const setPaletteOpen = useBridge((s) => s.setPaletteOpen);
   const openSettings = useBridge((s) => s.openSettings);
+  const mod = modLabel();
+  const aria = ariaMod();
   return (
     <header aria-label="Context" className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-chrome px-2">
       <ContextSwitcher />
@@ -33,9 +36,9 @@ export function ContextBar() {
         <UpdateNotice />
         <button
           type="button"
-          aria-label="Settings (Ctrl ,)"
-          aria-keyshortcuts="Control+Comma"
-          title="Settings (Ctrl ,)"
+          aria-label={`Settings (${mod} ,)`}
+          aria-keyshortcuts={`${aria}+Comma`}
+          title={`Settings (${mod} ,)`}
           onClick={openSettings}
           className="flex h-7 w-7 items-center justify-center rounded-ctl text-faint hover:bg-raised hover:text-muted"
         >
@@ -47,7 +50,7 @@ export function ContextBar() {
           className="flex h-7 items-center gap-2 rounded-ctl px-2 text-[12px] text-faint hover:bg-raised hover:text-muted"
         >
           Search commands
-          <kbd className="rounded-ctl border border-line px-1.5 font-mono text-[12px]">Ctrl K</kbd>
+          <kbd className="rounded-ctl border border-line px-1.5 font-mono text-[12px]">{mod} K</kbd>
         </button>
       </div>
     </header>

@@ -223,20 +223,66 @@ impl Default for PacAdapter {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn locate_pac_windows(
+    pac_cmd_on_path: Option<PathBuf>,
+    pac_exe_on_path: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+    exists: &dyn Fn(&std::path::Path) -> bool,
+) -> Option<Launcher> {
+    // pac.cmd is a one-line shim around pac.launcher.exe in the same folder.
+    let from_cmd = pac_cmd_on_path.and_then(|c| c.parent().map(|d| d.join("pac.launcher.exe")));
+    let msi_default = local_app_data.map(|d| d.join("Microsoft").join("PowerAppsCLI").join("pac.launcher.exe"));
+    let dotnet_tool = home_dir.map(|h| h.join(".dotnet").join("tools").join("pac.exe"));
+    from_cmd
+        .into_iter()
+        .chain(msi_default)
+        .chain(dotnet_tool)
+        .chain(pac_exe_on_path)
+        .find(|p: &PathBuf| exists(p))
+        .map(|program| Launcher { program, prefix_args: vec![], env: vec![] })
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn locate_pac_unix(
+    on_path: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+    exists: &dyn Fn(&std::path::Path) -> bool,
+) -> Option<Launcher> {
+    let dotnet_tool = home_dir.map(|h| h.join(".dotnet").join("tools").join("pac"));
+    let extra = [PathBuf::from("/opt/homebrew/bin/pac"), PathBuf::from("/usr/local/bin/pac")];
+    on_path
+        .into_iter()
+        .chain(dotnet_tool)
+        .chain(extra)
+        .find(|p: &PathBuf| exists(p))
+        .map(|program| Launcher { program, prefix_args: vec![], env: vec![] })
+}
+
 impl CliAdapter for PacAdapter {
     fn cli(&self) -> Cli {
         Cli::Pac
     }
 
+    #[cfg(windows)]
     fn locate(&self) -> Option<Launcher> {
-        // pac.cmd is a one-line shim around pac.launcher.exe in the same folder.
-        let from_path = crate::paths::find_on_path(&["pac.cmd"]).and_then(|c| c.parent().map(|d| d.join("pac.launcher.exe")));
-        let default = dirs::data_local_dir().map(|d| d.join("Microsoft").join("PowerAppsCLI").join("pac.launcher.exe"));
-        from_path
-            .into_iter()
-            .chain(default)
-            .find(|p: &PathBuf| p.is_file())
-            .map(|program| Launcher { program, prefix_args: vec![], env: vec![] })
+        locate_pac_windows(
+            crate::paths::find_on_path(&["pac.cmd"]),
+            crate::paths::find_on_path(&["pac.exe"]),
+            dirs::data_local_dir(),
+            dirs::home_dir(),
+            &|p| p.is_file(),
+        )
+    }
+
+    #[cfg(not(windows))]
+    fn locate(&self) -> Option<Launcher> {
+        locate_pac_unix(
+            crate::paths::find_on_path(&["pac"]),
+            dirs::home_dir(),
+            &crate::paths::is_executable,
+        )
     }
 
     fn version(&self, launcher: &Launcher) -> AppResult<String> {
@@ -347,6 +393,21 @@ mod tests {
         assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
         assert!(r.skipped[0].contains("deeper than 6 levels"), "{:?}", r.skipped);
         assert_eq!(r.skipped[0].split(' ').filter(|w| w.starts_with("loop")).count(), MAX_DEPTH + 1);
+    }
+
+    #[test]
+    fn locate_finds_dotnet_tool_on_all_platforms() {
+        let dotnet_win = PathBuf::from("/home/alex/.dotnet/tools/pac.exe");
+        let l = locate_pac_windows(None, None, None, Some(PathBuf::from("/home/alex")), &|p| p == dotnet_win).unwrap();
+        assert_eq!(l.program, dotnet_win);
+
+        let dotnet_unix = PathBuf::from("/home/alex/.dotnet/tools/pac");
+        let l = locate_pac_unix(None, Some(PathBuf::from("/home/alex")), &|p| p == dotnet_unix).unwrap();
+        assert_eq!(l.program, dotnet_unix);
+
+        let on_path = PathBuf::from("/usr/local/bin/pac");
+        let l = locate_pac_unix(Some(on_path.clone()), Some(PathBuf::from("/home/alex")), &|p| p == on_path || p == dotnet_unix).unwrap();
+        assert_eq!(l.program, on_path);
     }
 
     #[test]

@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { events, ipc } from "../../lib/ipc";
+import { hasPrimaryMod, isMac } from "../../lib/platform";
 import { useBridge } from "../../lib/store";
 import { createShellRestarter } from "./shellRestart";
 import { terminalBus } from "./terminalBus";
@@ -36,22 +37,39 @@ export function TerminalPane() {
 
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
-        if (term.hasSelection()) void navigator.clipboard.writeText(term.getSelection());
-        return false;
+      const key = e.key.toLowerCase();
+      if (isMac()) {
+        // Cmd+C copies a selection (leaving Ctrl+C for SIGINT); Cmd+V pastes.
+        if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === "c" && term.hasSelection()) {
+          void navigator.clipboard.writeText(term.getSelection());
+          return false;
+        }
+        if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === "v") {
+          void navigator.clipboard.readText().then((t) => terminalBus.input(t));
+          return false;
+        }
+      } else {
+        if (e.ctrlKey && e.shiftKey && key === "c") {
+          if (term.hasSelection()) void navigator.clipboard.writeText(term.getSelection());
+          return false;
+        }
+        if (e.ctrlKey && e.shiftKey && key === "v") {
+          void navigator.clipboard.readText().then((t) => terminalBus.input(t));
+          return false;
+        }
       }
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "v") {
-        void navigator.clipboard.readText().then((t) => terminalBus.input(t));
-        return false;
-      }
-      // App-level shortcuts (Ctrl+K, Ctrl+Enter, Ctrl+backtick, Ctrl+,) are handled in App.
-      if (e.ctrlKey && !e.shiftKey && ["k", "Enter", "`", ","].includes(e.key)) return false;
+      // App-level shortcuts (Cmd/Ctrl+K, Enter, backtick, comma) are handled in App.
+      if (hasPrimaryMod(e) && !e.shiftKey && ["k", "Enter", "`", ","].includes(e.key)) return false;
       return true;
     });
     const startShell = () => void ipc.shellStart(term.cols, term.rows).catch((err) => term.write(`\r\n${String(err)}\r\n`));
-    const restarter = createShellRestarter({ start: startShell, write: (t) => term.write(t) });
+    const restarter = createShellRestarter({
+      start: startShell,
+      write: (t) => term.write(t),
+      shellName: () => useBridge.getState().shellLabel,
+    });
     const onData = term.onData((d) => {
-      // A running command gets every keystroke; otherwise a stopped PowerShell may claim Enter.
+      // A running command gets every keystroke; otherwise a stopped shell may claim Enter.
       if (useBridge.getState().run?.status !== "running" && restarter.onInput(d)) return;
       terminalBus.input(d);
     });
@@ -66,10 +84,14 @@ export function TerminalPane() {
       events.onShellOutput((p) => term.write(p.data)),
       events.onRunOutput((p) => term.write(p.data)),
       events.onShellExit(() => restarter.onExit()),
-      // The backend stops PowerShell right after this event; the restarter brings it back with the
-      // new context, without counting it as a crash.
+      // The backend stops the shell right after these events; the restarter brings it back
+      // without counting the expected exit as a crash.
       events.onContextSwitched((c) => {
-        term.write(`\r\n\x1b[2mSwitched to ${c.name}. Restarting PowerShell…\x1b[0m\r\n`);
+        term.write(`\r\n\x1b[2mSwitched to ${c.name}. Restarting ${useBridge.getState().shellLabel}…\x1b[0m\r\n`);
+        restarter.expectExit();
+      }),
+      events.onShellRestarting(({ label }) => {
+        term.write(`\r\n\x1b[2mSwitching shell to ${label}…\x1b[0m\r\n`);
         restarter.expectExit();
       }),
       // Recolour from the tokens when the theme flips (the new data-theme is already applied).

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { BuiltCommand, FormValue, FormValues } from "./argv";
 import type { RunSource } from "../features/results/table";
+import { defaultShellLabel } from "./platform";
 import type { CommandSchema, Context, ParamSchema, RunbookTag } from "./schema";
 
 export type Confirm =
@@ -67,8 +68,11 @@ type BridgeState = {
   modalOpen: boolean;
   /** The active context's pac profile that couldn't be selected on the last switch. */
   pacProfileMissing: string | null;
+  /** Friendly label of the embedded terminal shell (e.g. "Windows PowerShell", "zsh", "bash"). */
+  shellLabel: string;
   setModalOpen: (open: boolean) => void;
   setPacProfileMissing: (name: string | null) => void;
+  setShellLabel: (label: string) => void;
   setActiveContext: (c: Context | null) => void;
   setConfirm: (c: Confirm | null) => void;
   selectCommand: (command: CommandSchema, values?: FormValues, opts?: { asTable?: boolean }) => void;
@@ -124,8 +128,10 @@ export const useBridge = create<BridgeState>()((set) => ({
   confirm: null,
   modalOpen: false,
   pacProfileMissing: null,
+  shellLabel: defaultShellLabel(),
   setModalOpen: (modalOpen) => set({ modalOpen }),
   setPacProfileMissing: (pacProfileMissing) => set({ pacProfileMissing }),
+  setShellLabel: (shellLabel) => set({ shellLabel }),
   setActiveContext: (activeContext) => set({ activeContext }),
   setConfirm: (confirm) => set({ confirm }),
   setAsTable: (asTable) => set({ asTable }),

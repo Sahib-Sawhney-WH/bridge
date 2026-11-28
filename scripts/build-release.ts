@@ -3,13 +3,15 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { releasePlan } from "./release-config.ts";
+import { currentPlatform, releasePlan } from "./release-config.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 let plan;
+let platform;
 try {
-  plan = releasePlan(process.env);
+  platform = currentPlatform();
+  plan = releasePlan(process.env, platform);
 } catch (e) {
   console.error(e instanceof Error ? e.message : String(e));
   process.exit(1);
@@ -31,7 +33,7 @@ function finish(r: ReturnType<typeof spawnSync>): void {
 
 finish(spawnSync(process.execPath, [tauriCli, "build", "--config", overlayPath], { cwd: root, stdio: "inherit" }));
 
-if (process.platform === "win32") {
+if (platform === "win32") {
   finish(spawnSync(
     "powershell",
     ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts", "package-msix.ps1"), "-SignMode", plan.signMode],

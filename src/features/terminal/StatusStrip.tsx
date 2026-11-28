@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CheckCircle, Stop, TerminalWindow, WarningCircle } from "@phosphor-icons/react";
 import { formatDuration } from "../../lib/format";
 import { ipc } from "../../lib/ipc";
+import { modLabel } from "../../lib/platform";
 import { useBridge } from "../../lib/store";
 
 function Elapsed({ since }: { since: number }) {
@@ -20,13 +21,14 @@ function Elapsed({ since }: { since: number }) {
 
 export function StatusStrip() {
   const run = useBridge((s) => s.run);
+  const shellLabel = useBridge((s) => s.shellLabel);
   let content: React.ReactNode;
   if (!run) {
     content = (
       <>
         <TerminalWindow size={14} weight="regular" className="text-faint" />
-        <span className="text-muted">PowerShell</span>
-        <span className="text-faint">Type here, or press Ctrl K to find a command</span>
+        <span className="text-muted">{shellLabel}</span>
+        <span className="text-faint">Type here, or press {modLabel()} K to find a command</span>
       </>
     );
   } else if (run.status === "running") {

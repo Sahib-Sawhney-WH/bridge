@@ -1,0 +1,15 @@
+Command
+    az group delete : Delete a resource group.
+
+Arguments
+    --name --resource-group -g -n [Required] : The name of the resource group to delete.
+    --force-deletion-types -f                : The resource types you want to force delete.  Allowed
+                                               values: Microsoft.Compute/virtualMachines,
+                                               Microsoft.Compute/virtualMachineScaleSets.
+    --no-wait                                : Do not wait for the long-running operation to finish.
+    --yes -y                                 : Do not prompt for confirmation.
+
+Global Arguments
+    --debug                                  : Increase logging verbosity to show all debug logs.
+    --output -o                              : Output format.  Allowed values: json, jsonc, none,
+                                               table, tsv, yaml, yamlc.  Default: json.

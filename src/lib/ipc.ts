@@ -75,6 +75,9 @@ export const events = {
   onShellOutput: (cb: (p: { data: string }) => void): Promise<Unlisten> =>
     listen<{ data: string }>("shell://output", (e) => cb(e.payload)),
   onShellExit: (cb: () => void): Promise<Unlisten> => listen("shell://exit", () => cb()),
+  /** The backend is restarting the embedded shell because the Default shell setting changed. */
+  onShellRestarting: (cb: (p: { label: string }) => void): Promise<Unlisten> =>
+    listen<{ label: string }>("shell://restarting", (e) => cb(e.payload)),
   onCatalogUpdated: (cb: (s: CatalogStatus[]) => void): Promise<Unlisten> =>
     listen<CatalogStatus[]>("catalog://updated", (e) => cb(e.payload)),
   onContextSwitched: (cb: (c: Context) => void): Promise<Unlisten> => listen<Context>("context://switched", (e) => cb(e.payload)),

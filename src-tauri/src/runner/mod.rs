@@ -1,9 +1,9 @@
 mod pty;
+pub mod shell;
 mod utf8;
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -15,9 +15,16 @@ use crate::error::{poisoned, AppResult};
 
 type Runs = Arc<Mutex<HashMap<String, PtyHandle>>>;
 
-/// Owns every live pseudo-terminal: one per command run, plus the persistent PowerShell session.
+/// Guard for Unix `kill(-pgid, SIGINT)`: 0 signals Bridge's own process group and 1 (`-1`) signals
+/// every process the user owns, so only a positive pid strictly above 1 is ever signalled.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn safe_pgid(pid: Option<u32>) -> Option<i32> {
+    pid.and_then(|p| i32::try_from(p).ok()).filter(|&p| p > 1)
+}
+
+/// Owns every live pseudo-terminal: one per command run, plus the persistent embedded shell.
 /// Bridge never writes input on its own initiative; only `write`/`shell_write` (user keystrokes) and
-/// `cancel` (Ctrl+C) reach a terminal.
+/// `cancel` (SIGINT on Unix, Ctrl+C on Windows) reach a terminal.
 #[derive(Default)]
 pub struct Runner {
     runs: Runs,
@@ -78,9 +85,27 @@ impl Runner {
         self.runs.lock().map(|r| !r.is_empty()).unwrap_or(true)
     }
 
-    /// Ctrl+C first; if the process is still alive after 3 seconds, kill it.
+    /// SIGINT on Unix (Ctrl+C on Windows) first; if the process is still alive after 3 seconds, kill it.
     pub fn cancel(&self, run_id: &str) -> AppResult<()> {
+        #[cfg(windows)]
         self.write(run_id, "\u{3}")?;
+
+        #[cfg(unix)]
+        {
+            let pid = self.runs.lock().map_err(poisoned)?.get(run_id).and_then(|h| h.pid);
+            if let Some(pgid) = safe_pgid(pid) {
+                // SAFETY: `safe_pgid` guarantees `pgid > 1`, so `-pgid` only targets the child's
+                // process group (spawned as session leader in its own PTY), never 0 or -1.
+                let rc = unsafe { libc::kill(-pgid, libc::SIGINT) };
+                if rc != 0 {
+                    // Fallback to signalling the child directly if it is not a process group leader.
+                    unsafe { libc::kill(pgid, libc::SIGINT) };
+                }
+            } else {
+                self.write(run_id, "\u{3}")?;
+            }
+        }
+
         let runs = Arc::clone(&self.runs);
         let id = run_id.to_string();
         std::thread::spawn(move || {
@@ -94,14 +119,14 @@ impl Runner {
         Ok(())
     }
 
-    /// Start the persistent PowerShell session. Idempotent: if a session is already running this
+    /// Start the persistent embedded shell. Idempotent: if a session is already running this
     /// returns Ok without spawning a second one (`on_data`/`on_exit` are dropped unused), so a
     /// remounting UI never ends up with two shells writing to the same pane.
     pub fn start_shell(
         &self,
+        launcher: Launcher,
         cols: u16,
         rows: u16,
-        env: Vec<(String, String)>,
         on_data: impl FnMut(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> AppResult<()> {
@@ -109,11 +134,6 @@ impl Runner {
         if guard.is_some() {
             return Ok(());
         }
-        let launcher = Launcher {
-            program: PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
-            prefix_args: vec!["-NoLogo".into()],
-            env,
-        };
         let shell = Arc::clone(&self.shell);
         let handle = pty::spawn(&launcher, &[], size(cols, rows), on_data, move |_| {
             // Blocks until start_shell has stored the handle (it holds the lock while spawning).
@@ -125,8 +145,8 @@ impl Runner {
         Ok(())
     }
 
-    /// Ends the embedded PowerShell (used when the context changes). Its exit callback fires,
-    /// and the UI's restarter starts a fresh one with the new context's environment.
+    /// Ends the embedded shell (used when the context or default shell changes). Its exit callback
+    /// fires, and the UI's restarter starts a fresh one with the new settings/context environment.
     pub fn stop_shell(&self) -> AppResult<()> {
         if let Some(h) = self.shell.lock().map_err(poisoned)?.as_mut() {
             // The result is ignored on purpose: portable-pty 0.9's Windows killer reports an error
@@ -151,21 +171,30 @@ impl Runner {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
     use std::time::Instant;
 
     /// ConPTY asks for the cursor position (`ESC[6n`) on start and holds the child until the
     /// terminal answers. In the app xterm.js answers through run_write/shell_write; here the test
     /// plays the terminal emulator.
+    #[cfg(windows)]
     const CURSOR_QUERY: &str = "\u{1b}[6n";
+    #[cfg(windows)]
     const CURSOR_REPLY: &str = "\u{1b}[1;1R";
 
-    /// Collect output (answering cursor queries via `reply`) until `exit_rx` fires, `done` holds
-    /// for the output so far, or the timeout passes. Returns the output and the exit value, if any.
-    fn pump<T>(out_rx: &Receiver<String>, exit_rx: &Receiver<T>, reply: &dyn Fn(&str), done: &dyn Fn(&str) -> bool, timeout: Duration) -> (String, Option<T>) {
+    /// Collect output (answering ConPTY cursor queries on Windows via `reply`) until `exit_rx`
+    /// fires, `done` holds for the output so far, or the timeout passes.
+    fn pump<T>(
+        out_rx: &Receiver<String>,
+        exit_rx: &Receiver<T>,
+        reply: &dyn Fn(&str),
+        done: &dyn Fn(&str) -> bool,
+        timeout: Duration,
+    ) -> (String, Option<T>) {
         let deadline = Instant::now() + timeout;
         let mut all = String::new();
         while Instant::now() < deadline {
@@ -177,26 +206,69 @@ mod tests {
                 return (all, None);
             }
             if let Ok(d) = out_rx.recv_timeout(Duration::from_millis(50)) {
+                #[cfg(windows)]
                 if d.contains(CURSOR_QUERY) {
                     reply(CURSOR_REPLY);
                 }
+                #[cfg(not(windows))]
+                let _ = reply;
                 all.push_str(&d);
             }
         }
         (all, None)
     }
 
-    fn cmd() -> Launcher {
-        Launcher { program: PathBuf::from(r"C:\Windows\System32\cmd.exe"), prefix_args: vec!["/d".into(), "/c".into()], env: vec![] }
+    #[cfg(windows)]
+    fn echo_cmd() -> (Launcher, Vec<String>) {
+        (
+            Launcher { program: PathBuf::from(r"C:\Windows\System32\cmd.exe"), prefix_args: vec!["/d".into(), "/c".into()], env: vec![] },
+            vec!["echo".into(), "hello-bridge".into()],
+        )
+    }
+
+    #[cfg(unix)]
+    fn echo_cmd() -> (Launcher, Vec<String>) {
+        (
+            Launcher { program: PathBuf::from("/bin/sh"), prefix_args: vec!["-c".into()], env: vec![] },
+            vec!["echo hello-bridge".into()],
+        )
+    }
+
+    #[cfg(windows)]
+    fn long_cmd() -> (Launcher, Vec<String>, &'static str) {
+        (
+            Launcher { program: PathBuf::from(r"C:\Windows\System32\PING.EXE"), prefix_args: vec![], env: vec![] },
+            vec!["-n".into(), "30".into(), "127.0.0.1".into()],
+            "Reply from",
+        )
+    }
+
+    #[cfg(unix)]
+    fn long_cmd() -> (Launcher, Vec<String>, &'static str) {
+        (
+            Launcher { program: PathBuf::from("/bin/sh"), prefix_args: vec!["-c".into()], env: vec![] },
+            vec!["echo bridge-ready; exec sleep 30".into()],
+            "bridge-ready",
+        )
+    }
+
+    #[test]
+    fn unix_pgid_guard_refuses_zero_and_one() {
+        assert_eq!(safe_pgid(None), None);
+        assert_eq!(safe_pgid(Some(0)), None);
+        assert_eq!(safe_pgid(Some(1)), None);
+        assert_eq!(safe_pgid(Some(u32::MAX)), None);
+        assert_eq!(safe_pgid(Some(42)), Some(42));
     }
 
     #[test]
     fn runs_and_reports_output_and_exit() {
         let runner = Runner::new();
+        let (launcher, args) = echo_cmd();
         let (out_tx, out_rx) = channel();
         let (exit_tx, exit_rx) = channel();
         runner
-            .start_run("r1", &cmd(), &["echo".into(), "hello-bridge".into()], 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); })
+            .start_run("r1", &launcher, &args, 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); })
             .unwrap();
         let reply = |s: &str| runner.write("r1", s).unwrap();
         let (all, code) = pump(&out_rx, &exit_rx, &reply, &|_| false, Duration::from_secs(10));
@@ -208,20 +280,18 @@ mod tests {
     #[test]
     fn cancel_stops_a_long_command() {
         let runner = Runner::new();
-        // Launched directly, like python.exe / pac.launcher.exe in the app (no cmd.exe in between).
-        let ping = Launcher { program: PathBuf::from(r"C:\Windows\System32\PING.EXE"), prefix_args: vec![], env: vec![] };
+        let (launcher, args, marker) = long_cmd();
         let (out_tx, out_rx) = channel();
         let (exit_tx, exit_rx) = channel();
         runner
-            .start_run("r2", &ping, &["-n".into(), "30".into(), "127.0.0.1".into()], 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); })
+            .start_run("r2", &launcher, &args, 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); })
             .unwrap();
         let reply = |s: &str| runner.write("r2", s).unwrap();
-        let (all, exited) = pump(&out_rx, &exit_rx, &reply, &|o| o.contains("Reply from"), Duration::from_secs(10));
-        assert!(exited.is_none() && all.contains("Reply from"), "ping never started; output was {all:?}");
+        let (all, exited) = pump(&out_rx, &exit_rx, &reply, &|o| o.contains(marker), Duration::from_secs(10));
+        assert!(exited.is_none() && all.contains(marker), "long command never started; output was {all:?}");
         runner.cancel("r2").unwrap();
-        // Normally Ctrl+C ends ping at once. When the test itself was started by a parent that
-        // ignores Ctrl+C (Git Bash does), the child inherits that and only the 3 s kill stops it,
-        // so the 8 s limit covers both paths.
+        // Normally SIGINT / Ctrl+C ends the command at once. When a Windows parent ignores Ctrl+C
+        // (Git Bash does), the 3 s kill stops it, so the 8 s limit covers both paths.
         let (all, exited) = pump(&out_rx, &exit_rx, &reply, &|_| false, Duration::from_secs(8));
         assert!(exited.is_some(), "process did not stop; output was {all:?}");
     }
@@ -229,16 +299,21 @@ mod tests {
     #[test]
     fn start_shell_twice_keeps_one_session() {
         let runner = Runner::new();
+        let default_launcher = || shell::resolve_shell(None, vec![]).launcher;
         let (out_tx, out_rx) = channel();
         let (exit_tx, exit_rx) = channel();
-        runner.start_shell(80, 24, vec![], move |d| { let _ = out_tx.send(d); }, move || { let _ = exit_tx.send(()); }).unwrap();
+        runner
+            .start_shell(default_launcher(), 80, 24, move |d| { let _ = out_tx.send(d); }, move || { let _ = exit_tx.send(()); })
+            .unwrap();
         let reply = |s: &str| runner.shell_write(s).unwrap();
-        let (all, exited) = pump(&out_rx, &exit_rx, &reply, &|o| o.contains("PS "), Duration::from_secs(20));
-        assert!(exited.is_none() && all.contains("PS "), "no PowerShell prompt; output was {all:?}");
+        // Send a harmless echo so the test works with PowerShell, zsh, bash, or sh without matching a prompt string.
+        runner.shell_write("echo bridge-shell-ok\r").unwrap();
+        let (all, exited) = pump(&out_rx, &exit_rx, &reply, &|o| o.contains("bridge-shell-ok"), Duration::from_secs(20));
+        assert!(exited.is_none() && all.contains("bridge-shell-ok"), "shell never responded; output was {all:?}");
 
         // A second start (React StrictMode remount) must not spawn: its callbacks are dropped unused.
         let (out2_tx, out2_rx) = channel::<String>();
-        runner.start_shell(80, 24, vec![], move |d| { let _ = out2_tx.send(d); }, || {}).unwrap();
+        runner.start_shell(default_launcher(), 80, 24, move |d| { let _ = out2_tx.send(d); }, || {}).unwrap();
         assert_eq!(out2_rx.recv_timeout(Duration::from_secs(1)), Err(RecvTimeoutError::Disconnected));
 
         // The test plays the user here and types `exit` to end the session.
@@ -250,9 +325,12 @@ mod tests {
         // stop_shell ends a running session; the exit callback fires (the UI restarts it).
         let (out3_tx, out3_rx) = channel();
         let (exit3_tx, exit3_rx) = channel();
-        runner.start_shell(80, 24, vec![], move |d| { let _ = out3_tx.send(d); }, move || { let _ = exit3_tx.send(()); }).unwrap();
+        runner
+            .start_shell(default_launcher(), 80, 24, move |d| { let _ = out3_tx.send(d); }, move || { let _ = exit3_tx.send(()); })
+            .unwrap();
         let reply3 = |s: &str| runner.shell_write(s).unwrap();
-        let _ = pump(&out3_rx, &exit3_rx, &reply3, &|o| o.contains("PS "), Duration::from_secs(20));
+        runner.shell_write("echo bridge-shell-2\r").unwrap();
+        let _ = pump(&out3_rx, &exit3_rx, &reply3, &|o| o.contains("bridge-shell-2"), Duration::from_secs(20));
         runner.stop_shell().unwrap();
         let (_, exited) = pump(&out3_rx, &exit3_rx, &reply3, &|_| false, Duration::from_secs(10));
         assert!(exited.is_some(), "stop_shell did not end the session");
@@ -262,13 +340,15 @@ mod tests {
     fn is_running_tracks_live_runs() {
         let runner = Runner::new();
         assert!(!runner.is_running());
-        let ping = Launcher { program: PathBuf::from(r"C:\Windows\System32\PING.EXE"), prefix_args: vec![], env: vec![] };
+        let (launcher, args, marker) = long_cmd();
         let (out_tx, out_rx) = channel();
         let (exit_tx, exit_rx) = channel();
-        runner.start_run("r3", &ping, &["-n".into(), "30".into(), "127.0.0.1".into()], 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); }).unwrap();
+        runner
+            .start_run("r3", &launcher, &args, 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); })
+            .unwrap();
         assert!(runner.is_running());
         let reply = |s: &str| runner.write("r3", s).unwrap();
-        let _ = pump(&out_rx, &exit_rx, &reply, &|o| o.contains("Reply from"), Duration::from_secs(10));
+        let _ = pump(&out_rx, &exit_rx, &reply, &|o| o.contains(marker), Duration::from_secs(10));
         runner.cancel("r3").unwrap();
         let (_, exited) = pump(&out_rx, &exit_rx, &reply, &|_| false, Duration::from_secs(8));
         assert!(exited.is_some());

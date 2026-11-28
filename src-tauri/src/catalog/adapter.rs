@@ -129,13 +129,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_slow_process_is_killed_at_the_deadline() {
+        let started = Instant::now();
         let r = run_capture_timeout(Path::new("/bin/sleep"), &["5".to_string()], &[], Duration::from_millis(300));
         assert!(matches!(r, Err(AppError::Timeout(_))), "{r:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_is_captured_before_the_deadline() {
+        let args: Vec<String> = ["-c", "echo hello"].iter().map(|s| s.to_string()).collect();
+        let (code, out, _) = run_capture_timeout(Path::new("/bin/sh"), &args, &[], Duration::from_secs(10)).unwrap();
+        assert_eq!(code, 0);
+        assert!(out.contains("hello"));
     }
 
     #[test]
     fn a_missing_program_is_an_error_not_a_panic() {
-        let r = run_capture_timeout(Path::new("Z:/no/such/program.exe"), &[], &[], Duration::from_secs(1));
+        let dir = tempfile::tempdir().unwrap();
+        let r = run_capture_timeout(&dir.path().join("no-such-program"), &[], &[], Duration::from_secs(1));
         assert!(matches!(r, Err(AppError::Process(_))));
     }
 }

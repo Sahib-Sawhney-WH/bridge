@@ -87,6 +87,11 @@ struct ShellOutput {
     data: String,
 }
 
+#[derive(Serialize, Clone)]
+struct ShellRestarting {
+    label: String,
+}
+
 /// `argv` is the logical command (`["az", "group", "list"]`); the runner swaps `argv[0]` for the
 /// CLI's real launcher. Nothing here logs argv; history stores only the redacted logical argv.
 #[allow(clippy::too_many_arguments)] // mirrors the IPC payload
@@ -252,12 +257,21 @@ pub fn cancel_run(state: State<'_, AppState>, run_id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn shell_start(app: AppHandle, state: State<'_, AppState>, cols: u16, rows: u16) -> AppResult<()> {
+pub fn shell_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: State<'_, SettingsState>,
+    cols: u16,
+    rows: u16,
+) -> AppResult<()> {
     let out = app.clone();
+    let env = crate::contexts::store::env_for(&state.store.active());
+    let preferred = settings.store.get().ok().and_then(|s| s.default_shell);
+    let launcher = crate::runner::shell::resolve_shell(preferred.as_deref(), env).launcher;
     state.runner.start_shell(
+        launcher,
         cols,
         rows,
-        crate::contexts::store::env_for(&state.store.active()),
         move |data| {
             let _ = out.emit("shell://output", ShellOutput { data });
         },
@@ -615,21 +629,26 @@ pub struct SettingsView {
     pub update_url_locked: bool,
     pub can_update: bool,
     pub default_shell: Option<String>,
+    pub available_shells: Vec<crate::runner::shell::ShellChoice>,
+    pub active_shell_label: String,
 }
 
 /// Never fails: an unreadable exe path only means this process can't update.
 fn view(settings: &Settings, policy: &Policy) -> SettingsView {
     let config = update_config(settings, policy);
+    let resolved = crate::runner::shell::resolve_shell(settings.default_shell.as_deref(), vec![]);
     SettingsView {
         theme: settings.theme,
         update_url: config.url.map(String::from),
         update_url_locked: config.locked,
         can_update: crate::update::can_update_here(),
         default_shell: settings.default_shell.clone(),
+        available_shells: crate::runner::shell::available_shells(),
+        active_shell_label: resolved.label,
     }
 }
 
-/// Sets the native title bar theme (System follows Windows). Errors are ignored: the theme is cosmetic.
+/// Sets the native title bar theme (System follows the OS). Errors are ignored: the theme is cosmetic.
 pub fn apply_window_theme(app: &AppHandle, theme: Theme) {
     use tauri::Manager;
     if let Some(window) = app.get_webview_window("main") {
@@ -649,14 +668,25 @@ pub fn get_settings(settings: State<'_, SettingsState>) -> AppResult<SettingsVie
 #[tauri::command]
 pub fn set_settings(
     app: AppHandle,
+    state: State<'_, AppState>,
     settings: State<'_, SettingsState>,
     updates: State<'_, UpdateState>,
     patch: SettingsPatch,
 ) -> AppResult<SettingsView> {
     let policy = policy::read_policy();
-    let before = update_config(&settings.store.get()?, &policy).url;
-    let updated = settings.store.update(patch, &policy)?;
+    let current = settings.store.get()?;
+    let before = update_config(&current, &policy).url;
+    let before_shell = current.default_shell.clone();
+    let shells = crate::runner::shell::available_shells();
+    let allowed: Vec<&str> = shells.iter().map(|s| s.id.as_str()).collect();
+    let updated = settings.store.update(patch, &policy, &allowed)?;
     apply_window_theme(&app, updated.theme);
+    let result = view(&updated, &policy);
+    if before_shell != updated.default_shell {
+        // Tell the terminal pane first so the restarter expects the exit without counting it as a crash.
+        let _ = app.emit("shell://restarting", ShellRestarting { label: result.active_shell_label.clone() });
+        let _ = state.runner.stop_shell();
+    }
     let after = update_config(&updated, &policy).url;
     if before != after {
         // An update found at the old address must never be offered or installed. The settings are
@@ -672,7 +702,7 @@ pub fn set_settings(
             crate::update::check_now(&app).await;
         });
     }
-    Ok(view(&updated, &policy))
+    Ok(result)
 }
 
 /// A newly set or changed address is checked right away. Turning updates off checks nothing.
@@ -723,6 +753,14 @@ mod tests {
         assert!(!should_check_after_save(Some(&a), Some(&a)), "a theme change doesn't check");
         assert!(!should_check_after_save(Some(&a), None));
         assert!(!should_check_after_save(None, None));
+    }
+
+    #[test]
+    fn settings_view_serializes_available_shells_and_active_label() {
+        let v = view(&Settings::default(), &Policy::Unset);
+        let j = serde_json::to_value(&v).unwrap();
+        assert!(j["availableShells"].is_array());
+        assert!(j["activeShellLabel"].as_str().is_some_and(|s| !s.is_empty()));
     }
 
     #[test]

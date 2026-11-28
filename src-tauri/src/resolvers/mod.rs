@@ -510,22 +510,29 @@ resolvers:
 
     #[test]
     fn run_reports_a_missing_program() {
-        let launcher = crate::catalog::adapter::Launcher { program: "Z:/no/such/az.exe".into(), prefix_args: vec![], env: vec![] };
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = crate::catalog::adapter::Launcher { program: dir.path().join("no-such-az"), prefix_args: vec![], env: vec![] };
         let result = run(&group_resolver(), &launcher, std::time::Duration::from_secs(1));
         assert!(result.options.is_empty());
         assert!(result.error.unwrap_or_default().starts_with("could not start"));
     }
 
-    #[cfg(windows)]
     #[test]
     fn run_reads_the_fixture_through_a_real_process() {
         let path = fixtures_dir().join("resolvers").join("az-group-list.json");
+        #[cfg(windows)]
         let launcher = crate::catalog::adapter::Launcher {
             program: r"C:\Windows\System32\cmd.exe".into(),
             prefix_args: vec!["/d".into(), "/c".into(), "type".into(), path.to_string_lossy().into_owned()],
             env: vec![],
         };
-        // argv[1..] is appended after the prefix; a bare program keeps `type` reading only the fixture.
+        #[cfg(unix)]
+        let launcher = crate::catalog::adapter::Launcher {
+            program: "/bin/cat".into(),
+            prefix_args: vec![path.to_string_lossy().into_owned()],
+            env: vec![],
+        };
+        // argv[1..] is appended after the prefix; a bare program keeps the reader on only the fixture.
         let r = Resolver { argv: vec!["az".into()], ..group_resolver() };
         let result = run(&r, &launcher, std::time::Duration::from_secs(10));
         assert_eq!(result.error, None);

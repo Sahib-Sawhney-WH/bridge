@@ -16,7 +16,15 @@ const runOutputHandlers: ((p: RunOutput) => void)[] = [];
 const contextSwitchedHandlers: (() => void)[] = [];
 const updateAvailableHandlers: ((u: { version: string; notes: string | null }) => void)[] = [];
 const updateClearedHandlers: (() => void)[] = [];
-const base = vi.hoisted(() => ({ theme: "system", updateUrl: null, updateUrlLocked: false, canUpdate: true, defaultShell: null }));
+const base = vi.hoisted(() => ({
+  theme: "system",
+  updateUrl: null,
+  updateUrlLocked: false,
+  canUpdate: true,
+  defaultShell: null,
+  availableShells: [{ id: "powershell", label: "Windows PowerShell" }],
+  activeShellLabel: "Windows PowerShell",
+}));
 
 vi.mock("./lib/ipc", () => ({
   ipc: {
@@ -53,6 +61,7 @@ vi.mock("./lib/ipc", () => ({
       contextSwitchedHandlers.push(cb);
       return Promise.resolve(() => {});
     },
+    onShellRestarting: () => Promise.resolve(() => {}),
   },
 }));
 
@@ -168,4 +177,25 @@ test("Ctrl+K does nothing while Settings is open", () => {
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   expect(useBridge.getState().paletteOpen).toBe(false);
   act(() => useBridge.getState().setSettingsOpen(false));
+});
+
+test("on macOS, Cmd opens the palette and Settings while Ctrl passes through", () => {
+  const spy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  try {
+    act(() => useBridge.setState({ paletteOpen: false, settingsOpen: false }));
+    renderApp();
+    // Ctrl+K must not hijack the Unix terminal binding on macOS.
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(useBridge.getState().paletteOpen).toBe(false);
+    // Cmd+K opens the palette.
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(useBridge.getState().paletteOpen).toBe(true);
+    act(() => useBridge.setState({ paletteOpen: false }));
+    // Cmd+, opens Settings.
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    expect(useBridge.getState().settingsOpen).toBe(true);
+    act(() => useBridge.getState().setSettingsOpen(false));
+  } finally {
+    spy.mockRestore();
+  }
 });

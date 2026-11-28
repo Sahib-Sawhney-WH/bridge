@@ -4,9 +4,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, ClockCounterClockwise, DownloadSimple, GearSix, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
 import { formatCount } from "../../lib/format";
 import { ipc } from "../../lib/ipc";
+import { ariaMod, hasPrimaryMod, modLabel } from "../../lib/platform";
 import type { CatalogStatus, HistoryEntry, IndexEntry, RunbookSummary } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
-import { CopyButton, INSTALL_COMMAND } from "../contexts/install";
+import { CopyButton, installCommand } from "../contexts/install";
 import { RiskTag } from "../guardrails/RiskTag";
 import { captureFromHistory } from "../runbooks/capture";
 import { searchRunbooks } from "../runbooks/search";
@@ -142,7 +143,7 @@ export function Palette() {
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key.toLowerCase() === "o" && e.ctrlKey && !e.altKey && !e.shiftKey) {
+    if (e.key.toLowerCase() === "o" && hasPrimaryMod(e) && !e.shiftKey) {
       e.preventDefault();
       if (mode === "runbooks") void importFile();
     } else if (e.key === "Enter" && e.altKey) {
@@ -163,6 +164,8 @@ export function Palette() {
     }
   };
 
+  const mod = modLabel();
+  const aria = ariaMod();
   const skipped = runbookList.data?.skipped ?? [];
   const heading = mode === "history" ? "History" : mode === "runbooks" ? "Runbooks" : query.trim() ? "Results" : "Recent";
   const empty =
@@ -203,7 +206,7 @@ export function Palette() {
               placeholder={mode === "history" ? "Search what you've run" : mode === "runbooks" ? "Search runbooks" : "What do you want to do?"}
               aria-label={mode === "history" ? "Search history" : mode === "runbooks" ? "Search runbooks" : "Search commands"}
               aria-controls="palette-results"
-              aria-keyshortcuts={mode === "history" ? "Alt+Enter" : mode === "runbooks" ? "Control+O" : undefined}
+              aria-keyshortcuts={mode === "history" ? "Alt+Enter" : mode === "runbooks" ? `${aria}+O` : undefined}
               aria-activedescendant={items.length ? `palette-item-${active}` : undefined}
               className="h-12 flex-1 bg-transparent text-[14px] text-fg outline-none placeholder:text-faint"
             />
@@ -256,7 +259,7 @@ export function Palette() {
                     <>
                       <GearSix size={14} weight="regular" aria-hidden className="shrink-0 self-center text-faint" />
                       <span className="min-w-0 flex-1 truncate text-fg">Settings</span>
-                      <kbd className="shrink-0 rounded-ctl border border-line px-1.5 font-mono text-[12px] text-faint">Ctrl ,</kbd>
+                      <kbd className="shrink-0 rounded-ctl border border-line px-1.5 font-mono text-[12px] text-faint">{mod} ,</kbd>
                     </>
                   ) : item.kind === "runbook" ? (
                     <>
@@ -320,7 +323,7 @@ export function Palette() {
                   <DownloadSimple size={14} weight="regular" aria-hidden />
                   Import…
                 </button>
-                <span>Ctrl+O imports</span>
+                <span>{mod}+O imports</span>
                 {skipped.length > 0 && (
                   <span title={skipped.slice(0, 20).join("\n")}>{skipped.length === 1 ? "1 file skipped" : `${skipped.length} files skipped`}</span>
                 )}
@@ -333,13 +336,16 @@ export function Palette() {
             )}
             <span className="ml-auto shrink-0">Tab switches to {nextMode(mode)}</span>
           </footer>
-          {(statuses.data ?? []).filter((s) => s.state === "missing").map((s) => (
-            <div key={`install-${s.cli}`} className="flex items-center gap-2 border-t border-line px-4 py-2 text-[12px]">
-              <span className="text-muted">Install {s.cli}:</span>
-              <code className="font-mono text-fg">{INSTALL_COMMAND[s.cli]}</code>
-              <span className="ml-auto"><CopyButton text={INSTALL_COMMAND[s.cli]} /></span>
-            </div>
-          ))}
+          {(statuses.data ?? []).filter((s) => s.state === "missing").map((s) => {
+            const cmd = installCommand(s.cli);
+            return (
+              <div key={`install-${s.cli}`} className="flex items-center gap-2 border-t border-line px-4 py-2 text-[12px]">
+                <span className="text-muted">Install {s.cli}:</span>
+                <code className="font-mono text-fg">{cmd}</code>
+                <span className="ml-auto"><CopyButton text={cmd} /></span>
+              </div>
+            );
+          })}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
