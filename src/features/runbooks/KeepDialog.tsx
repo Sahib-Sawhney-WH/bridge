@@ -46,7 +46,7 @@ export function KeepDialog() {
   const runbook = useRunbook((s) => s.open);
   const target = useRunbook((s) => s.keepRequest);
   const requestKeep = useRunbook((s) => s.requestKeep);
-  const open = target !== null && runbook !== null && runbook.runbook.steps[target.step] !== undefined;
+  const open = target !== null && runbook !== null && !runbook.readOnly && runbook.runbook.steps[target.step] !== undefined;
 
   useEffect(() => (open ? useBridge.getState().acquireModal() : undefined), [open]);
 

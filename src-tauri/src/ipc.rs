@@ -138,10 +138,13 @@ pub fn run_command(
     let gate = gate_with(&state.catalog, &ctx, app_ctx.as_ref(), &policy, command_id.as_deref(), &argv);
     let policy_confirm = policy.requires_typed_confirm(command_id.as_deref(), &argv).is_some();
     let matched_id = crate::guardrails::match_catalog_id(&argv, |id| state.catalog.command(id).is_some());
-    let schema = command_id
+    // Prefer the argv-derived schema for secret redaction so a spoofed/stale command_id cannot
+    // skip schema-only secret params; if caller command_id resolves to a distinct schema, apply both.
+    let argv_schema = matched_id.as_deref().and_then(|id| state.catalog.command(id));
+    let caller_schema = command_id
         .as_deref()
         .and_then(|id| state.catalog.command(id))
-        .or_else(|| matched_id.as_deref().and_then(|id| state.catalog.command(id)));
+        .filter(|c| argv_schema.as_ref().is_none_or(|a| !a.id.eq_ignore_ascii_case(&c.id)));
     let effective_production = ctx.production
         || app_ctx.as_ref().is_some_and(|c| policy.is_policy_production(&c.az, &c.kube));
     let mut context = state.contexts.snapshot();
@@ -157,12 +160,13 @@ pub fn run_command(
             if let Some(obj) = blocked_ctx.as_object_mut() {
                 obj.insert("policyBlockedReason".into(), reason.clone().into());
             }
-            let mut blocked_entry = build_entry(
+            let mut blocked_entry = build_entry_multi(
                 crate::catalog::cache::now_ms() as i64,
                 cli,
                 command_id,
                 &argv,
-                schema.as_ref(),
+                argv_schema.as_ref(),
+                caller_schema.as_ref(),
                 blocked_ctx,
             );
             blocked_entry.policy_blocked = true;
@@ -175,7 +179,15 @@ pub fn run_command(
     }
     let launcher = launcher_for_ctx(&state, cli, &ctx)?;
     // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
-    let mut base = build_entry(crate::catalog::cache::now_ms() as i64, cli, command_id, &argv, schema.as_ref(), context);
+    let mut base = build_entry_multi(
+        crate::catalog::cache::now_ms() as i64,
+        cli,
+        command_id,
+        &argv,
+        argv_schema.as_ref(),
+        caller_schema.as_ref(),
+        context,
+    );
     base.confirmation = Some(match gate {
         crate::guardrails::Gate::TypeName { .. } if policy_confirm => "policy_typeName".into(),
         crate::guardrails::Gate::TypeName { .. } => "typeName".into(),
@@ -226,8 +238,18 @@ pub fn refuse_if_installing(updates: &crate::update::UpdateState) -> AppResult<(
 pub fn check_confirmation(gate: &crate::guardrails::Gate, confirmation: Option<&str>) -> AppResult<()> {
     match gate {
         crate::guardrails::Gate::Blocked { reason } => Err(AppError::PolicyBlocked(reason.clone())),
-        crate::guardrails::Gate::TypeName { expected, hint } if confirmation != Some(expected.as_str()) => {
-            Err(AppError::ConfirmationRequired(hint.clone()))
+        crate::guardrails::Gate::TypeName { expected, hint, policy_triggered, policy_reason }
+            if confirmation != Some(expected.as_str()) =>
+        {
+            let msg = if *policy_triggered {
+                match policy_reason {
+                    Some(reason) => format!("{reason} Type the {hint} to confirm."),
+                    None => format!("Your organization's policy requires confirmation for this command. Type the {hint} to confirm."),
+                }
+            } else {
+                format!("This is a high-risk command in a production context. Type the {hint} to confirm.")
+            };
+            Err(AppError::ConfirmationRequired(msg))
         }
         _ => Ok(()),
     }
@@ -260,11 +282,15 @@ fn gate_with(
     if let Some(reason) = policy.blocked_reason(command_id, argv) {
         return crate::guardrails::Gate::Blocked { reason };
     }
-    if policy.requires_typed_confirm(command_id, argv).is_some() {
-        return crate::guardrails::typed_confirm_gate(argv, &ctx.name);
-    }
     let effective_production = ctx.production
         || app_ctx.is_some_and(|c| policy.is_policy_production(&c.az, &c.kube));
+    if let Some(reason) = policy.requires_typed_confirm(command_id, argv) {
+        return if effective_production && reason.is_none() {
+            crate::guardrails::typed_confirm_gate(argv, &ctx.name)
+        } else {
+            crate::guardrails::policy_typed_confirm_gate(argv, &ctx.name, reason)
+        };
+    }
     let risk = crate::guardrails::effective_risk(command_id, argv, |id| catalog.command(id).map(|c| c.risk));
     crate::guardrails::gate(risk, effective_production, argv, &ctx.name)
 }
@@ -284,11 +310,27 @@ pub fn build_entry(
     schema: Option<&CommandSchema>,
     context: serde_json::Value,
 ) -> NewEntry {
+    build_entry_multi(ts, cli, command_id, argv, schema, None, context)
+}
+
+fn build_entry_multi(
+    ts: i64,
+    cli: Cli,
+    command_id: Option<String>,
+    argv: &[String],
+    primary: Option<&CommandSchema>,
+    secondary: Option<&CommandSchema>,
+    context: serde_json::Value,
+) -> NewEntry {
+    let mut redacted = crate::redact::redact(argv, primary);
+    if let Some(sec) = secondary {
+        redacted = crate::redact::redact(&redacted, Some(sec));
+    }
     NewEntry {
         ts,
         cli: cli.program().into(),
         command_id,
-        argv: crate::redact::redact(argv, schema),
+        argv: redacted,
         context,
         exit_code: None,
         duration_ms: 0,
@@ -326,11 +368,13 @@ pub async fn export_audit(
 ) -> AppResult<Option<crate::audit::AuditExportResult>> {
     let mut full_filter = filter.clone();
     full_filter.limit = None;
-    let queried = state.history.query_filtered(&full_filter, 100_000).await?;
+    let queried = state.history.query_filtered_opts(&full_filter, 100_000, false).await?;
     let count = queried.entries.len();
+    let total = queried.total;
+    let truncated = total > count as i64;
     let exported_at = crate::catalog::cache::now_ms() as i64;
     let version = app.package_info().version.to_string();
-    let text = crate::audit::format_audit(&queried.entries, &filter, format, exported_at, &version)?;
+    let text = crate::audit::format_audit_with_total(&queried.entries, total, &full_filter, format, exported_at, &version)?;
     let ext = format.extension();
     let file_name = format!("bridge-audit.{ext}");
     let path = blocking(move || {
@@ -354,7 +398,7 @@ pub async fn export_audit(
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await?;
-    Ok(path.map(|p| crate::audit::AuditExportResult { path: p, count }))
+    Ok(path.map(|p| crate::audit::AuditExportResult { path: p, count, total, truncated }))
 }
 
 #[tauri::command]
@@ -451,7 +495,13 @@ pub async fn get_context(state: State<'_, AppState>) -> AppResult<AppContext> {
     let az = az_task.await.map_err(|e| AppError::Process(e.to_string()))?;
     let pac = pac_task.await.map_err(|e| AppError::Process(e.to_string()))?;
     let kube = kube_task.await.map_err(|e| AppError::Process(e.to_string()))?;
-    let policy_production = policy::read_admin_policy().is_policy_production(&az, &kube);
+    let policy_production = {
+        let az_c = az.clone();
+        let kube_c = kube.clone();
+        tauri::async_runtime::spawn_blocking(move || policy::read_admin_policy().is_policy_production(&az_c, &kube_c))
+            .await
+            .map_err(|e| AppError::Process(e.to_string()))?
+    };
     let result = AppContext { az, pac, kube, policy_production };
     // Never overwrite the remembered context if a switch began or finished while probing the old one.
     if state.resolver_epoch.load(Ordering::SeqCst) == started && !state.switch_in_progress.load(Ordering::SeqCst) {
@@ -700,22 +750,20 @@ pub async fn resolve(state: State<'_, AppState>, resolver_id: String, command_id
 // ---- Runbooks ----
 
 use crate::runbooks::export::{export, export_bytes, ExportPreview, Target};
-use crate::runbooks::library::{git_pull, resolve_libraries, LibraryInfo};
+use crate::runbooks::library::{git_pull, resolve_libraries, resolve_library_by_id, LibraryInfo};
 use crate::runbooks::store::{LoadedRunbook, RunbookList, RunbookStore};
 
-fn resolve_store(
+/// Resolves a store by optional `library_id` on a blocking thread, touching only the target library.
+fn resolve_store_blocking(
     personal: &RunbookStore,
-    settings: &SettingsState,
+    settings: &Settings,
+    policy: &AdminPolicy,
     library_id: Option<&str>,
 ) -> AppResult<RunbookStore> {
     let Some(id) = library_id.filter(|s| !s.is_empty()) else {
         return Ok(personal.clone());
     };
-    let s = settings.store.get()?;
-    let p = policy::read_admin_policy();
-    resolve_libraries(&s, &p)
-        .into_iter()
-        .find(|m| m.info.id == id)
+    resolve_library_by_id(settings, policy, id)
         .map(|m| m.store)
         .ok_or_else(|| AppError::NotFound(id.to_string()))
 }
@@ -729,10 +777,10 @@ pub async fn list_runbooks(state: State<'_, AppState>, settings: State<'_, Setti
         let p = policy::read_admin_policy();
         let libs = resolve_libraries(&s, &p);
         let cmd = |id: &str| catalog.command(id);
-        let mut combined = personal.list(&cmd);
+        let mut combined = personal.list_with_policy(&cmd, &p);
         for lib in libs {
             if !lib.info.missing {
-                let mut part = lib.store.list(&cmd);
+                let mut part = lib.store.list_with_policy(&cmd, &p);
                 combined.runbooks.append(&mut part.runbooks);
                 combined.skipped.append(&mut part.skipped);
             }
@@ -750,9 +798,15 @@ pub async fn get_runbook(
     slug: String,
     library_id: Option<String>,
 ) -> AppResult<LoadedRunbook> {
-    let store = resolve_store(&state.runbooks, &settings, library_id.as_deref())?;
+    let personal = state.runbooks.clone();
+    let s = settings.store.get()?;
     let catalog = Arc::clone(&state.catalog);
-    blocking(move || store.get(&slug, &|id| catalog.command(id))).await
+    blocking(move || {
+        let p = policy::read_admin_policy();
+        let store = resolve_store_blocking(&personal, &s, &p, library_id.as_deref())?;
+        store.get_with_policy(&slug, &|id| catalog.command(id), &p)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -771,14 +825,26 @@ pub async fn save_runbook(
     expected_modified: u64,
     library_id: Option<String>,
 ) -> AppResult<LoadedRunbook> {
-    let store = resolve_store(&state.runbooks, &settings, library_id.as_deref())?;
+    let personal = state.runbooks.clone();
+    let s = settings.store.get()?;
     let catalog = Arc::clone(&state.catalog);
-    blocking(move || store.save(&slug, &text, expected_modified, &|id| catalog.command(id))).await
+    blocking(move || {
+        let p = policy::read_admin_policy();
+        let store = resolve_store_blocking(&personal, &s, &p, library_id.as_deref())?;
+        store.save(&slug, &text, expected_modified, &|id| catalog.command(id))
+    })
+    .await
 }
 
 /// Exports a runbook that already passed validation (it is loaded through the store first).
-fn export_loaded(store: &RunbookStore, catalog: &CatalogService, slug: &str, target: Target) -> AppResult<ExportPreview> {
-    let loaded = store.get(slug, &|id| catalog.command(id))?;
+fn export_loaded(
+    store: &RunbookStore,
+    catalog: &CatalogService,
+    slug: &str,
+    target: Target,
+    policy: &AdminPolicy,
+) -> AppResult<ExportPreview> {
+    let loaded = store.get_with_policy(slug, &|id| catalog.command(id), policy)?;
     export(&loaded.runbook, target).map_err(AppError::Invalid)
 }
 
@@ -790,9 +856,15 @@ pub async fn export_runbook(
     target: Target,
     library_id: Option<String>,
 ) -> AppResult<ExportPreview> {
-    let store = resolve_store(&state.runbooks, &settings, library_id.as_deref())?;
+    let personal = state.runbooks.clone();
+    let s = settings.store.get()?;
     let catalog = Arc::clone(&state.catalog);
-    blocking(move || export_loaded(&store, &catalog, &slug, target)).await
+    blocking(move || {
+        let p = policy::read_admin_policy();
+        let store = resolve_store_blocking(&personal, &s, &p, library_id.as_deref())?;
+        export_loaded(&store, &catalog, &slug, target, &p)
+    })
+    .await
 }
 
 fn target_label(target: Target) -> &'static str {
@@ -814,10 +886,13 @@ pub async fn save_export(
     target: Target,
     library_id: Option<String>,
 ) -> AppResult<Option<String>> {
-    let store = resolve_store(&state.runbooks, &settings, library_id.as_deref())?;
+    let personal = state.runbooks.clone();
+    let s = settings.store.get()?;
     let catalog = Arc::clone(&state.catalog);
     blocking(move || {
-        let preview = export_loaded(&store, &catalog, &slug, target)?;
+        let p = policy::read_admin_policy();
+        let store = resolve_store_blocking(&personal, &s, &p, library_id.as_deref())?;
+        let preview = export_loaded(&store, &catalog, &slug, target, &p)?;
         let ext = target.extension();
         let file_name = format!("{slug}.{ext}");
         let path = if crate::fake_mode() {
@@ -832,7 +907,7 @@ pub async fn save_export(
                 None => return Ok(None),
             }
         };
-        std::fs::write(&path, export_bytes(target, &preview.text))?;
+        crate::audit::write_atomic(&path, &export_bytes(target, &preview.text))?;
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
@@ -853,10 +928,13 @@ pub async fn import_runbook(app: AppHandle, state: State<'_, AppState>) -> AppRe
 }
 
 #[tauri::command]
-pub fn list_runbook_libraries(settings: State<'_, SettingsState>) -> AppResult<Vec<LibraryInfo>> {
+pub async fn list_runbook_libraries(settings: State<'_, SettingsState>) -> AppResult<Vec<LibraryInfo>> {
     let s = settings.store.get()?;
-    let p = policy::read_admin_policy();
-    Ok(resolve_libraries(&s, &p).into_iter().map(|m| m.info).collect())
+    blocking(move || {
+        let p = policy::read_admin_policy();
+        Ok(resolve_libraries(&s, &p).into_iter().map(|m| m.info).collect())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -872,25 +950,30 @@ pub async fn pick_runbook_library_folder(app: AppHandle) -> AppResult<Option<Str
 }
 
 #[tauri::command]
-pub fn add_runbook_library(
+pub async fn add_runbook_library(
+    state: State<'_, AppState>,
     settings: State<'_, SettingsState>,
     name: String,
     path: String,
     read_only: bool,
 ) -> AppResult<LibraryInfo> {
-    let added = settings.store.add_library(&name, &path, read_only)?;
-    let s = settings.store.get()?;
-    let p = policy::read_admin_policy();
-    resolve_libraries(&s, &p)
-        .into_iter()
-        .find(|m| m.info.id == added.id)
-        .map(|m| m.info)
-        .ok_or_else(|| AppError::Process("Added library couldn't be read back.".into()))
+    let store = Arc::clone(&settings.store);
+    let personal_dir = state.runbooks.dir().to_path_buf();
+    blocking(move || {
+        let p = policy::read_admin_policy();
+        let added = store.add_library(&name, &path, read_only, &p, &personal_dir)?;
+        let s = store.get()?;
+        resolve_library_by_id(&s, &p, &added.id)
+            .map(|m| m.info)
+            .ok_or_else(|| AppError::Process("Added library couldn't be read back.".into()))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn remove_runbook_library(settings: State<'_, SettingsState>, id: String) -> AppResult<()> {
-    settings.store.remove_library(&id)
+pub async fn remove_runbook_library(settings: State<'_, SettingsState>, id: String) -> AppResult<()> {
+    let store = Arc::clone(&settings.store);
+    blocking(move || store.remove_library(&id)).await
 }
 
 #[tauri::command]
@@ -900,12 +983,14 @@ pub async fn copy_runbook_to_personal(
     library_id: String,
     slug: String,
 ) -> AppResult<LoadedRunbook> {
-    let src = resolve_store(&state.runbooks, &settings, Some(&library_id))?;
     let dst = state.runbooks.clone();
+    let s = settings.store.get()?;
     let catalog = Arc::clone(&state.catalog);
     blocking(move || {
+        let p = policy::read_admin_policy();
+        let src = resolve_store_blocking(&dst, &s, &p, Some(&library_id))?;
         let cmd = |id: &str| catalog.command(id);
-        let loaded = src.get(&slug, &cmd)?;
+        let loaded = src.get_with_policy(&slug, &cmd, &p)?;
         dst.copy_yaml(&loaded.text, &cmd)
     })
     .await
@@ -914,13 +999,12 @@ pub async fn copy_runbook_to_personal(
 #[tauri::command]
 pub async fn refresh_runbook_library(settings: State<'_, SettingsState>, id: String) -> AppResult<String> {
     let s = settings.store.get()?;
-    let p = policy::read_admin_policy();
-    let lib = resolve_libraries(&s, &p)
-        .into_iter()
-        .find(|m| m.info.id == id)
-        .ok_or_else(|| AppError::NotFound(id))?;
-    let path = std::path::PathBuf::from(lib.info.path);
-    blocking(move || git_pull(&path)).await
+    blocking(move || {
+        let p = policy::read_admin_policy();
+        let lib = resolve_library_by_id(&s, &p, &id).ok_or_else(|| AppError::NotFound(id))?;
+        git_pull(&std::path::PathBuf::from(lib.info.path))
+    })
+    .await
 }
 
 // ---- Settings ----
@@ -930,7 +1014,7 @@ use crate::policy::{self, AdminPolicy, PolicySummary};
 use crate::settings::{update_config, AiSettings, Settings, SettingsPatch, SettingsStore, Theme};
 
 pub struct SettingsState {
-    pub store: SettingsStore,
+    pub store: Arc<SettingsStore>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -952,11 +1036,9 @@ pub struct SettingsView {
     pub ai_key_source: AiKeySource,
 }
 
-/// Never fails: an unreadable exe path only means this process can't update.
-fn view(settings: &Settings, policy: &AdminPolicy) -> SettingsView {
+fn view_with_key(settings: &Settings, policy: &AdminPolicy, key: AiKeyStatus) -> SettingsView {
     let config = update_config(settings, &policy.update);
     let resolved = crate::runner::shell::resolve_shell(settings.default_shell.as_deref(), vec![]);
-    let key = crate::ai::key_status();
     let mut ai = settings.ai.clone();
     if policy.ai_locked_off() {
         ai.enabled = false;
@@ -978,6 +1060,17 @@ fn view(settings: &Settings, policy: &AdminPolicy) -> SettingsView {
     }
 }
 
+/// Never fails: an unreadable exe path only means this process can't update.
+/// Skips OS keyring reads when policy locks AI off.
+fn view(settings: &Settings, policy: &AdminPolicy) -> SettingsView {
+    let key = if policy.ai_locked_off() {
+        AiKeyStatus { has_api_key: false, source: AiKeySource::None }
+    } else {
+        crate::ai::key_status()
+    };
+    view_with_key(settings, policy, key)
+}
+
 /// Sets the native title bar theme (System follows the OS). Errors are ignored: the theme is cosmetic.
 pub fn apply_window_theme(app: &AppHandle, theme: Theme) {
     use tauri::Manager;
@@ -991,8 +1084,9 @@ pub fn apply_window_theme(app: &AppHandle, theme: Theme) {
 }
 
 #[tauri::command]
-pub fn get_settings(settings: State<'_, SettingsState>) -> AppResult<SettingsView> {
-    Ok(view(&settings.store.get()?, &policy::read_admin_policy()))
+pub async fn get_settings(settings: State<'_, SettingsState>) -> AppResult<SettingsView> {
+    let store = Arc::clone(&settings.store);
+    blocking(move || Ok(view(&store.get()?, &policy::read_admin_policy()))).await
 }
 
 #[tauri::command]
@@ -1006,28 +1100,34 @@ pub fn command_block(command_id: Option<String>, argv: Vec<String>) -> Option<St
 }
 
 #[tauri::command]
-pub fn set_settings(
+pub async fn set_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: State<'_, SettingsState>,
     updates: State<'_, UpdateState>,
     patch: SettingsPatch,
 ) -> AppResult<SettingsView> {
-    let policy = policy::read_admin_policy();
-    let current = settings.store.get()?;
-    let before = update_config(&current, &policy.update).url;
-    let before_shell = current.default_shell.clone();
-    let shells = crate::runner::shell::available_shells();
-    let allowed: Vec<&str> = shells.iter().map(|s| s.id.as_str()).collect();
-    let updated = settings.store.update(patch, &policy, &allowed)?;
-    apply_window_theme(&app, updated.theme);
-    let result = view(&updated, &policy);
-    if before_shell != updated.default_shell {
+    let store = Arc::clone(&settings.store);
+    let (result, theme, shell_changed, before, after) = blocking(move || {
+        let policy = policy::read_admin_policy();
+        let current = store.get()?;
+        let before = update_config(&current, &policy.update).url;
+        let before_shell = current.default_shell.clone();
+        let shells = crate::runner::shell::available_shells();
+        let allowed: Vec<&str> = shells.iter().map(|s| s.id.as_str()).collect();
+        let updated = store.update(patch, &policy, &allowed)?;
+        let result = view(&updated, &policy);
+        let after = update_config(&updated, &policy.update).url;
+        let shell_changed = before_shell != updated.default_shell;
+        Ok((result, updated.theme, shell_changed, before, after))
+    })
+    .await?;
+    apply_window_theme(&app, theme);
+    if shell_changed {
         // Tell the terminal pane first so the restarter expects the exit without counting it as a crash.
         let _ = app.emit("shell://restarting", ShellRestarting { label: result.active_shell_label.clone() });
         let _ = state.runner.stop_shell();
     }
-    let after = update_config(&updated, &policy.update).url;
     if before != after {
         // An update found at the old address must never be offered or installed. The settings are
         // already saved, so a poisoned lock is logged rather than reported as a failed save.
@@ -1059,7 +1159,7 @@ pub async fn ai_suggest(
     prompt: String,
 ) -> AppResult<AiSuggestResult> {
     let cfg = settings.store.get()?.ai;
-    let policy = policy::read_admin_policy();
+    let policy = blocking(|| Ok(policy::read_admin_policy())).await?;
     let az_launcher = launcher_for(&state, Cli::Az).ok();
     let catalog = Arc::clone(&state.catalog);
     crate::ai::suggest(&cfg, &policy, &catalog, az_launcher, &prompt).await
@@ -1069,9 +1169,13 @@ pub async fn ai_suggest(
 pub async fn ai_test_connection(
     state: State<'_, AppState>,
     settings: State<'_, SettingsState>,
+    candidate: Option<AiSettings>,
 ) -> AppResult<AiTestResult> {
-    let cfg = settings.store.get()?.ai;
-    let policy = policy::read_admin_policy();
+    let cfg = match candidate {
+        Some(c) => c,
+        None => settings.store.get()?.ai,
+    };
+    let policy = blocking(|| Ok(policy::read_admin_policy())).await?;
     let az_launcher = launcher_for(&state, Cli::Az).ok();
     crate::ai::test_connection(&cfg, &policy, az_launcher).await
 }
@@ -1133,7 +1237,11 @@ mod tests {
 
     #[test]
     fn settings_view_serializes_available_shells_and_active_label() {
-        let v = view(&Settings::default(), &AdminPolicy::unset());
+        let v = view_with_key(
+            &Settings::default(),
+            &AdminPolicy::unset(),
+            AiKeyStatus { has_api_key: false, source: AiKeySource::None },
+        );
         let j = serde_json::to_value(&v).unwrap();
         assert!(j["availableShells"].is_array());
         assert!(j["activeShellLabel"].as_str().is_some_and(|s| !s.is_empty()));
@@ -1210,7 +1318,7 @@ mod tests {
     #[test]
     fn typed_name_must_match_exactly() {
         use crate::guardrails::Gate;
-        let g = Gate::TypeName { expected: "rg-x".into(), hint: "--resource-group".into() };
+        let g = Gate::TypeName { expected: "rg-x".into(), hint: "--resource-group".into(), policy_triggered: false, policy_reason: None };
         assert!(check_confirmation(&g, Some("rg-x")).is_ok());
         for wrong in [None, Some("RG-X"), Some("rg-x "), Some("")] {
             let err = check_confirmation(&g, wrong).unwrap_err().to_string();
@@ -1275,9 +1383,10 @@ mod tests {
         let svc = catalog(dir.path());
         let p = AdminPolicy::unset();
         let argv = v(&["az", "group", "delete", "--name", "rg-x"]);
-        assert_eq!(gate_with(&svc, &prod(), None, &p, Some("az group list"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+        let want = Gate::TypeName { expected: "rg-x".into(), hint: "--name".into(), policy_triggered: false, policy_reason: None };
+        assert_eq!(gate_with(&svc, &prod(), None, &p, Some("az group list"), &argv), want);
         // An id the catalog doesn't know falls back to the argv's own command.
-        assert_eq!(gate_with(&svc, &prod(), None, &p, Some("az nope"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+        assert_eq!(gate_with(&svc, &prod(), None, &p, Some("az nope"), &argv), want);
     }
 
     #[test]
@@ -1288,7 +1397,10 @@ mod tests {
         let p = AdminPolicy::unset();
         assert_eq!(svc.command("az keyvault secret show").map(|c| c.risk), Some(Risk::High), "overlay must apply");
         let argv = v(&["az", "keyvault", "secret", "show", "--vault-name", "kv", "--name", "s1"]);
-        assert_eq!(gate_with(&svc, &prod(), None, &p, None, &argv), Gate::TypeName { expected: "s1".into(), hint: "--name".into() });
+        assert_eq!(
+            gate_with(&svc, &prod(), None, &p, None, &argv),
+            Gate::TypeName { expected: "s1".into(), hint: "--name".into(), policy_triggered: false, policy_reason: None }
+        );
         // A low-risk command still runs without a gate.
         assert_eq!(gate_with(&svc, &prod(), None, &p, Some("az group list"), &v(&["az", "group", "list"])), Gate::None);
     }
@@ -1303,7 +1415,7 @@ mod tests {
             br#"{
                 "version": 1,
                 "blockedCommands": [{ "pattern": "az group list", "reason": "No listing." }],
-                "requireTypedConfirm": ["az keyvault secret show"],
+                "requireTypedConfirm": [{ "pattern": "az keyvault secret show", "reason": "Verify vault access." }],
                 "productionKubeContexts": ["aks-*-prod"]
             }"#,
         );
@@ -1312,9 +1424,17 @@ mod tests {
         assert_eq!(blocked, Gate::Blocked { reason: "No listing.".into() });
         assert_eq!(check_confirmation(&blocked, Some("Default")).unwrap_err().to_string(), "No listing.");
 
-        // requireTypedConfirm escalates even in non-PROD context.
+        // requireTypedConfirm escalates even in non-PROD context and carries policy_triggered + reason.
         let escalated = gate_with(&svc, &dev, None, &p, Some("az keyvault secret show"), &v(&["az", "keyvault", "secret", "show", "--name", "s1"]));
-        assert_eq!(escalated, Gate::TypeName { expected: "s1".into(), hint: "--name".into() });
+        assert_eq!(
+            escalated,
+            Gate::TypeName {
+                expected: "s1".into(),
+                hint: "--name".into(),
+                policy_triggered: true,
+                policy_reason: Some("Verify vault access.".into()),
+            }
+        );
 
         // Policy production kube context elevates a non-PROD Bridge context to TypeName for high-risk commands.
         let live_prod_kube = AppContext {
@@ -1324,7 +1444,10 @@ mod tests {
             policy_production: true,
         };
         let elevated = gate_with(&svc, &dev, Some(&live_prod_kube), &p, Some("az group delete"), &v(&["az", "group", "delete", "--name", "rg-1"]));
-        assert_eq!(elevated, Gate::TypeName { expected: "rg-1".into(), hint: "--name".into() });
+        assert_eq!(
+            elevated,
+            Gate::TypeName { expected: "rg-1".into(), hint: "--name".into(), policy_triggered: false, policy_reason: None }
+        );
     }
 
     #[test]

@@ -230,7 +230,20 @@ pub fn redact(argv: &[String], schema: Option<&CommandSchema>) -> Vec<String> {
 
 fn secret_pairs() -> Option<&'static regex::Regex> {
     static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"(?i)((?:password|secret|token|key|sig)=)[^&\s]+").ok()).as_ref()
+    RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)((?:api[-_]?key|authorization|password|secret|token|key|sig)"?\s*[:=]\s*"?)[^&\s",}]+"#).ok()
+    })
+    .as_ref()
+}
+
+fn bearer_tokens() -> Option<&'static regex::Regex> {
+    static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r#"(?i)(\bbearer\s+)[^\s"',}]+"#).ok()).as_ref()
+}
+
+fn url_userinfo() -> Option<&'static regex::Regex> {
+    static RE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(://)[^/\s@]+@").ok()).as_ref()
 }
 
 fn jwts() -> Option<&'static regex::Regex> {
@@ -238,29 +251,43 @@ fn jwts() -> Option<&'static regex::Regex> {
     RE.get_or_init(|| regex::Regex::new(r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){1,2}").ok()).as_ref()
 }
 
+/// Scrubs secret patterns from a single string while preserving its whitespace (used for
+/// defensive re-redaction of individual argv elements and context values in audit exports).
+pub fn scrub_secret_patterns(text: &str) -> String {
+    let mut out = text.to_string();
+    if let Some(re) = url_userinfo() {
+        out = re.replace_all(&out, format!("${{1}}{REDACTED}@")).into_owned();
+    }
+    if let Some(re) = bearer_tokens() {
+        out = re.replace_all(&out, format!("${{1}}{REDACTED}")).into_owned();
+    }
+    if let Some(re) = secret_pairs() {
+        out = re.replace_all(&out, format!("${{1}}{REDACTED}")).into_owned();
+    }
+    if let Some(re) = jwts() {
+        out = re.replace_all(&out, REDACTED).into_owned();
+    }
+    out
+}
+
 /// Free text from a CLI (an error line) with secret-looking values masked:
 /// - values after secret flags, by `redact`'s rules;
-/// - values after `password=`, `secret=`, `token=`, `key=` and `sig=`;
-/// - the token after "Bearer";
+/// - URL userinfo (`https://user:pass@host`);
+/// - values after `password=`, `secret=`, `token=`, `key=`, `sig=`, and `api-key:`;
+/// - the token after "Bearer" (including JSON-quoted forms);
 /// - anything shaped like a JWT.
 ///
 /// Whitespace collapses to single spaces.
 pub fn redact_text(text: &str) -> String {
     let words: Vec<String> = text.split_whitespace().map(String::from).collect();
     let after_bearer: Vec<bool> = std::iter::once(false).chain(words.iter().map(|w| w.eq_ignore_ascii_case("bearer"))).collect();
-    let mut joined = redact(&words, None)
+    let joined = redact(&words, None)
         .into_iter()
         .zip(after_bearer)
         .map(|(w, bearer)| if bearer { REDACTED.to_string() } else { w })
         .collect::<Vec<_>>()
         .join(" ");
-    if let Some(re) = secret_pairs() {
-        joined = re.replace_all(&joined, format!("${{1}}{REDACTED}")).into_owned();
-    }
-    if let Some(re) = jwts() {
-        joined = re.replace_all(&joined, REDACTED).into_owned();
-    }
-    joined
+    scrub_secret_patterns(&joined)
 }
 
 #[cfg(test)]

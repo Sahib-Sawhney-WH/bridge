@@ -82,9 +82,12 @@ fn like_terms(query: Option<&str>) -> Vec<String> {
         .unwrap_or("")
         .split_whitespace()
         .map(|t| {
-            // `argv_redacted` is JSON-encoded, so a literal `\` is stored as `\\`,
-            // and `LIKE ... ESCAPE '\'` needs each `\` doubled again.
-            let json_escaped = t.replace('\\', "\\\\");
+            // `argv_redacted` is JSON-encoded, so match JSON-escaped `\` and `"` inside strings,
+            // then escape `\`, `%`, `_` for `LIKE ... ESCAPE '\'`.
+            let json_escaped = serde_json::to_string(t)
+                .ok()
+                .and_then(|s| s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).map(String::from))
+                .unwrap_or_else(|| t.replace('\\', "\\\\").replace('"', "\\\""));
             let like_escaped = json_escaped.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
             format!("%{like_escaped}%")
         })
@@ -175,38 +178,62 @@ impl History {
     }
 
     async fn migrate(pool: SqlitePool) -> AppResult<Self> {
-        sqlx::query(
-            "CREATE TABLE IF NOT EXISTS history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts INTEGER NOT NULL,
-                cli TEXT NOT NULL,
-                command_id TEXT,
-                argv_redacted TEXT NOT NULL,
-                context TEXT NOT NULL,
-                exit_code INTEGER,
-                duration_ms INTEGER NOT NULL,
-                confirmation TEXT,
-                policy_blocked INTEGER NOT NULL DEFAULT 0
-            )",
-        )
-        .execute(&pool)
-        .await?;
-        let cols: Vec<String> = sqlx::query("PRAGMA table_info(history)")
-            .fetch_all(&pool)
-            .await?
-            .into_iter()
-            .filter_map(|r| r.try_get::<String, _>("name").ok())
-            .collect();
-        if !cols.iter().any(|c| c == "confirmation") {
-            sqlx::query("ALTER TABLE history ADD COLUMN confirmation TEXT").execute(&pool).await?;
+        let mut conn = pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let step: AppResult<()> = async {
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    cli TEXT NOT NULL,
+                    command_id TEXT,
+                    argv_redacted TEXT NOT NULL,
+                    context TEXT NOT NULL,
+                    exit_code INTEGER,
+                    duration_ms INTEGER NOT NULL,
+                    confirmation TEXT,
+                    policy_blocked INTEGER NOT NULL DEFAULT 0
+                )",
+            )
+            .execute(&mut *conn)
+            .await?;
+            let cols: Vec<String> = sqlx::query("PRAGMA table_info(history)")
+                .fetch_all(&mut *conn)
+                .await?
+                .into_iter()
+                .filter_map(|r| r.try_get::<String, _>("name").ok())
+                .collect();
+            if !cols.iter().any(|c| c.eq_ignore_ascii_case("confirmation")) {
+                if let Err(err) = sqlx::query("ALTER TABLE history ADD COLUMN confirmation TEXT").execute(&mut *conn).await {
+                    if !err.to_string().to_ascii_lowercase().contains("duplicate column name") {
+                        return Err(err.into());
+                    }
+                }
+            }
+            if !cols.iter().any(|c| c.eq_ignore_ascii_case("policy_blocked")) {
+                if let Err(err) = sqlx::query("ALTER TABLE history ADD COLUMN policy_blocked INTEGER NOT NULL DEFAULT 0")
+                    .execute(&mut *conn)
+                    .await
+                {
+                    if !err.to_string().to_ascii_lowercase().contains("duplicate column name") {
+                        return Err(err.into());
+                    }
+                }
+            }
+            sqlx::query("CREATE INDEX IF NOT EXISTS history_ts ON history (ts DESC)").execute(&mut *conn).await?;
+            Ok(())
         }
-        if !cols.iter().any(|c| c == "policy_blocked") {
-            sqlx::query("ALTER TABLE history ADD COLUMN policy_blocked INTEGER NOT NULL DEFAULT 0")
-                .execute(&pool)
-                .await?;
+        .await;
+        match step {
+            Ok(()) => {
+                sqlx::query("COMMIT").execute(&mut *conn).await?;
+                Ok(History { pool })
+            }
+            Err(err) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                Err(err)
+            }
         }
-        sqlx::query("CREATE INDEX IF NOT EXISTS history_ts ON history (ts DESC)").execute(&pool).await?;
-        Ok(History { pool })
     }
 
     pub async fn record(&self, e: NewEntry) -> AppResult<i64> {
@@ -243,12 +270,24 @@ impl History {
     /// Queries history with full audit filters, returning exact matching total, up to `max_rows`
     /// entries newest-first, and distinct known context names for filter pickers.
     pub async fn query_filtered(&self, filter: &HistoryFilter, max_rows: i64) -> AppResult<AuditQueryResult> {
+        self.query_filtered_opts(filter, max_rows, true).await
+    }
+
+    pub async fn query_filtered_opts(
+        &self,
+        filter: &HistoryFilter,
+        max_rows: i64,
+        include_contexts: bool,
+    ) -> AppResult<AuditQueryResult> {
+        let cap = max_rows.max(1);
         let terms = like_terms(filter.query.as_deref());
+        let mut tx = self.pool.begin().await?;
+
         let mut count_qb = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) AS cnt FROM history");
         push_filter_where(&mut count_qb, filter, &terms);
-        let total: i64 = count_qb.build().fetch_one(&self.pool).await?.try_get("cnt")?;
+        let total: i64 = count_qb.build().fetch_one(&mut *tx).await?.try_get("cnt")?;
 
-        let limit = filter.limit.unwrap_or(max_rows).clamp(1, max_rows);
+        let limit = filter.limit.unwrap_or(cap).clamp(1, cap);
         let mut rows_qb = QueryBuilder::<Sqlite>::new(
             "SELECT id, ts, cli, command_id, argv_redacted, context, exit_code, duration_ms, confirmation, policy_blocked FROM history",
         );
@@ -256,24 +295,29 @@ impl History {
         rows_qb.push(" ORDER BY ts DESC, id DESC LIMIT ").push_bind(limit);
         let entries = rows_qb
             .build()
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await?
             .into_iter()
             .map(row_to_entry)
             .collect::<AppResult<Vec<_>>>()?;
 
-        let contexts: Vec<String> = sqlx::query(
-            "SELECT DISTINCT json_extract(context, '$.contextName') AS name FROM history
-             WHERE json_extract(context, '$.contextName') IS NOT NULL
-               AND json_extract(context, '$.contextName') != ''
-             ORDER BY name COLLATE NOCASE ASC",
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .filter_map(|r| r.try_get::<String, _>("name").ok())
-        .collect();
+        let contexts: Vec<String> = if include_contexts {
+            sqlx::query(
+                "SELECT DISTINCT json_extract(context, '$.contextName') AS name FROM history
+                 WHERE json_extract(context, '$.contextName') IS NOT NULL
+                   AND json_extract(context, '$.contextName') != ''
+                 ORDER BY name COLLATE NOCASE ASC",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .filter_map(|r| r.try_get::<String, _>("name").ok())
+            .collect()
+        } else {
+            vec![]
+        };
 
+        tx.commit().await?;
         Ok(AuditQueryResult { total, entries, contexts })
     }
 }

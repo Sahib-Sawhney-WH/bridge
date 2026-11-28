@@ -4,8 +4,18 @@ use serde::Serialize;
 use crate::catalog::risk::risk_for_verb;
 use crate::catalog::schema::Risk;
 
-/// Flags whose value names the thing a command acts on, in priority order.
-const TARGET_FLAGS: [&str; 8] = ["--name", "-n", "--resource-group", "-g", "--environment", "-env", "-e", "--id"];
+/// Flag groups whose value names the thing a command acts on, in priority order.
+/// Equivalent aliases share one group so last-wins scanning works across e.g. `--name` and `-n`.
+const TARGET_FLAG_GROUPS: &[&[&str]] = &[
+    &["--name", "-n"],
+    &["--resource-group", "-g"],
+    &["--environment", "-env", "-e"],
+    &["--id"],
+];
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -13,7 +23,15 @@ pub enum Gate {
     None,
     Repeat,
     /// `hint` names where `expected` came from (a flag, or "context name"); it is what an error may show.
-    TypeName { expected: String, hint: String },
+    #[serde(rename_all = "camelCase")]
+    TypeName {
+        expected: String,
+        hint: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        policy_triggered: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        policy_reason: Option<String>,
+    },
     /// Blocked by organization policy (or a corrupt/unreadable policy file).
     Blocked { reason: String },
 }
@@ -21,8 +39,26 @@ pub enum Gate {
 /// Builds a `Gate::TypeName` for `argv`, using the highest-priority target flag or `context_name`.
 pub fn typed_confirm_gate(argv: &[String], context_name: &str) -> Gate {
     match target(argv) {
-        Some((flag, value)) => Gate::TypeName { expected: value, hint: flag },
-        None => Gate::TypeName { expected: context_name.to_string(), hint: "context name".into() },
+        Some((flag, value)) => Gate::TypeName { expected: value, hint: flag, policy_triggered: false, policy_reason: None },
+        None => Gate::TypeName {
+            expected: context_name.to_string(),
+            hint: "context name".into(),
+            policy_triggered: false,
+            policy_reason: None,
+        },
+    }
+}
+
+/// Builds a policy-escalated `Gate::TypeName` carrying the optional org policy reason.
+pub fn policy_typed_confirm_gate(argv: &[String], context_name: &str, reason: Option<String>) -> Gate {
+    match target(argv) {
+        Some((flag, value)) => Gate::TypeName { expected: value, hint: flag, policy_triggered: true, policy_reason: reason },
+        None => Gate::TypeName {
+            expected: context_name.to_string(),
+            hint: "context name".into(),
+            policy_triggered: true,
+            policy_reason: reason,
+        },
     }
 }
 
@@ -36,20 +72,26 @@ pub fn gate(risk: Risk, production: bool, argv: &[String], context_name: &str) -
     typed_confirm_gate(argv, context_name)
 }
 
-/// The last TARGET_FLAGS value present in argv for the highest-priority flag, as (flag, value).
-/// Handles `--flag value` and `--flag=value`; an empty `--flag=` counts as missing.
-/// Taking the last occurrence matches argparse/pflag last-wins semantics so a decoy flag cannot
-/// spoof the production confirmation target.
+/// The last target-flag value present in argv for the highest-priority flag group, as (flag, value).
+/// Handles `--flag value` and `--flag=value`; an empty `--flag=` counts as missing; stops at `--`.
+/// Taking the last occurrence across all aliases in a group matches argparse/pflag last-wins semantics
+/// so a decoy flag (e.g. `--name decoy -n real`) cannot spoof the confirmation target.
 fn target(argv: &[String]) -> Option<(String, String)> {
-    for flag in TARGET_FLAGS {
+    let end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    let slice = &argv[..end];
+    for group in TARGET_FLAG_GROUPS {
         let mut found: Option<(String, String)> = None;
-        for (i, arg) in argv.iter().enumerate() {
-            if arg == flag {
-                if let Some(v) = argv.get(i + 1).filter(|v| !v.is_empty() && (!v.starts_with('-') || v.len() == 1)) {
-                    found = Some((flag.to_string(), v.clone()));
+        for (i, arg) in slice.iter().enumerate() {
+            for &flag in *group {
+                if arg == flag {
+                    if let Some(v) = slice.get(i + 1).filter(|v| !v.is_empty() && (!v.starts_with('-') || v.len() == 1)) {
+                        found = Some((flag.to_string(), v.clone()));
+                    }
+                    break;
+                } else if let Some(v) = arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).filter(|v| !v.is_empty()) {
+                    found = Some((flag.to_string(), v.to_string()));
+                    break;
                 }
-            } else if let Some(v) = arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).filter(|v| !v.is_empty()) {
-                found = Some((flag.to_string(), v.to_string()));
             }
         }
         if found.is_some() {
@@ -107,37 +149,42 @@ pub fn path_is_clean(argv: &[String], known: impl Fn(&str) -> bool) -> bool {
 
     // Explore subsequences that skip flags (and optionally 1 following non-flag value token for
     // flags without `=`) to detect if any known catalog command extends past `flag_pos`.
+    // Fails closed (`return false`) if the exploration budget or branch cap is exhausted while
+    // non-flag tokens still remain after `flag_pos`.
     let mut states: Vec<(usize, String, usize, u8)> = vec![(1, first.clone(), 0, 0)];
-    let mut any_known = false;
     let mut budget = 64usize;
     while let Some((idx, id, words, branches)) = states.pop() {
-        if budget == 0 {
-            break;
-        }
-        budget -= 1;
         if idx >= argv.len() || words >= 6 {
             continue;
         }
+        if budget == 0 {
+            return false;
+        }
+        budget -= 1;
         let tok = &argv[idx];
         if tok.starts_with('-') {
             // Treat flag as boolean (skip 1 token).
             states.push((idx + 1, id.clone(), words, branches));
-            // Also treat flag as value-taking (skip 2 tokens) when it has no `=`, bounded to avoid blowup.
-            if !tok.contains('=') && branches < 4 && argv.get(idx + 1).is_some_and(|n| !n.starts_with('-')) {
-                states.push((idx + 2, id, words, branches + 1));
+            // Also treat flag as value-taking (skip 2 tokens) when it has no `=`.
+            if !tok.contains('=') && argv.get(idx + 1).is_some_and(|n| !n.starts_with('-')) {
+                if branches >= 4 {
+                    // Too many ambiguous value flags to rule out an interleaved subcommand; fail closed
+                    // only if there are remaining non-flag tokens after this flag+value pair.
+                    if argv.get(idx + 2..).is_some_and(|rest| rest.iter().any(|r| !r.starts_with('-'))) {
+                        return false;
+                    }
+                } else {
+                    states.push((idx + 2, id, words, branches + 1));
+                }
             }
             continue;
         }
         let next_id = format!("{id} {tok}");
-        if known(&next_id) {
-            any_known = true;
-            if idx > flag_pos {
-                return false;
-            }
+        if known(&next_id) && idx > flag_pos {
+            return false;
         }
         states.push((idx + 1, next_id, words + 1, branches));
     }
-    let _ = any_known;
     true
 }
 
@@ -196,6 +243,10 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
+    fn tn(expected: &str, hint: &str) -> Gate {
+        Gate::TypeName { expected: expected.into(), hint: hint.into(), policy_triggered: false, policy_reason: None }
+    }
+
     #[test]
     fn table() {
         let argv = v(&["az", "group", "delete", "--name", "rg-x"]);
@@ -204,24 +255,24 @@ mod tests {
         assert_eq!(gate(Risk::Medium, false, &argv, "C"), Gate::None);
         assert_eq!(gate(Risk::Medium, true, &argv, "C"), Gate::None);
         assert_eq!(gate(Risk::High, false, &argv, "C"), Gate::Repeat);
-        assert_eq!(gate(Risk::High, true, &argv, "C"), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+        assert_eq!(gate(Risk::High, true, &argv, "C"), tn("rg-x", "--name"));
     }
 
     #[test]
     fn expected_name_follows_flag_priority_and_forms() {
         let t = |a: &[&str]| gate(Risk::High, true, &v(a), "Contoso");
-        assert_eq!(t(&["az", "x", "delete", "-g", "rg", "-n", "vm1"]), Gate::TypeName { expected: "vm1".into(), hint: "-n".into() });
-        assert_eq!(t(&["az", "group", "delete", "--resource-group=rg-y"]), Gate::TypeName { expected: "rg-y".into(), hint: "--resource-group".into() });
-        assert_eq!(t(&["pac", "env", "delete", "-env", "https://c.crm.dynamics.com/"]), Gate::TypeName { expected: "https://c.crm.dynamics.com/".into(), hint: "-env".into() });
-        assert_eq!(t(&["az", "x", "delete", "--id", "/subs/1"]), Gate::TypeName { expected: "/subs/1".into(), hint: "--id".into() });
-        assert_eq!(t(&["az", "x", "purge", "--yes"]), Gate::TypeName { expected: "Contoso".into(), hint: "context name".into() });
+        assert_eq!(t(&["az", "x", "delete", "-g", "rg", "-n", "vm1"]), tn("vm1", "-n"));
+        assert_eq!(t(&["az", "group", "delete", "--resource-group=rg-y"]), tn("rg-y", "--resource-group"));
+        assert_eq!(t(&["pac", "env", "delete", "-env", "https://c.crm.dynamics.com/"]), tn("https://c.crm.dynamics.com/", "-env"));
+        assert_eq!(t(&["az", "x", "delete", "--id", "/subs/1"]), tn("/subs/1", "--id"));
+        assert_eq!(t(&["az", "x", "purge", "--yes"]), tn("Contoso", "context name"));
     }
 
     #[test]
     fn a_flag_without_a_value_is_skipped() {
         assert_eq!(
             gate(Risk::High, true, &v(&["az", "x", "delete", "--name", "--yes"]), "Contoso"),
-            Gate::TypeName { expected: "Contoso".into(), hint: "context name".into() }
+            tn("Contoso", "context name")
         );
     }
 
@@ -230,18 +281,18 @@ mod tests {
         // Otherwise `expected` would be "" and an empty confirmation would pass.
         assert_eq!(
             gate(Risk::High, true, &v(&["az", "x", "delete", "--name="]), "Contoso"),
-            Gate::TypeName { expected: "Contoso".into(), hint: "context name".into() }
+            tn("Contoso", "context name")
         );
         // The same hole through `--name ""` (an empty argv element).
         assert_eq!(
             gate(Risk::High, true, &v(&["az", "x", "delete", "--name", ""]), "Contoso"),
-            Gate::TypeName { expected: "Contoso".into(), hint: "context name".into() }
+            tn("Contoso", "context name")
         );
     }
 
     #[test]
     fn serializes_for_the_ui() {
-        let j = serde_json::to_value(Gate::TypeName { expected: "a".into(), hint: "--name".into() }).unwrap();
+        let j = serde_json::to_value(tn("a", "--name")).unwrap();
         assert_eq!(j, serde_json::json!({"kind": "typeName", "expected": "a", "hint": "--name"}));
         assert_eq!(serde_json::to_value(Gate::Repeat).unwrap(), serde_json::json!({"kind": "repeat"}));
     }
@@ -287,7 +338,7 @@ mod tests {
         let argv = v(&["az", "group", "--only-show-errors", "delete", "-n", "x"]);
         let risk = effective_risk(None, &argv, |_| None);
         assert_eq!(risk, Risk::High);
-        assert_eq!(gate(risk, true, &argv, "C"), Gate::TypeName { expected: "x".into(), hint: "-n".into() });
+        assert_eq!(gate(risk, true, &argv, "C"), tn("x", "-n"));
     }
 
     #[test]
@@ -316,7 +367,7 @@ mod tests {
 
         let down = v(&["azd", "down", "-e", "prod"]);
         assert_eq!(effective_risk(None, &down, |_| None), Risk::High);
-        assert_eq!(gate(Risk::High, true, &down, "Contoso"), Gate::TypeName { expected: "prod".into(), hint: "-e".into() });
+        assert_eq!(gate(Risk::High, true, &down, "Contoso"), tn("prod", "-e"));
     }
 
     #[test]
@@ -359,10 +410,19 @@ mod tests {
         assert_eq!(effective_risk(None, &v(&["kubectl", "replace", "--force=1", "-f", "pod.yaml"]), catalog), Risk::High);
         assert_eq!(effective_risk(None, &v(&["kubectl", "replace", "--force=t", "-f", "pod.yaml"]), catalog), Risk::High);
         assert_eq!(effective_risk(None, &v(&["kubectl", "replace", "--force=false", "-f", "pod.yaml"]), catalog), Risk::Medium);
-        // Duplicate target flags use last-wins so a decoy cannot spoof the confirmation target.
+        // Duplicate target flags (including across aliases `--name` / `-n`) use last-wins so a decoy cannot spoof the confirmation target.
         assert_eq!(
             gate(Risk::High, true, &v(&["az", "group", "delete", "--name", "decoy", "--name", "prod-rg"]), "C"),
-            Gate::TypeName { expected: "prod-rg".into(), hint: "--name".into() }
+            tn("prod-rg", "--name")
         );
+        assert_eq!(
+            gate(Risk::High, true, &v(&["az", "group", "delete", "--name", "decoy", "-n", "prod-rg"]), "C"),
+            tn("prod-rg", "-n")
+        );
+        // 5+ interleaved value flags before a subcommand must fail closed instead of exhausting branch budget and passing.
+        assert!(!path_is_clean(
+            &v(&["az", "keyvault", "-s", "1", "-s", "2", "-s", "3", "-s", "4", "-s", "5", "secret", "show"]),
+            known
+        ));
     }
 }

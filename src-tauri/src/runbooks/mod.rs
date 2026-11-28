@@ -302,6 +302,16 @@ pub fn parse_yaml(text: &str) -> Result<RunbookFile, String> {
     Ok(rb)
 }
 
+const WINDOWS_RESERVED_SLUGS: &[&str] = &[
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+fn is_windows_reserved_slug(s: &str) -> bool {
+    WINDOWS_RESERVED_SLUGS.contains(&s)
+}
+
 pub fn slugify(name: &str) -> String {
     let mut out = String::new();
     for c in name.to_lowercase().chars() {
@@ -315,17 +325,20 @@ pub fn slugify(name: &str) -> String {
     let out = out.trim_end_matches('-');
     if out.is_empty() {
         "runbook".to_string()
+    } else if is_windows_reserved_slug(out) {
+        format!("{out}-runbook")
     } else {
         out.to_string()
     }
 }
 
-/// `^[a-z0-9][a-z0-9-]{0,59}$`
+/// `^[a-z0-9][a-z0-9-]{0,59}$`, excluding Windows reserved DOS device names (`con`, `nul`, `com1`, etc.).
 pub fn valid_slug(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && s.len() <= 60
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !is_windows_reserved_slug(s)
 }
 
 /// A YAML single-quoted string scalar. Inputs are single-line (validated), so no escapes are needed.

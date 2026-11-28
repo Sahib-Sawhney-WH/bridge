@@ -141,3 +141,26 @@ test("adding to the open runbook fails when another runbook replaces it first", 
   expect(screen.queryByText(/^Added to/)).not.toBeInTheDocument();
   expect(m.save).toHaveBeenCalledTimes(1);
 });
+
+test("hides read-only library runbooks and passes libraryId for writable libraries", async () => {
+  m.list.mockResolvedValue({
+    runbooks: [
+      { slug: "ops", name: "Org Ops", stepCount: 1, hasHighRisk: false, libraryId: "policy:abc", libraryName: "Org", readOnly: true },
+      { slug: "ops", name: "Team Ops", stepCount: 1, hasHighRisk: false, libraryId: "user:1", libraryName: "Team", readOnly: false },
+    ],
+    skipped: [],
+  });
+  const libLoaded: LoadedRunbook = { ...loaded(TEXT, 5), slug: "ops", libraryId: "user:1", libraryName: "Team", readOnly: false };
+  m.get.mockResolvedValue(libLoaded);
+  m.save.mockResolvedValue({ ...libLoaded, modified: 6, runbook: file("Team Ops", 2) });
+  mount();
+  act(() => useRunbook.getState().startCapture(capture));
+
+  expect(await screen.findByRole("button", { name: /Team Ops/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Org Ops/ })).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: /Team Ops/ }));
+  expect(m.get).toHaveBeenCalledWith("ops", "user:1");
+  expect(m.save).toHaveBeenCalledWith("ops", expect.any(String), 5, "user:1");
+  expect(await screen.findByText("Added to Team Ops as step 2.")).toBeInTheDocument();
+});

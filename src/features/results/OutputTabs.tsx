@@ -28,7 +28,7 @@ export function OutputTabs() {
     return [...new Set([...(result.masked ?? []), ...later])];
   }, [result, source, open]);
   const onKeep =
-    result && source?.keepable && sameRunbook
+    result && source?.keepable && sameRunbook && !open?.readOnly
       ? (column: string) => requestKeep({ step: source.step, field: column, rows: result.rows.length, runId: result.runId })
       : undefined;
 

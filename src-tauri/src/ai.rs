@@ -31,7 +31,11 @@ const ENV_API_KEY: &str = "BRIDGE_AI_API_KEY";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CANDIDATES: usize = 20;
 const MAX_SUGGESTIONS: usize = 3;
+const MAX_RAW_SUGGESTIONS: usize = 20;
+const MAX_VALUES_PER_SUGGESTION: usize = 32;
+const MAX_VALUE_CHARS: usize = 2000;
 const MAX_PROMPT_CHARS: usize = 600;
+const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -115,17 +119,23 @@ pub fn set_api_key(key: &str) -> AppResult<AiKeyStatus> {
 }
 
 pub fn clear_api_key() -> AppResult<AiKeyStatus> {
-    if let Ok(entry) = keyring_entry() {
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(err) => {
-                return Err(AppError::Invalid(format!(
-                    "Couldn't remove the API key from the OS credential store: {err}"
-                )));
-            }
+    let entry = keyring_entry()?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(err) => {
+            return Err(AppError::Invalid(format!(
+                "Couldn't remove the API key from the OS credential store: {err}"
+            )));
         }
     }
     Ok(key_status())
+}
+
+fn is_safe_url_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.contains("..")
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn resolve_api_key() -> Option<String> {
@@ -142,7 +152,7 @@ fn resolve_api_key() -> Option<String> {
 // ---- Endpoint URL construction ----
 
 /// Builds the exact OpenAI Chat Completions URL for the configured provider, enforcing
-/// scheme/loopback rules and Admin Policy endpoint allowlists.
+/// scheme/loopback rules, safe URL mutation, and Admin Policy endpoint allowlists.
 pub fn build_chat_url(settings: &AiSettings, policy: &AdminPolicy) -> AppResult<Url> {
     let raw = settings
         .endpoint
@@ -150,14 +160,22 @@ pub fn build_chat_url(settings: &AiSettings, policy: &AdminPolicy) -> AppResult<
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::Invalid("Configure an AI endpoint in Settings first.".into()))?;
-    let base = validate_ai_endpoint(settings.provider, raw)?
+    let mut base = validate_ai_endpoint(settings.provider, raw)?
         .ok_or_else(|| AppError::Invalid("Configure an AI endpoint in Settings first.".into()))?;
     policy.check_ai_endpoint(&base)?;
 
+    let normalized_path = base.path().trim_end_matches('/').to_ascii_lowercase();
+    let already_completions = normalized_path.ends_with("/chat/completions");
+
     match settings.provider {
         AiProvider::AzureOpenAi => {
-            if base.path().to_ascii_lowercase().contains("/chat/completions") {
+            if already_completions {
                 return Ok(base);
+            }
+            if base.query().is_some() {
+                return Err(AppError::Invalid(
+                    "Remove query parameters from the base Azure OpenAI endpoint (use the API version field instead).".into(),
+                ));
             }
             let deployment = settings
                 .deployment
@@ -165,8 +183,10 @@ pub fn build_chat_url(settings: &AiSettings, policy: &AdminPolicy) -> AppResult<
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| AppError::Invalid("Enter an Azure OpenAI deployment name in Settings.".into()))?;
-            if deployment.contains('/') || deployment.contains('?') || deployment.contains('#') || deployment.contains("..") {
-                return Err(AppError::Invalid("Deployment name contains invalid characters.".into()));
+            if !is_safe_url_token(deployment) {
+                return Err(AppError::Invalid(
+                    "Deployment name may only contain letters, digits, hyphens, underscores, and dots.".into(),
+                ));
             }
             let api_version = settings
                 .api_version
@@ -174,25 +194,43 @@ pub fn build_chat_url(settings: &AiSettings, policy: &AdminPolicy) -> AppResult<
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(DEFAULT_AZURE_API_VERSION);
-            let trimmed = raw.trim_end_matches('/');
-            let full = format!("{trimmed}/openai/deployments/{deployment}/chat/completions?api-version={api_version}");
-            full.parse::<Url>()
-                .map_err(|_| AppError::Invalid("Couldn't build the Azure OpenAI request address.".into()))
+            if !is_safe_url_token(api_version) {
+                return Err(AppError::Invalid(
+                    "API version may only contain letters, digits, hyphens, underscores, and dots.".into(),
+                ));
+            }
+            {
+                let mut segs = base
+                    .path_segments_mut()
+                    .map_err(|_| AppError::Invalid("Couldn't build the Azure OpenAI request address.".into()))?;
+                segs.pop_if_empty();
+                segs.extend(["openai", "deployments", deployment, "chat", "completions"]);
+            }
+            base.query_pairs_mut().clear().append_pair("api-version", api_version);
+            policy.check_ai_endpoint(&base)?;
+            Ok(base)
         }
         AiProvider::Local | AiProvider::OpenAiCompatible => {
-            let path = base.path().trim_end_matches('/');
-            if path.to_ascii_lowercase().ends_with("/chat/completions") {
+            if already_completions {
                 return Ok(base);
             }
-            let trimmed = raw.trim_end_matches('/');
-            let suffix = if path.to_ascii_lowercase().ends_with("/v1") {
-                "/chat/completions"
-            } else {
-                "/v1/chat/completions"
-            };
-            format!("{trimmed}{suffix}")
-                .parse::<Url>()
-                .map_err(|_| AppError::Invalid("Couldn't build the AI request address.".into()))
+            if base.query().is_some() {
+                return Err(AppError::Invalid("Remove query parameters from the base AI endpoint.".into()));
+            }
+            let ends_v1 = normalized_path.ends_with("/v1");
+            {
+                let mut segs = base
+                    .path_segments_mut()
+                    .map_err(|_| AppError::Invalid("Couldn't build the AI request address.".into()))?;
+                segs.pop_if_empty();
+                if ends_v1 {
+                    segs.extend(["chat", "completions"]);
+                } else {
+                    segs.extend(["v1", "chat", "completions"]);
+                }
+            }
+            policy.check_ai_endpoint(&base)?;
+            Ok(base)
         }
     }
 }
@@ -216,6 +254,14 @@ fn tokenize(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Defense-in-depth secret check: combines schema `secret: true` with `redact::is_secret_flag`
+/// across both canonical name and aliases so unflagged password/token flags are never sent or pre-filled.
+fn is_secret_param(cmd: &CommandSchema, p: &ParamSchema) -> bool {
+    p.secret == Some(true)
+        || crate::redact::is_secret_flag(&p.name, &cmd.path)
+        || p.aliases.iter().any(|a| crate::redact::is_secret_flag(a, &cmd.path))
 }
 
 fn score_command(cmd: &CommandSchema, tokens: &[String]) -> u32 {
@@ -247,7 +293,7 @@ fn score_command(cmd: &CommandSchema, tokens: &[String]) -> u32 {
             score += 2;
         }
         if cmd.params.iter().any(|p| {
-            p.secret != Some(true)
+            !is_secret_param(cmd, p)
                 && (p.name.to_ascii_lowercase().contains(tok.as_str())
                     || p.help.to_ascii_lowercase().contains(tok.as_str()))
         }) {
@@ -281,7 +327,7 @@ pub fn candidates_payload(candidates: &[CommandSchema]) -> serde_json::Value {
             let params: Vec<serde_json::Value> = c
                 .params
                 .iter()
-                .filter(|p| p.secret != Some(true))
+                .filter(|p| !is_secret_param(c, p))
                 .take(24)
                 .map(|p| {
                     let mut obj = serde_json::Map::new();
@@ -398,6 +444,17 @@ fn find_param<'a>(cmd: &'a CommandSchema, key: &str) -> Option<&'a ParamSchema> 
     None
 }
 
+fn clean_scalar(s: &str, allow_newlines: bool) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty() || t.chars().count() > MAX_VALUE_CHARS {
+        return None;
+    }
+    let bad = t.chars().any(|c| {
+        c == '\0' || (c.is_control() && !(allow_newlines && matches!(c, '\n' | '\r' | '\t')))
+    });
+    (!bad).then(|| t.to_string())
+}
+
 fn validate_value(param: &ParamSchema, raw: &serde_json::Value) -> Option<serde_json::Value> {
     match param.kind {
         ParamType::Bool => raw.as_bool().map(serde_json::Value::Bool),
@@ -412,13 +469,10 @@ fn validate_value(param: &ParamSchema, raw: &serde_json::Value) -> Option<serde_
         }
         ParamType::Enum => {
             let text = match raw {
-                serde_json::Value::String(s) => s.trim().to_string(),
+                serde_json::Value::String(s) => clean_scalar(s, false)?,
                 serde_json::Value::Number(n) => n.to_string(),
                 _ => return None,
             };
-            if text.is_empty() {
-                return None;
-            }
             if let Some(choices) = &param.choices {
                 if !choices.is_empty() {
                     return choices
@@ -430,25 +484,35 @@ fn validate_value(param: &ParamSchema, raw: &serde_json::Value) -> Option<serde_
             }
             Some(serde_json::Value::String(text))
         }
-        ParamType::List => match raw {
-            serde_json::Value::String(s) => {
-                let t = s.trim();
-                (!t.is_empty()).then(|| serde_json::Value::String(t.to_string()))
-            }
-            serde_json::Value::Array(arr) => {
-                let parts: Vec<String> = arr
+        ParamType::List => {
+            // `argv.ts` splits list values on whitespace into separate argv tokens; reject any
+            // token starting with `-` so a prompt-injected model cannot smuggle unvalidated flags.
+            let tokens: Vec<String> = match raw {
+                serde_json::Value::String(s) => clean_scalar(s, false)?
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect(),
+                serde_json::Value::Array(arr) => arr
                     .iter()
-                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
-                    .collect();
-                (!parts.is_empty()).then(|| serde_json::Value::String(parts.join(" ")))
+                    .filter_map(|v| v.as_str().and_then(|s| clean_scalar(s, false)))
+                    .flat_map(|s| s.split_whitespace().map(String::from).collect::<Vec<_>>())
+                    .collect(),
+                _ => return None,
+            };
+            if tokens.is_empty() || tokens.iter().any(|t| t.starts_with('-')) {
+                return None;
             }
-            _ => None,
-        },
-        ParamType::String | ParamType::Json | ParamType::File => raw
+            let joined = tokens.join(" ");
+            (joined.chars().count() <= MAX_VALUE_CHARS).then_some(serde_json::Value::String(joined))
+        }
+        ParamType::Json => raw
             .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| serde_json::Value::String(s.to_string())),
+            .and_then(|s| clean_scalar(s, true))
+            .map(serde_json::Value::String),
+        ParamType::String | ParamType::File => raw
+            .as_str()
+            .and_then(|s| clean_scalar(s, false))
+            .map(serde_json::Value::String),
     }
 }
 
@@ -461,9 +525,9 @@ pub fn validate_suggestions(
 ) -> Vec<AiSuggestion> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for item in raw {
+    for item in raw.into_iter().take(MAX_RAW_SUGGESTIONS) {
         let id = item.command_id.trim();
-        if id.is_empty() || !seen.insert(id.to_string()) {
+        if id.is_empty() || !seen.insert(id.to_ascii_lowercase()) {
             continue;
         }
         let Some(cmd) = catalog.command(id) else {
@@ -474,13 +538,13 @@ pub fn validate_suggestions(
         let mut pairs: Vec<(String, serde_json::Value)> = item.values.into_iter().collect();
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
 
-        for (k, v) in pairs {
+        for (k, v) in pairs.into_iter().take(MAX_VALUES_PER_SUGGESTION) {
             let Some(param) = find_param(&cmd, &k) else {
                 dropped_flags += 1;
                 continue;
             };
             // Secret parameters are ALWAYS stripped — AI can never pre-fill a password, token, or key.
-            if param.secret == Some(true) {
+            if is_secret_param(&cmd, param) {
                 continue;
             }
             if let Some(valid) = validate_value(param, &v) {
@@ -566,11 +630,14 @@ async fn resolve_auth(settings: &AiSettings, az_launcher: Option<Launcher>) -> A
     match settings.provider {
         AiProvider::Local => Ok(AuthHeader::None),
         AiProvider::OpenAiCompatible => {
-            let key = resolve_api_key().ok_or_else(|| {
-                AppError::Invalid(format!(
-                    "Save an API key in Settings or set {ENV_API_KEY} before using this provider."
-                ))
-            })?;
+            let key = tokio::task::spawn_blocking(resolve_api_key)
+                .await
+                .map_err(|err| AppError::Process(err.to_string()))?
+                .ok_or_else(|| {
+                    AppError::Invalid(format!(
+                        "Save an API key in Settings or set {ENV_API_KEY} before using this provider."
+                    ))
+                })?;
             Ok(AuthHeader::Bearer(key))
         }
         AiProvider::AzureOpenAi => match settings.azure_auth {
@@ -581,11 +648,14 @@ async fn resolve_auth(settings: &AiSettings, az_launcher: Option<Launcher>) -> A
                 Ok(AuthHeader::Bearer(token))
             }
             AzureAuthMode::ApiKey => {
-                let key = resolve_api_key().ok_or_else(|| {
-                    AppError::Invalid(format!(
-                        "Save an API key in Settings or set {ENV_API_KEY}, or switch Azure auth to Entra ID."
-                    ))
-                })?;
+                let key = tokio::task::spawn_blocking(resolve_api_key)
+                    .await
+                    .map_err(|err| AppError::Process(err.to_string()))?
+                    .ok_or_else(|| {
+                        AppError::Invalid(format!(
+                            "Save an API key in Settings or set {ENV_API_KEY}, or switch Azure auth to Entra ID."
+                        ))
+                    })?;
                 Ok(AuthHeader::AzureApiKey(key))
             }
         },
@@ -610,19 +680,76 @@ struct ChatMessage {
     content: Option<String>,
 }
 
-fn http_client() -> AppResult<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|err| AppError::Process(format!("Couldn't initialize HTTP client: {err}")))
+fn http_client(is_local: bool) -> AppResult<&'static reqwest::Client> {
+    use std::sync::OnceLock;
+    if is_local {
+        static LOCAL: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+        LOCAL
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .timeout(REQUEST_TIMEOUT)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .no_proxy()
+                    .build()
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(|err| AppError::Process(format!("Couldn't initialize HTTP client: {err}")))
+    } else {
+        static CLOUD: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+        CLOUD
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .timeout(REQUEST_TIMEOUT)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .https_only(true)
+                    .build()
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(|err| AppError::Process(format!("Couldn't initialize HTTP client: {err}")))
+    }
+}
+
+fn scrub_secret(text: &str, secret: Option<&str>) -> String {
+    let mut s = redact_text(text);
+    if let Some(tok) = secret.filter(|t| !t.is_empty()) {
+        s = s.replace(tok, crate::redact::REDACTED);
+    }
+    s
+}
+
+async fn read_bounded_text(mut resp: reqwest::Response) -> AppResult<String> {
+    if let Some(len) = resp.content_length() {
+        if len > MAX_RESPONSE_BYTES as u64 {
+            return Err(AppError::Process("AI endpoint response was too large.".into()));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|err| AppError::Process(format!("Couldn't read AI endpoint response: {}", redact_text(&err.to_string()))))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(AppError::Process("AI endpoint response was too large.".into()));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 async fn post_chat(
     url: Url,
     auth: AuthHeader,
     body: serde_json::Value,
+    is_local: bool,
 ) -> AppResult<String> {
-    let client = http_client()?;
+    let client = http_client(is_local)?;
+    let secret_val = match &auth {
+        AuthHeader::None => None,
+        AuthHeader::Bearer(t) | AuthHeader::AzureApiKey(t) => Some(t.clone()),
+    };
     let mut req = client.post(url).json(&body);
     req = match auth {
         AuthHeader::None => req,
@@ -633,13 +760,21 @@ async fn post_chat(
         if err.is_timeout() {
             AppError::Process("AI request timed out after 30 seconds.".into())
         } else {
-            AppError::Process(format!("Couldn't reach the AI endpoint: {}", redact_text(&err.to_string())))
+            AppError::Process(format!(
+                "Couldn't reach the AI endpoint: {}",
+                scrub_secret(&err.to_string(), secret_val.as_deref())
+            ))
         }
     })?;
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    if status.is_redirection() {
+        return Err(AppError::Process(
+            "AI endpoint redirected the request. Redirects are disabled for security — configure the final endpoint URL directly.".into(),
+        ));
+    }
+    let text = read_bounded_text(resp).await?;
     if !status.is_success() {
-        let snippet: String = redact_text(text.trim()).chars().take(200).collect();
+        let snippet: String = scrub_secret(text.trim(), secret_val.as_deref()).chars().take(200).collect();
         return Err(AppError::Process(if snippet.is_empty() {
             format!("AI endpoint returned HTTP {}.", status.as_u16())
         } else {
@@ -720,13 +855,15 @@ pub async fn suggest(
             note: Some("No CLI commands are loaded in the catalog yet.".into()),
         });
     }
+    let is_local = settings.provider == AiProvider::Local;
+    let outbound_prompt = if is_local { prompt.clone() } else { redact_text(&prompt) };
     let candidates = select_candidates(&all, &prompt, MAX_CANDIDATES);
-    let messages = build_messages(&prompt, &candidates);
-    let json_mode = settings.provider != AiProvider::Local;
+    let messages = build_messages(&outbound_prompt, &candidates);
+    let json_mode = !is_local;
     let body = request_body(settings, messages, 600, json_mode)?;
     let auth = resolve_auth(settings, az_launcher).await?;
 
-    let content = post_chat(url, auth, body).await?;
+    let content = post_chat(url, auth, body, is_local).await?;
     let raw = parse_model_json(&content)?;
     let total_raw = raw.len();
     let suggestions = validate_suggestions(raw, catalog, policy);
@@ -760,7 +897,8 @@ pub async fn test_connection(
     ]);
     let body = request_body(settings, messages, 16, false)?;
     let auth = resolve_auth(settings, az_launcher).await?;
-    post_chat(url, auth, body).await?;
+    let is_local = settings.provider == AiProvider::Local;
+    post_chat(url, auth, body, is_local).await?;
     Ok(AiTestResult {
         ok: true,
         message: "Connection succeeded.".into(),
@@ -1089,17 +1227,107 @@ mod tests {
 
         let (base1, req1) = spawn_mock_server(ok_body.clone()).await;
         let url1: Url = format!("{base1}/openai/deployments/gpt4o/chat/completions?api-version=2024-10-21").parse().unwrap();
-        let out1 = post_chat(url1, AuthHeader::AzureApiKey("az-key-123".into()), serde_json::json!({})).await.unwrap();
+        let out1 = post_chat(url1, AuthHeader::AzureApiKey("az-key-123".into()), serde_json::json!({}), true).await.unwrap();
         assert_eq!(out1, "OK");
         let raw1 = req1.await.unwrap();
         assert!(raw1.to_ascii_lowercase().contains("api-key: az-key-123"), "{raw1}");
 
         let (base2, req2) = spawn_mock_server(ok_body).await;
         let url2: Url = format!("{base2}/v1/chat/completions").parse().unwrap();
-        let out2 = post_chat(url2, AuthHeader::Bearer("bearer-tok-999".into()), serde_json::json!({})).await.unwrap();
+        let out2 = post_chat(url2, AuthHeader::Bearer("bearer-tok-999".into()), serde_json::json!({}), true).await.unwrap();
         assert_eq!(out2, "OK");
         let raw2 = req2.await.unwrap();
         assert!(raw2.to_ascii_lowercase().contains("authorization: bearer bearer-tok-999"), "{raw2}");
+    }
+
+    #[tokio::test]
+    async fn post_chat_rejects_redirects_and_oversized_bodies() {
+        // 302 redirect must be refused without following or leaking headers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let url: Url = format!("http://127.0.0.1:{}/v1/chat/completions", addr.port()).parse().unwrap();
+        let err = post_chat(url, AuthHeader::AzureApiKey("az-secret-999".into()), serde_json::json!({}), true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Redirects are disabled"), "{err}");
+
+        // Oversized response body (> MAX_RESPONSE_BYTES) must be rejected.
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener2.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let big_len = MAX_RESPONSE_BYTES + 1024;
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {big_len}\r\nConnection: close\r\n\r\n");
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let url2: Url = format!("http://127.0.0.1:{}/v1/chat/completions", addr2.port()).parse().unwrap();
+        let err2 = post_chat(url2, AuthHeader::None, serde_json::json!({}), true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err2.contains("too large"), "{err2}");
+    }
+
+    #[test]
+    fn list_flag_smuggling_and_url_userinfo_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let list_cmd = cmd(
+            "az group list",
+            Cli::Az,
+            "List groups",
+            Risk::Low,
+            vec![
+                param("--tags", &[], ParamType::List, None, false),
+                // Unflagged `--password` without `secret: true` must still be stripped via is_secret_flag.
+                param("--password", &[], ParamType::String, None, false),
+            ],
+        );
+        let svc = CatalogService::new(
+            vec![Arc::new(StaticAdapter { cli: Cli::Az, commands: vec![list_cmd] })],
+            dir.path().to_path_buf(),
+            None,
+            None,
+        );
+        svc.refresh(&|_| {});
+
+        let raw = parse_model_json(
+            r#"{"suggestions":[{"commandId":"az group list","explanation":"x","values":{"--tags":"env=dev --yes","--password":"leaked"}}]}"#,
+        )
+        .unwrap();
+        let out = validate_suggestions(raw, &svc, &AdminPolicy::unset());
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].values.contains_key("--tags"), "flag smuggling via list must be rejected");
+        assert!(!out[0].values.contains_key("--password"), "heuristic secret flag must be stripped even without secret:true");
+
+        let bad_creds = AiSettings {
+            enabled: true,
+            provider: AiProvider::OpenAiCompatible,
+            endpoint: Some("https://user:pass@api.example.com/v1".into()),
+            model: Some("gpt-4o".into()),
+            ..Default::default()
+        };
+        assert!(build_chat_url(&bad_creds, &AdminPolicy::unset()).is_err());
+
+        let bad_deploy = AiSettings {
+            enabled: true,
+            provider: AiProvider::AzureOpenAi,
+            endpoint: Some("https://contoso.openai.azure.com".into()),
+            deployment: Some(r"gpt4\..\..\evil".into()),
+            ..Default::default()
+        };
+        assert!(build_chat_url(&bad_deploy, &AdminPolicy::unset()).is_err());
     }
 
     #[tokio::test]

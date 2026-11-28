@@ -185,18 +185,32 @@ impl AdminPolicy {
                 "AI assist is disabled by your organization's policy.".into(),
             ));
         }
+        if has_url_credentials_or_fragment(endpoint) {
+            return Err(crate::error::AppError::Invalid(
+                "AI endpoint addresses cannot contain credentials or fragments.".into(),
+            ));
+        }
         if !self.allowed_ai_endpoints.is_empty() {
             let Some(actual) = normalized_origin(endpoint) else {
                 return Err(crate::error::AppError::PolicyBlocked(
                     "That AI endpoint isn't allowed by your organization's policy.".into(),
                 ));
             };
+            let actual_path = endpoint.path().trim_end_matches('/');
             let allowed = self.allowed_ai_endpoints.iter().any(|entry| {
-                entry
-                    .parse::<Url>()
-                    .ok()
-                    .and_then(|u| normalized_origin(&u))
-                    .is_some_and(|o| o == actual)
+                let Ok(allowed_url) = entry.parse::<Url>() else { return false };
+                if normalized_origin(&allowed_url).as_deref() != Some(actual.as_str()) {
+                    return false;
+                }
+                let allowed_path = allowed_url.path().trim_end_matches('/');
+                if allowed_path.is_empty() {
+                    true
+                } else {
+                    actual_path == allowed_path
+                        || actual_path
+                            .strip_prefix(allowed_path)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                }
             });
             if !allowed {
                 return Err(crate::error::AppError::PolicyBlocked(
@@ -208,9 +222,26 @@ impl AdminPolicy {
     }
 }
 
-/// Normalizes a URL's origin (`scheme://host[:port]`) for policy allowlist matching.
+/// True when `host` is a loopback address (`localhost`, `127.0.0.0/8`, or `::1`).
+pub fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let bare = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
+    bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// True when a URL carries embedded credentials (`user:pass@`) or a `#fragment`.
+pub fn has_url_credentials_or_fragment(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
+}
+
+/// Normalizes an HTTP/HTTPS URL's origin (`scheme://host[:port]`) for policy allowlist matching.
 fn normalized_origin(url: &Url) -> Option<String> {
     let scheme = url.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
     let host = url.host_str()?.to_ascii_lowercase();
     let port = url.port_or_known_default();
     let omit_port = (scheme == "https" && port == Some(443)) || (scheme == "http" && port == Some(80));
@@ -220,8 +251,10 @@ fn normalized_origin(url: &Url) -> Option<String> {
     }
 }
 
-/// Prefix match (case-insensitive per token) against both the catalog `command_id` and `argv`'s
-/// leading non-flag path tokens.
+/// Matches a rule prefix (case-insensitive per token) against `command_id` and `argv`.
+/// Handles interleaved flags (boolean and flag+value) so inserting e.g. `--force` or
+/// `--context prod` before a subcommand or positional resource type cannot bypass a policy rule.
+/// Also handles `kubectl` `TYPE/NAME` slash syntax (e.g. `namespace/prod` matches `namespace`).
 fn matches_rule(rule_tokens: &[String], command_id: Option<&str>, argv: &[String]) -> bool {
     if rule_tokens.is_empty() {
         return false;
@@ -232,13 +265,65 @@ fn matches_rule(rule_tokens: &[String], command_id: Option<&str>, argv: &[String
             return true;
         }
     }
-    let argv_tokens: Vec<&str> = argv
-        .iter()
-        .enumerate()
-        .take_while(|(i, a)| *i == 0 || !a.starts_with('-'))
-        .map(|(_, a)| a.as_str())
-        .collect();
-    starts_with_ci(&argv_tokens, rule_tokens)
+    let Some(first) = argv.first() else {
+        return false;
+    };
+    if !first.eq_ignore_ascii_case(&rule_tokens[0]) {
+        return false;
+    }
+    if rule_tokens.len() == 1 {
+        return true;
+    }
+    let is_kubectl = rule_tokens[0].eq_ignore_ascii_case("kubectl");
+    // Bounded DFS over argv[1..]: match rule_tokens[1..] while skipping flags (1 token for boolean
+    // flags, or 2 tokens for flags without `=`). Fails closed if exploration budget runs out.
+    let mut stack: Vec<(usize, usize, u8)> = vec![(1, 1, 0)];
+    let mut budget = 128usize;
+    while let Some((arg_idx, rule_idx, branches)) = stack.pop() {
+        if rule_idx >= rule_tokens.len() {
+            return true;
+        }
+        if arg_idx >= argv.len() {
+            continue;
+        }
+        if budget == 0 {
+            return true;
+        }
+        budget -= 1;
+        let tok = &argv[arg_idx];
+        if tok == "--" {
+            // Remaining args are positional; check straight prefix without skipping flags.
+            let rest: Vec<&str> = argv[arg_idx + 1..].iter().map(String::as_str).collect();
+            if rest.len() >= rule_tokens.len() - rule_idx
+                && rest
+                    .iter()
+                    .zip(rule_tokens[rule_idx..].iter())
+                    .all(|(c, p)| token_matches(c, p, is_kubectl))
+            {
+                return true;
+            }
+            continue;
+        }
+        if tok.starts_with('-') {
+            stack.push((arg_idx + 1, rule_idx, branches));
+            if !tok.contains('=') && argv.get(arg_idx + 1).is_some_and(|n| !n.starts_with('-')) {
+                if branches >= 6 {
+                    return true;
+                }
+                stack.push((arg_idx + 2, rule_idx, branches + 1));
+            }
+            continue;
+        }
+        if token_matches(tok, &rule_tokens[rule_idx], is_kubectl) {
+            stack.push((arg_idx + 1, rule_idx + 1, branches));
+        }
+    }
+    false
+}
+
+fn token_matches(candidate: &str, rule: &str, is_kubectl: bool) -> bool {
+    candidate.eq_ignore_ascii_case(rule)
+        || (is_kubectl && candidate.split('/').next().is_some_and(|head| head.eq_ignore_ascii_case(rule)))
 }
 
 fn starts_with_ci(candidate: &[&str], prefix: &[String]) -> bool {
@@ -275,11 +360,17 @@ pub fn glob_match_ci(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-/// A missing value is `Unset`. A present value must be an https URL with a host, otherwise updates are off.
+/// A missing value is `Unset`. A present value must be an https URL with a host and no credentials, otherwise updates are off.
 pub fn parse_policy(raw: Option<String>) -> UpdatePolicy {
     let Some(raw) = raw else { return UpdatePolicy::Unset };
     match raw.trim().parse::<Url>() {
-        Ok(url) if url.scheme() == "https" && url.host_str().is_some_and(|h| !h.is_empty()) => UpdatePolicy::UpdateUrl(url),
+        Ok(url)
+            if url.scheme() == "https"
+                && url.host_str().is_some_and(|h| !h.is_empty())
+                && !has_url_credentials_or_fragment(&url) =>
+        {
+            UpdatePolicy::UpdateUrl(url)
+        }
         _ => UpdatePolicy::UpdatesOff,
     }
 }
@@ -331,13 +422,18 @@ fn parse_string_list(val: &serde_json::Value) -> Result<Vec<String>, &'static st
 
 fn parse_allowed_endpoints(val: &serde_json::Value) -> Result<Vec<String>, &'static str> {
     let list = parse_string_list(val)?;
+    if list.is_empty() {
+        return Err("allowedAiEndpoints cannot be empty (use allowAi: false to disable AI)");
+    }
     for raw in &list {
         let url = raw.parse::<Url>().map_err(|_| "invalid endpoint URL")?;
+        if has_url_credentials_or_fragment(&url) {
+            return Err("allowedAiEndpoints entries cannot contain credentials or fragments");
+        }
         let host = url.host_str().unwrap_or("");
-        let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1");
         let ok = match url.scheme() {
             "https" => !host.is_empty(),
-            "http" => is_loopback,
+            "http" => is_loopback_host(host),
             _ => false,
         };
         if !ok {
@@ -365,6 +461,8 @@ fn parse_libraries(val: &serde_json::Value) -> Result<Vec<PolicyLibrary>, &'stat
 /// Parses a structured JSON policy document. Malformed JSON, non-object roots, unsupported
 /// versions, or invalid rule fields fail closed (`AdminPolicy::corrupt`).
 pub fn parse_policy_json(bytes: &[u8]) -> AdminPolicy {
+    // Windows PowerShell 5.1 and Notepad frequently save UTF-8 JSON with a BOM.
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return AdminPolicy::corrupt("policy file is not a JSON object");
     };
@@ -475,8 +573,15 @@ pub fn read_policy_file(path: &Path) -> UpdatePolicy {
 fn default_policy_file_path() -> PathBuf {
     #[cfg(windows)]
     {
-        let base = std::env::var_os("ProgramData")
-            .filter(|v| !v.is_empty())
+        // Never read %ProgramData% from the process environment: an unprivileged user can override it
+        // to bypass organization policy. Read the machine-wide HKLM ProfileList setting instead.
+        use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+        let base = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList")
+            .ok()
+            .and_then(|k| k.get_value::<String, _>("ProgramData").ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.contains('%'))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
         base.join("Bridge").join("policy.json")
@@ -797,6 +902,22 @@ mod tests {
         let corrupt = AdminPolicy::corrupt("bad json");
         assert!(corrupt.ai_locked_off());
         assert!(matches!(corrupt.check_ai_endpoint(&azure), Err(crate::error::AppError::PolicyBlocked(_))));
+
+        // UTF-8 BOM parses cleanly; empty allowedAiEndpoints fails closed; interleaved flags & kubectl TYPE/NAME match.
+        let with_bom = [
+            &[0xEF, 0xBB, 0xBF][..],
+            br#"{"version":1,"blockedCommands":["kubectl delete namespace"],"allowedAiEndpoints":["https://gw.corp.com/team-a"]}"#,
+        ]
+        .concat();
+        let bp = parse_policy_json(&with_bom);
+        assert!(bp.corrupt.is_none());
+        assert!(bp.blocked_reason(None, &["kubectl".into(), "delete".into(), "--force".into(), "namespace".into(), "prod".into()]).is_some());
+        assert!(bp.blocked_reason(None, &["kubectl".into(), "delete".into(), "namespace/prod".into()]).is_some());
+        assert!(bp.check_ai_endpoint(&"https://gw.corp.com/team-a/v1/chat/completions".parse().unwrap()).is_ok());
+        assert!(bp.check_ai_endpoint(&"https://gw.corp.com/team-b/v1/chat/completions".parse().unwrap()).is_err());
+
+        let empty_allowlist = parse_policy_json(br#"{"version":1,"allowedAiEndpoints":[]}"#);
+        assert!(empty_allowlist.corrupt.is_some());
     }
 
     #[cfg(windows)]

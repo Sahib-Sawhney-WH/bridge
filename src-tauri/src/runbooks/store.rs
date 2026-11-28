@@ -85,15 +85,23 @@ fn modified_ms(path: &Path) -> AppResult<u64> {
     Ok(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
 }
 
-/// Parses, validates and inspects `text`. The first refusal wins.
-fn check(text: &str, command: Command) -> AppResult<(RunbookFile, Vec<StepInfo>, Vec<String>)> {
+/// Parses, validates and inspects `text` under `policy`. The first refusal wins.
+fn check_with_policy(
+    text: &str,
+    command: Command,
+    policy: &crate::policy::AdminPolicy,
+) -> AppResult<(RunbookFile, Vec<StepInfo>, Vec<String>)> {
     if text.len() > MAX_BYTES {
         return Err(invalid(TOO_BIG));
     }
     let rb = parse_yaml(text).map_err(invalid)?;
-    let policy = crate::policy::read_admin_policy();
-    let (steps, warnings) = inspect_with_policy(&rb, command, &policy).map_err(invalid)?;
+    let (steps, warnings) = inspect_with_policy(&rb, command, policy).map_err(invalid)?;
     Ok((rb, steps, warnings))
+}
+
+fn check(text: &str, command: Command) -> AppResult<(RunbookFile, Vec<StepInfo>, Vec<String>)> {
+    let policy = crate::policy::read_admin_policy();
+    check_with_policy(text, command, &policy)
 }
 
 impl RunbookStore {
@@ -103,6 +111,10 @@ impl RunbookStore {
 
     pub fn for_library(dir: PathBuf, id: String, name: String, read_only: bool) -> Self {
         RunbookStore { dir, library_id: Some(id), library_name: Some(name), read_only }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -125,17 +137,35 @@ impl RunbookStore {
         Ok(self.dir.join(format!("{slug}.yaml")))
     }
 
-    fn free_slug(&self, name: &str) -> String {
+    /// Creates a brand-new runbook file exclusively (`create_new(true)`), advancing `-2`, `-3`, ...
+    /// on collision so concurrent creates/copies can never silently overwrite each other.
+    fn write_exclusive(&self, name: &str, bytes: &[u8]) -> AppResult<String> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.dir)?;
         let base = slugify(name);
         let mut slug = base.clone();
-        let mut n = 2;
-        while self.dir.join(format!("{slug}.yaml")).exists() {
+        let mut n = 2usize;
+        loop {
+            let target = self.dir.join(format!("{slug}.yaml"));
+            // Skip broken symlinks as well as existing files.
+            if std::fs::symlink_metadata(&target).is_err() {
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+                    Ok(mut file) => {
+                        if let Err(err) = file.write_all(bytes) {
+                            let _ = std::fs::remove_file(&target);
+                            return Err(err.into());
+                        }
+                        return Ok(slug);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
             let suffix = format!("-{n}");
             let keep = base.chars().take(60 - suffix.len()).collect::<String>();
             slug = format!("{}{suffix}", keep.trim_end_matches('-'));
             n += 1;
         }
-        slug
     }
 
     /// Writes a unique temp file, then renames it over the target (which replaces an existing file).
@@ -150,8 +180,14 @@ impl RunbookStore {
         Ok(result?)
     }
 
-    fn loaded(&self, slug: &str, text: String, command: Command) -> AppResult<LoadedRunbook> {
-        let (runbook, steps, warnings) = check(&text, command)?;
+    fn loaded_with_policy(
+        &self,
+        slug: &str,
+        text: String,
+        command: Command,
+        policy: &crate::policy::AdminPolicy,
+    ) -> AppResult<LoadedRunbook> {
+        let (runbook, steps, warnings) = check_with_policy(&text, command, policy)?;
         let modified = modified_ms(&self.dir.join(format!("{slug}.yaml")))?;
         Ok(LoadedRunbook {
             slug: slug.to_string(),
@@ -167,6 +203,11 @@ impl RunbookStore {
     }
 
     pub fn list(&self, command: Command) -> RunbookList {
+        let policy = crate::policy::read_admin_policy();
+        self.list_with_policy(command, &policy)
+    }
+
+    pub fn list_with_policy(&self, command: Command, policy: &crate::policy::AdminPolicy) -> RunbookList {
         let mut runbooks = Vec::new();
         let mut skipped = Vec::new();
         let entries = std::fs::read_dir(&self.dir).map(|e| e.flatten().collect::<Vec<_>>()).unwrap_or_default();
@@ -178,7 +219,7 @@ impl RunbookStore {
         files.sort();
         for file in files {
             let slug = file.strip_suffix(".yaml").unwrap_or(&file);
-            match self.get(slug, command) {
+            match self.get_with_policy(slug, command, policy) {
                 Ok(l) => runbooks.push(RunbookSummary {
                     slug: l.slug,
                     name: l.runbook.name.clone(),
@@ -201,13 +242,32 @@ impl RunbookStore {
     }
 
     pub fn get(&self, slug: &str, command: Command) -> AppResult<LoadedRunbook> {
+        let policy = crate::policy::read_admin_policy();
+        self.get_with_policy(slug, command, &policy)
+    }
+
+    pub fn get_with_policy(
+        &self,
+        slug: &str,
+        command: Command,
+        policy: &crate::policy::AdminPolicy,
+    ) -> AppResult<LoadedRunbook> {
         let path = self.path(slug)?;
+        // Check symlink_metadata + containment before following symlinks or reading target metadata.
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound(slug.to_string())),
+            Err(e) => return Err(e.into()),
+        }
+        self.verify_contained(&path)?;
         let meta = match std::fs::metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound(slug.to_string())),
             Err(e) => return Err(e.into()),
         };
-        self.verify_contained(&path)?;
+        if !meta.is_file() {
+            return Err(invalid("That runbook isn't a regular file."));
+        }
         if usize::try_from(meta.len()).map_or(true, |n| n > MAX_BYTES) {
             return Err(invalid(TOO_BIG));
         }
@@ -217,7 +277,7 @@ impl RunbookStore {
             Err(e) => return Err(e.into()),
         };
         let text = String::from_utf8(bytes).map_err(|_| invalid("This file isn't text."))?;
-        self.loaded(slug, text, command)
+        self.loaded_with_policy(slug, text, command, policy)
     }
 
     pub fn create(&self, name: &str, command: Command) -> AppResult<LoadedRunbook> {
@@ -229,8 +289,7 @@ impl RunbookStore {
         let text = format!("name: {}\nsteps: []\n", yaml_str(name));
         // Validate the serialized YAML before touching disk so create() never leaves an unreadable file behind.
         let (runbook, steps, warnings) = check(&text, command)?;
-        let slug = self.free_slug(name);
-        self.write_atomic(&slug, text.as_bytes())?;
+        let slug = self.write_exclusive(name, text.as_bytes())?;
         let modified = modified_ms(&self.dir.join(format!("{slug}.yaml")))?;
         Ok(LoadedRunbook {
             slug,
@@ -251,12 +310,17 @@ impl RunbookStore {
         }
         let path = self.path(slug)?;
         let (runbook, steps, warnings) = check(text, command)?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound(slug.to_string())),
+            Err(e) => return Err(e.into()),
+        }
+        self.verify_contained(&path)?;
         let current = match modified_ms(&path) {
             Ok(m) => m,
             Err(AppError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound(slug.to_string())),
             Err(e) => return Err(e),
         };
-        self.verify_contained(&path)?;
         if current != expected_modified {
             return Err(invalid(STALE));
         }
@@ -280,8 +344,7 @@ impl RunbookStore {
             return Err(invalid(READ_ONLY_MSG));
         }
         let (runbook, steps, warnings) = check(text, command)?;
-        let slug = self.free_slug(&runbook.name);
-        self.write_atomic(&slug, text.as_bytes())?;
+        let slug = self.write_exclusive(&runbook.name, text.as_bytes())?;
         let modified = modified_ms(&self.dir.join(format!("{slug}.yaml")))?;
         Ok(LoadedRunbook {
             slug,
@@ -297,6 +360,9 @@ impl RunbookStore {
     }
 
     pub fn import_file(&self, path: &Path, command: Command) -> AppResult<LoadedRunbook> {
+        if self.read_only {
+            return Err(invalid(READ_ONLY_MSG));
+        }
         if usize::try_from(std::fs::metadata(path)?.len()).map_or(true, |n| n > MAX_BYTES) {
             return Err(invalid(TOO_BIG));
         }

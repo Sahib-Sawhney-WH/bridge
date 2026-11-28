@@ -81,6 +81,8 @@ export function Palette() {
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<AiSuggestResult | null>(null);
   const aiSeq = useRef(0);
+  const refreshSeq = useRef(0);
+  const aiPanelRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -88,7 +90,7 @@ export function Palette() {
   const settings = useQuery({
     queryKey: SETTINGS_KEY,
     queryFn: ipc.getSettings ? ipc.getSettings : skipToken,
-    staleTime: Infinity,
+    staleTime: 0,
     enabled: open,
   });
   const aiEnabled = Boolean(settings.data?.ai?.enabled && !settings.data?.aiLockedOff);
@@ -106,7 +108,21 @@ export function Palette() {
 
   const items: Item[] = useMemo(() => {
     if (mode === "history") return (history.data ?? []).map((entry) => ({ kind: "history", entry }));
-    if (mode === "runbooks") return searchRunbooks(runbookList.data?.runbooks ?? [], query).map((entry) => ({ kind: "runbook", entry }));
+    if (mode === "runbooks") {
+      const matched = searchRunbooks(runbookList.data?.runbooks ?? [], query);
+      // Keep library groups contiguous even during fuzzy search so headers never repeat.
+      const order: string[] = [];
+      const groups = new Map<string, RunbookSummary[]>();
+      for (const entry of matched) {
+        const k = entry.libraryId ?? "";
+        if (!groups.has(k)) {
+          order.push(k);
+          groups.set(k, []);
+        }
+        groups.get(k)!.push(entry);
+      }
+      return order.flatMap((k) => (groups.get(k) ?? []).map((entry) => ({ kind: "runbook" as const, entry })));
+    }
     const found = query.trim() ? groupByCli(search(targets, query)) : recentCommands(history.data ?? [], index.data ?? [], 6);
     const commands: Item[] = found.map((entry) => ({ kind: "command", entry }));
     // After the commands, so Enter on a query like "set" still opens the command.
@@ -116,7 +132,10 @@ export function Palette() {
   const clampedActive = items.length ? Math.min(active, items.length - 1) : 0;
 
   useEffect(() => setActive(0), [query, mode]);
-  useEffect(() => setFooterError(null), [mode, open]);
+  useEffect(() => {
+    refreshSeq.current += 1;
+    setFooterError(null);
+  }, [mode, open]);
   useEffect(() => {
     aiSeq.current += 1;
     setAiLoading(false);
@@ -221,6 +240,14 @@ export function Palette() {
       e.preventDefault();
       if (mode === "history") capture(items[clampedActive]);
     } else if (e.key === "ArrowDown") {
+      if (aiEnabled && mode === "commands" && aiResult && aiResult.suggestions.length > 0) {
+        const firstCard = aiPanelRef.current?.querySelector<HTMLButtonElement>("[data-ai-card]");
+        if (firstCard) {
+          e.preventDefault();
+          firstCard.focus();
+          return;
+        }
+      }
       e.preventDefault();
       setActive((a) => Math.max(0, Math.min(a + 1, items.length - 1)));
     } else if (e.key === "ArrowUp") {
@@ -230,23 +257,36 @@ export function Palette() {
       e.preventDefault();
       void choose(items[clampedActive]);
     } else if (e.key === "Tab" && !e.shiftKey) {
+      if (aiEnabled && mode === "commands" && aiResult && aiResult.suggestions.length > 0) {
+        const firstCard = aiPanelRef.current?.querySelector<HTMLButtonElement>("[data-ai-card]");
+        if (firstCard) {
+          e.preventDefault();
+          e.stopPropagation();
+          firstCard.focus();
+          return;
+        }
+      }
       e.preventDefault();
+      e.stopPropagation();
       setMode(nextMode);
     }
   };
 
   const libraries = runbookList.data?.libraries ?? [];
   const hasLibraries = libraries.length > 0;
+  const gitLibraries = libraries.filter((l) => l.isGitRepo && !l.missing);
 
   const refreshLibrary = async (id: string) => {
     if (refreshingLib) return;
+    const seq = ++refreshSeq.current;
     setRefreshingLib(id);
     setFooterError(null);
     try {
       await ipc.refreshRunbookLibrary(id);
       void queryClient.invalidateQueries({ queryKey: RUNBOOKS_KEY });
+      void queryClient.invalidateQueries({ queryKey: ["runbookLibraries"] });
     } catch (e) {
-      setFooterError(errorText(e, "Couldn't refresh that library."));
+      if (seq === refreshSeq.current) setFooterError(errorText(e, "Couldn't refresh that library."));
     } finally {
       setRefreshingLib(null);
     }
@@ -295,7 +335,15 @@ export function Palette() {
               placeholder={mode === "history" ? "Search what you've run" : mode === "runbooks" ? "Search runbooks" : "What do you want to do?"}
               aria-label={mode === "history" ? "Search history" : mode === "runbooks" ? "Search runbooks" : "Search commands"}
               aria-controls="palette-results"
-              aria-keyshortcuts={mode === "history" ? "Alt+Enter" : mode === "runbooks" ? `${aria}+O` : undefined}
+              aria-keyshortcuts={
+                mode === "history"
+                  ? "Alt+Enter"
+                  : mode === "runbooks"
+                    ? `${aria}+O`
+                    : aiEnabled
+                      ? "Shift+Enter"
+                      : undefined
+              }
               aria-activedescendant={items.length ? `palette-item-${clampedActive}` : undefined}
               className="h-12 flex-1 bg-transparent text-[14px] text-fg outline-none placeholder:text-faint"
             />
@@ -330,7 +378,7 @@ export function Palette() {
             </div>
           </div>
           {aiEnabled && mode === "commands" && (aiLoading || aiError || aiResult) && (
-            <section aria-label="AI suggestions" className="border-b border-line bg-bg/60 px-4 py-2.5">
+            <section ref={aiPanelRef} aria-label="AI suggestions" className="border-b border-line bg-bg/60 px-4 py-2.5">
               <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-faint">
                 <span className="flex items-center gap-1.5">
                   <Sparkle size={12} weight="regular" aria-hidden />
@@ -343,11 +391,21 @@ export function Palette() {
                     setAiLoading(false);
                     setAiError(null);
                     setAiResult(null);
+                    inputRef.current?.focus();
                   }}
                   className="rounded-ctl px-1.5 py-0.5 text-[11px] text-muted hover:bg-raised hover:text-fg"
                 >
                   Dismiss
                 </button>
+              </div>
+              <div aria-live="polite" className="sr-only">
+                {aiLoading
+                  ? "Looking up matching catalog commands."
+                  : aiResult
+                    ? aiResult.suggestions.length > 0
+                      ? `${aiResult.suggestions.length} AI ${aiResult.suggestions.length === 1 ? "suggestion" : "suggestions"} ready. Press Down arrow or Tab to select.`
+                      : (aiResult.note ?? "No AI suggestions.")
+                    : ""}
               </div>
               {aiLoading && <p className="text-[12px] text-muted">Looking up matching catalog commands…</p>}
               {aiError && (
@@ -360,28 +418,40 @@ export function Palette() {
               )}
               {aiResult && aiResult.suggestions.length > 0 && (
                 <div className="grid gap-1.5">
-                  {aiResult.suggestions.map((s) => {
+                  {aiResult.suggestions.map((s, idx) => {
                     const entries = Object.entries(s.values);
                     return (
                       <button
                         key={s.commandId}
                         type="button"
+                        data-ai-card={idx}
+                        onKeyDown={(e) => {
+                          const cards = Array.from(
+                            aiPanelRef.current?.querySelectorAll<HTMLButtonElement>("[data-ai-card]") ?? [],
+                          );
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            cards[idx + 1]?.focus();
+                          } else if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            if (idx === 0) inputRef.current?.focus();
+                            else cards[idx - 1]?.focus();
+                          }
+                        }}
                         onClick={() => void pickSuggestion(s)}
-                        className="grid gap-1 rounded-ctl border border-line-strong bg-raised px-3 py-2 text-left hover:border-accent"
+                        className="grid gap-1 rounded-ctl border border-line-strong bg-raised px-3 py-2 text-left hover:border-accent focus:border-accent"
                       >
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-[12px] font-medium text-fg">{s.commandId}</span>
                           <RiskTag risk={s.risk} />
                           {s.blockedReason && (
-                            <span
-                              title={s.blockedReason}
-                              className="rounded-ctl bg-danger px-1.5 py-0.5 text-[11px] font-medium text-on-danger"
-                            >
+                            <span className="rounded-ctl bg-danger px-1.5 py-0.5 text-[11px] font-medium text-on-danger">
                               Blocked by policy
                             </span>
                           )}
                         </div>
                         <p className="text-[12px] text-muted">{s.explanation}</p>
+                        {s.blockedReason && <p className="text-[11px] text-danger">{s.blockedReason}</p>}
                         {entries.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-0.5">
                             {entries.map(([k, v]) => (
@@ -403,7 +473,23 @@ export function Palette() {
               )}
             </section>
           )}
-          <div className="px-4 pt-3 pb-1 text-[12px] text-faint">{heading}</div>
+          <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-1 text-[12px] text-faint">
+            <span>{heading}</span>
+            {mode === "runbooks" &&
+              gitLibraries.map((lib) => (
+                <button
+                  key={lib.id}
+                  type="button"
+                  disabled={refreshingLib !== null}
+                  aria-label={`Refresh ${lib.name}`}
+                  onClick={() => void refreshLibrary(lib.id)}
+                  className="ml-auto flex items-center gap-1 rounded-ctl border border-line px-1.5 py-0.5 text-[11px] text-muted hover:bg-bg hover:text-fg disabled:opacity-45"
+                >
+                  <ArrowsClockwise size={12} weight="regular" aria-hidden />
+                  {refreshingLib === lib.id ? `Refreshing ${lib.name}…` : `Refresh ${lib.name}`}
+                </button>
+              ))}
+          </div>
           <ul id="palette-results" ref={listRef} role="listbox" aria-label={heading} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
             {items.length === 0 && <li role="presentation" className="px-2 py-6 text-center text-muted">{empty}</li>}
             {items.map((item, i) => {
@@ -424,30 +510,14 @@ export function Palette() {
                 hasLibraries &&
                 item.kind === "runbook" &&
                 (prev?.kind !== "runbook" || (prev.entry.libraryId ?? "") !== (item.entry.libraryId ?? ""));
-              const libMeta =
-                showLibGroup && item.kind === "runbook" && item.entry.libraryId
-                  ? libraries.find((l) => l.id === item.entry.libraryId)
-                  : undefined;
               return (
                 <Fragment key={key}>
                 {showGroup && item.kind === "command" && (
                   <li role="presentation" className="px-3 pt-2 pb-1 text-[12px] text-faint">{CLI_LABELS[item.entry.cli]}</li>
                 )}
                 {showLibGroup && item.kind === "runbook" && (
-                  <li role="presentation" className="flex items-center gap-2 px-3 pt-2 pb-1 text-[12px] text-faint">
-                    <span>{item.entry.libraryName ?? "Personal"}</span>
-                    {libMeta?.isGitRepo && (
-                      <button
-                        type="button"
-                        disabled={refreshingLib !== null}
-                        aria-label={`Refresh ${libMeta.name}`}
-                        onClick={() => void refreshLibrary(libMeta.id)}
-                        className="ml-auto flex items-center gap-1 rounded-ctl px-1.5 py-0.5 text-[11px] text-muted hover:bg-bg hover:text-fg disabled:opacity-45"
-                      >
-                        <ArrowsClockwise size={12} weight="regular" aria-hidden />
-                        {refreshingLib === libMeta.id ? "Refreshing…" : "Refresh"}
-                      </button>
-                    )}
+                  <li role="presentation" className="px-3 pt-2 pb-1 text-[12px] text-faint">
+                    {item.entry.libraryName ?? "Personal"}
                   </li>
                 )}
                 <li
@@ -473,6 +543,11 @@ export function Palette() {
                       </span>
                       {item.entry.readOnly && (
                         <span className="shrink-0 rounded-ctl border border-line-strong px-1.5 py-0.5 text-[11px] text-faint">Read-only</span>
+                      )}
+                      {item.entry.hasBlocked && (
+                        <span className="shrink-0 rounded-ctl bg-danger px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-on-danger">
+                          Blocked
+                        </span>
                       )}
                       {item.entry.hasHighRisk && <RiskTag risk="high" />}
                       <span className="shrink-0 text-[12px] text-faint">{item.entry.stepCount === 1 ? "1 step" : `${item.entry.stepCount} steps`}</span>
@@ -591,6 +666,7 @@ export function Palette() {
                 {footerError}
               </span>
             )}
+            {aiEnabled && mode === "commands" && <span className="shrink-0">Shift+Enter asks AI</span>}
             <span className="ml-auto shrink-0">Tab switches to {nextMode(mode)}</span>
           </footer>
           {(statuses.data ?? []).filter((s) => CORE_CLIS.includes(s.cli) && s.state === "missing").map((s) => {

@@ -290,10 +290,22 @@ test("AI assist is off by default, configures providers and API key in keychain,
   expect(await screen.findByText("Saved in OS credential store")).toBeInTheDocument();
   expect(keyInput).toHaveValue("");
 
-  // Test connection saves settings and calls aiTestConnection.
+  // Test connection tests the candidate config without persisting enabled: true first.
+  mocked.setSettings.mockClear();
   await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
-  expect(mocked.aiTestConnection).toHaveBeenCalled();
+  expect(mocked.aiTestConnection).toHaveBeenCalledWith(
+    expect.objectContaining({ provider: "openaiCompatible", endpoint: "https://api.example.com/v1", model: "gpt-4o-mini" }),
+  );
+  expect(mocked.setSettings).not.toHaveBeenCalled();
   expect(await screen.findByText("Connection succeeded.")).toBeInTheDocument();
+
+  // Save AI settings persists the config; Clear removes the keychain key.
+  await userEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+  expect(mocked.setSettings).toHaveBeenCalledWith(
+    expect.objectContaining({ ai: expect.objectContaining({ enabled: true, provider: "openaiCompatible" }) }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+  expect(mocked.aiClearApiKey).toHaveBeenCalled();
   unmount();
 
   // When policy locks AI off, the enable toggle is hidden behind the locked banner.

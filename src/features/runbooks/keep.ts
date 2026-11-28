@@ -109,9 +109,13 @@ export function maskedColumns(secretFields: string[], columns: string[]): string
   return columns.filter((c) => secretFields.some((f) => overlaps(c, f)));
 }
 
-/** True while the open runbook still has the step this result came from: same file, and the step at that index has the same argv. */
-export function sourceMatches(open: { slug: string; runbook: RunbookFile } | null, source: { slug: string; step: number; argv: string[] }): boolean {
-  return argvEqual(open?.slug === source.slug ? open.runbook.steps[source.step]?.argv : undefined, source.argv);
+/** True while the open runbook still has the step this result came from: same file & library, and the step at that index has the same argv. */
+export function sourceMatches(
+  open: { slug: string; libraryId?: string; runbook: RunbookFile } | null,
+  source: { slug: string; libraryId?: string; step: number; argv: string[] },
+): boolean {
+  const sameFile = open !== null && open.slug === source.slug && (open.libraryId ?? "") === (source.libraryId ?? "");
+  return argvEqual(sameFile ? open.runbook.steps[source.step]?.argv : undefined, source.argv);
 }
 
 export function argvEqual(a: string[] | undefined, b: string[]): boolean {

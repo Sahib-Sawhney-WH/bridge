@@ -11,7 +11,7 @@ import { stepBuilt, substitute } from "./placeholders";
 import { HIGH_RISK_TEXT, POLICY_BLOCKED_TEXT, RunAllDialog } from "./RunAllDialog";
 import { loopDisplays, runStep, stopRunAll } from "./run";
 import { listItems } from "./keep";
-import { type ItemResult, type LoopState, type StepStatus, useRunbook } from "./store";
+import { errorText, type ItemResult, type LoopState, type StepStatus, useRunbook } from "./store";
 import { itemCount, VariablePanel } from "./VariablePanel";
 import { deleteStep, literalText, moveStep, removeKeep, renameStep, setStopOnFailure, variableCandidates } from "./yamlEdit";
 
@@ -44,7 +44,7 @@ export function RunbookView() {
   // and lock every per-step control meanwhile, so a stale index can't edit or run the wrong step.
   const pending = useRef(false);
   const [moving, setMoving] = useState(false);
-  const slug = open?.slug;
+  const openKey = open ? `${open.libraryId ?? ""}\0${open.slug}` : null;
   const runAllActive = runAllState !== null && runAllState.message === null;
 
   // The repeat window closes on its own after 5 seconds. CommandForm isn't mounted while the runbook shows.
@@ -69,8 +69,8 @@ export function RunbookView() {
 
   // A newly opened runbook takes focus, so Esc and Tab work from the start.
   useEffect(() => {
-    if (slug) headingRef.current?.focus();
-  }, [slug]);
+    if (openKey) headingRef.current?.focus();
+  }, [openKey]);
 
   useEffect(() => {
     if (!focusAfter) return;
@@ -103,7 +103,7 @@ export function RunbookView() {
     try {
       await useRunbook.getState().copyToPersonal();
     } catch (e) {
-      setCopyError(e instanceof Error ? e.message : String(e));
+      setCopyError(errorText(e, "Couldn't copy that runbook to Personal."));
     } finally {
       setCopying(false);
     }
@@ -359,7 +359,9 @@ function StepItem({ index, count, step, loaded, values, readOnly, locked, runDis
               setDraft(step.title);
             }
           }}
-          className="min-w-0 flex-1 rounded-ctl border border-transparent bg-transparent px-1.5 py-0.5 font-medium text-fg hover:border-line-strong focus:border-line-strong"
+          className={`min-w-0 flex-1 rounded-ctl border border-transparent bg-transparent px-1.5 py-0.5 font-medium text-fg ${
+            locked ? "cursor-default" : "hover:border-line-strong focus:border-line-strong"
+          }`}
         />
         {status && <span className="shrink-0 text-[12px] text-muted">{STATUS_TEXT[status]}</span>}
         {info?.blockedReason && (

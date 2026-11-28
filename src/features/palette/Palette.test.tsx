@@ -460,16 +460,25 @@ test("Ask AI is hidden when disabled, shows grounded suggestions when enabled, a
   });
   try {
     useBridge.setState({ paletteOpen: true, command: null, values: {}, run: null });
+    const user = userEvent.setup();
     render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
     const input = await screen.findByRole("textbox", { name: "Search commands" });
-    await userEvent.type(input, "store a secret in kv-ops");
-    await userEvent.click(await screen.findByRole("button", { name: /Ask AI/ }));
+    await user.type(input, "store a secret in kv-ops");
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
 
     expect(aiMock.suggest).toHaveBeenCalledWith("store a secret in kv-ops");
     expect(await screen.findByText("Stores a secret in your Key Vault.")).toBeInTheDocument();
     expect(screen.getByText("Dropped 1 unsupported flag.")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: /az keyvault secret set/ }));
+    // ArrowDown and Tab both move focus into the AI suggestion card instead of switching to History.
+    await user.keyboard("{ArrowDown}");
+    const card = screen.getByRole("button", { name: /az keyvault secret set/ });
+    expect(card).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(input).toHaveFocus();
+    await user.keyboard("{Tab}");
+    expect(card).toHaveFocus();
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(useBridge.getState().command?.id).toBe("az keyvault secret set"));
     expect(useBridge.getState().values["--vault-name"]).toBe("kv-ops");
     expect(useBridge.getState().values["--name"]).toBe("db-pass");

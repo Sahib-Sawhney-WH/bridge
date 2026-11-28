@@ -102,3 +102,16 @@ test("shows an inline error when export fails and releases modal guard on close"
   expect(useBridge.getState().auditExportOpen).toBe(false);
   expect(useBridge.getState().modalOpen).toBe(false);
 });
+
+test("rejects inverted custom date ranges and disables Export", async () => {
+  const user = userEvent.setup();
+  mount();
+  await screen.findByText("2 matching entries");
+
+  await user.selectOptions(screen.getByLabelText("Date range"), "custom");
+  await user.type(screen.getByLabelText("From date"), "2026-11-28");
+  await user.type(screen.getByLabelText("To date"), "2026-11-01");
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("From date must be on or before To date.");
+  expect(screen.getByRole("button", { name: "Export…" })).toBeDisabled();
+});

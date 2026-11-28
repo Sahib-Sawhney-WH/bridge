@@ -148,8 +148,16 @@ export function RunAllDialog({ open, onClose }: Props) {
                 <div className="flex items-center gap-2">
                   <span className="shrink-0 text-[12px] text-faint">Step {i + 1}</span>
                   <span className="min-w-0 flex-1 truncate font-medium text-fg">{step.title}</span>
+                  {loaded.steps[i]?.blockedReason && (
+                    <span className="shrink-0 rounded-ctl bg-danger px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-on-danger">
+                      Blocked
+                    </span>
+                  )}
                   {loaded.steps[i] && <RiskTag risk={loaded.steps[i].risk} />}
                 </div>
+                {loaded.steps[i]?.blockedReason && (
+                  <p className="text-[12px] text-danger">{loaded.steps[i].blockedReason}</p>
+                )}
                 {step.forEach !== undefined ? (
                   <LoopStep loaded={loaded} step={step} n={i + 1} forEach={step.forEach} values={values} />
                 ) : (

@@ -16,6 +16,7 @@ export type ResultTable = {
 /** Where a result came from. `secretFields` are the step's kept fields that go into secret variables. */
 export type RunSource = {
   slug: string;
+  libraryId?: string;
   step: number;
   secretFields: string[];
   keepable: boolean;

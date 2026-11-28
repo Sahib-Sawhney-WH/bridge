@@ -23,6 +23,8 @@ export type Confirm =
       commandId: string | null;
       expected: string;
       hint: string;
+      policyTriggered?: boolean;
+      policyReason?: string;
       runbook?: RunbookTag;
       /** Called with the exit code when the confirmed run ends, so a runbook step gets its status. */
       afterExit?: (code: number | null, runId: string) => void;

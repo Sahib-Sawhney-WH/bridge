@@ -6,7 +6,7 @@ import { ipc } from "../../lib/ipc";
 import type { AiKeySource, AiProvider, AiSettings, AzureAuthMode, LibraryInfo, Settings, Theme } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { applyTheme } from "../../lib/theme";
-import { RUNBOOKS_KEY } from "../runbooks/store";
+import { RUNBOOKS_KEY, useRunbook } from "../runbooks/store";
 import { errorText, SETTINGS_KEY, UPDATE_KEY } from "./keys";
 
 const THEMES: { id: Theme; label: string }[] = [
@@ -253,9 +253,9 @@ function Form({ settings }: { settings: Settings }) {
         }}
       />
 
-      <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
+      <section aria-label="Audit log" className="flex items-center justify-between gap-3 border-t border-line pt-4">
         <div className="grid gap-0.5">
-          <span className="text-[12px] font-medium text-muted">Audit log</span>
+          <h3 className="text-[12px] font-medium text-muted">Audit log</h3>
           <span className="text-[12px] text-muted">Export filtered, redacted command history to CSV, JSON, or JSONL.</span>
         </div>
         <button
@@ -265,7 +265,7 @@ function Form({ settings }: { settings: Settings }) {
         >
           Export audit log…
         </button>
-      </div>
+      </section>
 
       {settings.policy?.active && (
         <section aria-label="Organization policy" className="grid gap-1.5 border-t border-line pt-4">
@@ -376,11 +376,14 @@ function RunbookLibrariesSection() {
   };
 
   const remove = async (id: string) => {
-    if (busy) return;
+    if (busy || refreshingId === id) return;
     setBusy(true);
     setMessage(null);
     try {
       await ipc.removeRunbookLibrary(id);
+      if (useRunbook.getState().open?.libraryId === id) {
+        useRunbook.getState().closeRunbook();
+      }
       invalidate();
     } catch (err) {
       setMessage({ error: true, text: errorText(err, "Couldn't remove that library.") });
@@ -466,7 +469,7 @@ function RunbookLibrariesSection() {
               {lib.source === "user" && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || refreshingId === lib.id}
                   aria-label={`Remove ${lib.name}`}
                   onClick={() => void remove(lib.id)}
                   className="shrink-0 rounded-ctl p-1 text-faint hover:bg-raised hover:text-danger disabled:opacity-45"
@@ -488,6 +491,7 @@ function RunbookLibrariesSection() {
             <input
               id={`${ids}-lib-name`}
               type="text"
+              autoFocus
               autoComplete="off"
               maxLength={80}
               value={name}
@@ -570,6 +574,7 @@ const ENDPOINT_PLACEHOLDERS: Record<AiProvider, string> = {
 };
 
 function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdated: (next: Settings) => void }) {
+  const queryClient = useQueryClient();
   const ids = useId();
   const initial = settings.ai ?? DEFAULT_AI;
   const lockedOff = settings.aiLockedOff ?? settings.policy?.aiLockedOff ?? false;
@@ -583,16 +588,31 @@ function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdate
   const [azureAuth, setAzureAuth] = useState<AzureAuthMode>(initial.azureAuth ?? "entraId");
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [keySource, setKeySource] = useState<AiKeySource>(settings.aiKeySource ?? (settings.aiHasApiKey ? "keychain" : "none"));
+  const [savedKeychainInSession, setSavedKeychainInSession] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
   const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
+  const opSeq = useRef(0);
 
   const needsApiKey = provider === "openaiCompatible" || (provider === "azureOpenAi" && azureAuth === "apiKey");
 
+  const syncFromSaved = (next: Settings) => {
+    const saved = next.ai ?? DEFAULT_AI;
+    setEnabled(next.aiLockedOff ? false : saved.enabled);
+    setProvider(saved.provider);
+    setEndpoint(saved.endpoint ?? "");
+    setModel(saved.model ?? "");
+    setDeployment(saved.deployment ?? "");
+    setApiVersion(saved.apiVersion ?? "");
+    setAzureAuth(saved.azureAuth ?? "entraId");
+    if (next.aiKeySource) setKeySource(next.aiKeySource);
+  };
+
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    if (lockedOff || saving) return;
+    if (lockedOff || saving || testing) return;
+    const seq = ++opSeq.current;
     setSaving(true);
     setMessage(null);
     try {
@@ -607,29 +627,38 @@ function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdate
           azureAuth,
         },
       });
+      if (seq !== opSeq.current) return;
+      syncFromSaved(next);
       onUpdated(next);
       setMessage({ error: false, text: next.ai?.enabled ? "AI assist settings saved." : "AI assist turned off." });
     } catch (err) {
+      if (seq !== opSeq.current) return;
       setMessage({ error: true, text: errorText(err, "Couldn't save AI assist settings.") });
     } finally {
-      setSaving(false);
+      if (seq === opSeq.current) setSaving(false);
     }
   };
 
   const toggleEnabled = async (nextEnabled: boolean) => {
+    if (lockedOff || saving || testing) return;
+    const prev = enabled;
     setEnabled(nextEnabled);
     setMessage(null);
-    if (!nextEnabled && initial.enabled) {
+    if (!nextEnabled && (settings.ai?.enabled ?? false)) {
+      const seq = ++opSeq.current;
       setSaving(true);
       try {
         const next = await ipc.setSettings({ ai: { enabled: false } });
+        if (seq !== opSeq.current) return;
+        syncFromSaved(next);
         onUpdated(next);
         setMessage({ error: false, text: "AI assist turned off." });
       } catch (err) {
-        setEnabled(true);
+        if (seq !== opSeq.current) return;
+        setEnabled(prev);
         setMessage({ error: true, text: errorText(err, "Couldn't turn AI assist off.") });
       } finally {
-        setSaving(false);
+        if (seq === opSeq.current) setSaving(false);
       }
     }
   };
@@ -642,7 +671,15 @@ function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdate
       const status = await ipc.aiSetApiKey(apiKeyDraft);
       setApiKeyDraft("");
       setKeySource(status.source);
-      setMessage({ error: false, text: "API key saved in your OS credential store." });
+      setSavedKeychainInSession(true);
+      void queryClient.invalidateQueries({ queryKey: SETTINGS_KEY });
+      setMessage({
+        error: false,
+        text:
+          status.source === "env"
+            ? "API key saved in your OS credential store (BRIDGE_AI_API_KEY currently takes precedence)."
+            : "API key saved in your OS credential store.",
+      });
     } catch (err) {
       setMessage({ error: true, text: errorText(err, "Couldn't save the API key.") });
     } finally {
@@ -657,6 +694,8 @@ function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdate
     try {
       const status = await ipc.aiClearApiKey();
       setKeySource(status.source);
+      setSavedKeychainInSession(false);
+      void queryClient.invalidateQueries({ queryKey: SETTINGS_KEY });
       setMessage({
         error: false,
         text: status.source === "env" ? "Removed saved key (BRIDGE_AI_API_KEY env var is still set)." : "API key removed.",
@@ -670,21 +709,40 @@ function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdate
 
   const testConnection = async () => {
     if (lockedOff || testing || saving) return;
+    const seq = ++opSeq.current;
     setTesting(true);
     setMessage(null);
     try {
-      // Save current fields first so Test connection tests what's shown.
-      const saved = await ipc.setSettings({
-        ai: { enabled, provider, endpoint, model, deployment, apiVersion, azureAuth },
+      // Test the draft candidate without persisting `enabled: true` until the user saves.
+      const res = await ipc.aiTestConnection({
+        enabled: true,
+        provider,
+        endpoint: endpoint.trim() || null,
+        model: model.trim() || null,
+        deployment: deployment.trim() || null,
+        apiVersion: apiVersion.trim() || null,
+        azureAuth,
       });
-      onUpdated(saved);
-      const res = await ipc.aiTestConnection();
+      if (seq !== opSeq.current) return;
       setMessage({ error: !res.ok, text: res.message });
     } catch (err) {
+      if (seq !== opSeq.current) return;
       setMessage({ error: true, text: errorText(err, "Connection test failed.") });
     } finally {
-      setTesting(false);
+      if (seq === opSeq.current) setTesting(false);
     }
+  };
+
+  const onProviderChange = (nextProvider: AiProvider) => {
+    const trimmed = endpoint.trim();
+    if (
+      (nextProvider === "local" && /^https:/i.test(trimmed)) ||
+      (nextProvider !== "local" && /^http:/i.test(trimmed))
+    ) {
+      setEndpoint("");
+    }
+    setProvider(nextProvider);
+    setMessage(null);
   };
 
   return (
@@ -712,6 +770,7 @@ function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdate
           <label className="flex w-fit items-center gap-2 text-[13px] text-fg">
             <input
               type="checkbox"
+              disabled={saving || testing}
               checked={enabled}
               onChange={(e) => void toggleEnabled(e.target.checked)}
               className="accent-accent"
@@ -728,11 +787,9 @@ function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdate
                 <select
                   id={`${ids}-ai-provider`}
                   value={provider}
-                  onChange={(e) => {
-                    setProvider(e.target.value as AiProvider);
-                    setMessage(null);
-                  }}
-                  className="rounded-ctl border border-line-strong bg-raised px-2 py-1 text-fg"
+                  disabled={saving || testing}
+                  onChange={(e) => onProviderChange(e.target.value as AiProvider)}
+                  className="rounded-ctl border border-line-strong bg-raised px-2 py-1 text-fg disabled:opacity-45"
                 >
                   <option value="azureOpenAi">Azure OpenAI / Microsoft Foundry</option>
                   <option value="local">Local (Ollama / Foundry Local)</option>
@@ -746,13 +803,15 @@ function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdate
                 </label>
                 <input
                   id={`${ids}-ai-endpoint`}
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   autoComplete="off"
                   spellCheck={false}
+                  disabled={saving || testing}
                   value={endpoint}
                   onChange={(e) => setEndpoint(e.target.value)}
                   placeholder={ENDPOINT_PLACEHOLDERS[provider]}
-                  className="rounded-ctl border border-line-strong bg-raised px-2 py-1 font-mono text-[12px] text-fg placeholder:text-faint"
+                  className="rounded-ctl border border-line-strong bg-raised px-2 py-1 font-mono text-[12px] text-fg placeholder:text-faint disabled:opacity-45"
                 />
                 {provider === "local" && (
                   <p className="text-[11px] text-faint">Loopback only (localhost, 127.0.0.1, or [::1]). Works 100% offline.</p>
@@ -855,7 +914,7 @@ function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdate
                     >
                       Save key
                     </button>
-                    {keySource === "keychain" && (
+                    {(keySource === "keychain" || savedKeychainInSession) && (
                       <button
                         type="button"
                         disabled={keyBusy}

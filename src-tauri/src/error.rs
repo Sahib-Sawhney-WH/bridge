@@ -10,7 +10,7 @@ pub enum AppError {
     Invalid(String),
     #[error("not found: {0}")]
     NotFound(String),
-    #[error("This is a high-risk command in a production context. Type the {0} to confirm.")]
+    #[error("{0}")]
     ConfirmationRequired(String),
     #[error("{0}")]
     PolicyBlocked(String),

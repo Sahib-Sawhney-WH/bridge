@@ -129,7 +129,9 @@ pub fn run() {
                 resolver_epoch: std::sync::atomic::AtomicU64::new(0),
                 runbooks: runbooks::store::RunbookStore::new(paths::bridge_home().join("runbooks")),
             });
-            let settings = ipc::SettingsState { store: settings::SettingsStore::open(paths::bridge_home().join("settings.json")) };
+            let settings = ipc::SettingsState {
+                store: Arc::new(settings::SettingsStore::open(paths::bridge_home().join("settings.json"))),
+            };
             if let Ok(current) = settings.store.get() {
                 ipc::apply_window_theme(app.handle(), current.theme);
             }

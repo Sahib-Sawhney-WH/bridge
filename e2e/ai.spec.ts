@@ -73,6 +73,11 @@ test("optional AI assist is off by default, tests local loopback provider, groun
     await page.getByLabel("Model").fill("qwen2.5-coder");
     await page.getByRole("button", { name: "Test connection" }).click();
     await expect(page.getByText("Connection succeeded.")).toBeVisible();
+    // Test connection alone does not persist enabled: true before the user saves.
+    expect(readFileSync(join(app.home, "settings.json"), "utf8")).not.toContain('"enabled": true');
+
+    await page.getByRole("button", { name: "Save AI settings" }).click();
+    await expect(page.getByText("AI assist settings saved.")).toBeVisible();
     await page.keyboard.press("Escape");
 
     // settings.json persisted non-secret AI settings and zero API keys.

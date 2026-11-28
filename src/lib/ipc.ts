@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  AiKeyStatus, AiSuggestResult, AiTestResult, AppContext, AuditExportResult, AuditFormat, AuditQueryResult, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
+  AiKeyStatus, AiSettings, AiSuggestResult, AiTestResult, AppContext, AuditExportResult, AuditFormat, AuditQueryResult, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
   HistoryEntry, HistoryFilter, IndexEntry, KubeContext, LibraryInfo, LoadedRunbook, PacProfile, PolicySummary, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
 } from "./schema";
 
@@ -73,7 +73,8 @@ export const ipc = {
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (patch: SettingsPatch) => invoke<Settings>("set_settings", { patch }),
   aiSuggest: (prompt: string) => invoke<AiSuggestResult>("ai_suggest", { prompt }),
-  aiTestConnection: () => invoke<AiTestResult>("ai_test_connection"),
+  aiTestConnection: (candidate?: AiSettings) =>
+    invoke<AiTestResult>("ai_test_connection", candidate ? { candidate } : {}),
   aiSetApiKey: (key: string) => invoke<AiKeyStatus>("ai_set_api_key", { key }),
   aiClearApiKey: () => invoke<AiKeyStatus>("ai_clear_api_key"),
   policyStatus: () => invoke<PolicySummary>("policy_status"),

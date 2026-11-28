@@ -211,7 +211,7 @@ impl CatalogService {
 
     pub fn command(&self, id: &str) -> Option<CommandSchema> {
         let entries = self.entries.read().ok()?;
-        entries.values().find_map(|e| e.commands.iter().find(|c| c.id == id).cloned())
+        entries.values().find_map(|e| e.commands.iter().find(|c| c.id.eq_ignore_ascii_case(id)).cloned())
     }
 
     pub fn all_commands(&self) -> Vec<CommandSchema> {

@@ -15,9 +15,9 @@ export function FormPane() {
   const queryClient = useQueryClient();
   const index = useQuery({ queryKey: ["index"], queryFn: ipc.searchIndex, staleTime: Infinity });
   const history = useQuery({ queryKey: ["history", ""], queryFn: () => ipc.listHistory(null, 50) });
-  const runbookOpen = useRunbook((s) => s.open !== null);
+  const openRunbook = useRunbook((s) => s.open);
   // An open runbook takes the pane; closing it (Esc) brings back the form as it was.
-  if (runbookOpen) return <RunbookView />;
+  if (openRunbook) return <RunbookView key={`${openRunbook.libraryId ?? ""}:${openRunbook.slug}`} />;
   // Keying by command.id resets per-command UI state (secret reveal toggles, collapsible sections, Show more).
   if (command) return <CommandForm key={command.id} />;
   const recent = recentCommands(history.data ?? [], index.data ?? [], 5);

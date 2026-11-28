@@ -38,6 +38,8 @@ impl AuditFormat {
 pub struct AuditExportResult {
     pub path: String,
     pub count: usize,
+    pub total: i64,
+    pub truncated: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -58,6 +60,8 @@ struct AuditRecord {
     runbook: Option<String>,
     confirmation: Option<String>,
     policy_blocked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_blocked_reason: Option<String>,
     exit_code: Option<i32>,
     duration_ms: i64,
 }
@@ -69,6 +73,8 @@ struct JsonEnvelope<'a> {
     bridge_version: &'a str,
     filters: &'a HistoryFilter,
     count: usize,
+    total: i64,
+    truncated: bool,
     entries: Vec<AuditRecord>,
 }
 
@@ -102,12 +108,12 @@ fn str_field(obj: &serde_json::Value, key: &str) -> Option<String> {
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(String::from)
+        .map(crate::redact::scrub_secret_patterns)
 }
 
 fn runbook_label(ctx: &serde_json::Value) -> Option<String> {
     let rb = ctx.get("runbook")?.as_object()?;
-    let name = rb.get("name")?.as_str()?;
+    let name = crate::redact::scrub_secret_patterns(rb.get("name")?.as_str()?);
     let step = rb.get("step")?.as_u64()?;
     match rb.get("item").and_then(|v| v.as_u64()) {
         Some(item) => Some(format!("{name} · step {step} · item {item}")),
@@ -117,8 +123,11 @@ fn runbook_label(ctx: &serde_json::Value) -> Option<String> {
 
 fn to_record(e: &HistoryEntry) -> AuditRecord {
     // Defensive re-redaction: history.db already stores redacted argv, but audit exports
-    // enforce redaction a second time so raw secrets can never escape.
-    let argv = crate::redact::redact(&e.argv, None);
+    // enforce both flag redaction and secret-pattern scrubbing so raw secrets can never escape.
+    let argv: Vec<String> = crate::redact::redact(&e.argv, None)
+        .into_iter()
+        .map(|arg| crate::redact::scrub_secret_patterns(&arg))
+        .collect();
     let command = argv.join(" ");
     AuditRecord {
         timestamp_utc: format_utc_ms(e.ts),
@@ -136,6 +145,7 @@ fn to_record(e: &HistoryEntry) -> AuditRecord {
         runbook: runbook_label(&e.context),
         confirmation: e.confirmation.clone(),
         policy_blocked: e.policy_blocked,
+        policy_blocked_reason: str_field(&e.context, "policyBlockedReason"),
         exit_code: e.exit_code,
         duration_ms: e.duration_ms,
     }
@@ -143,7 +153,10 @@ fn to_record(e: &HistoryEntry) -> AuditRecord {
 
 /// RFC 4180 CSV field quoting with spreadsheet formula-injection neutralization on text fields.
 fn csv_field(raw: &str, text: bool) -> String {
-    let safe = if text && raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    let trimmed = raw.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    let needs_prefix = text
+        && (raw.starts_with(['\t', '\r', '\n']) || trimmed.starts_with(['=', '+', '-', '@']));
+    let safe = if needs_prefix {
         format!("'{raw}")
     } else {
         raw.to_string()
@@ -158,7 +171,7 @@ fn csv_field(raw: &str, text: bool) -> String {
     }
 }
 
-const CSV_HEADER: &str = "timestamp_utc,cli,command_id,command,context_name,production,tenant,subscription,environment,kube_context,runbook,confirmation,policy_blocked,exit_code,duration_ms";
+const CSV_HEADER: &str = "timestamp_utc,cli,command_id,command,context_name,production,tenant,subscription,environment,kube_context,runbook,confirmation,policy_blocked,policy_blocked_reason,exit_code,duration_ms";
 
 pub fn format_audit(
     entries: &[HistoryEntry],
@@ -167,7 +180,20 @@ pub fn format_audit(
     exported_at_ms: i64,
     bridge_version: &str,
 ) -> AppResult<String> {
+    format_audit_with_total(entries, entries.len() as i64, filter, format, exported_at_ms, bridge_version)
+}
+
+pub fn format_audit_with_total(
+    entries: &[HistoryEntry],
+    total: i64,
+    filter: &HistoryFilter,
+    format: AuditFormat,
+    exported_at_ms: i64,
+    bridge_version: &str,
+) -> AppResult<String> {
     let records: Vec<AuditRecord> = entries.iter().map(to_record).collect();
+    let count = records.len();
+    let truncated = total > count as i64;
     match format {
         AuditFormat::Csv => {
             let mut lines = Vec::with_capacity(records.len() + 1);
@@ -187,6 +213,7 @@ pub fn format_audit(
                     csv_field(r.runbook.as_deref().unwrap_or(""), true),
                     csv_field(r.confirmation.as_deref().unwrap_or(""), true),
                     csv_field(if r.policy_blocked { "true" } else { "false" }, false),
+                    csv_field(r.policy_blocked_reason.as_deref().unwrap_or(""), true),
                     csv_field(&r.exit_code.map_or_else(String::new, |c| c.to_string()), false),
                     csv_field(&r.duration_ms.to_string(), false),
                 ]
@@ -200,7 +227,9 @@ pub fn format_audit(
                 exported_at: format_utc_ms(exported_at_ms),
                 bridge_version,
                 filters: filter,
-                count: records.len(),
+                count,
+                total,
+                truncated,
                 entries: records,
             };
             Ok(format!("{}\n", serde_json::to_string_pretty(&env)?))
@@ -216,15 +245,27 @@ pub fn format_audit(
     }
 }
 
-/// Atomically writes `bytes` to `path` via a unique sibling `.tmp` file.
+/// Atomically writes `bytes` to `path` via a unique sibling `.tmp` file (0o600 on Unix).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    use std::io::Write;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
+    let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
     let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    tmp.push(format!(".{suffix}.tmp"));
     let tmp = PathBuf::from(tmp);
-    let res = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let res = opts
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes))
+        .and_then(|()| std::fs::rename(&tmp, path));
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

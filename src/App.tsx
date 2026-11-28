@@ -40,7 +40,7 @@ export function App() {
         // Never open the palette over or behind an active modal dialog or confirmation.
         const s = useBridge.getState();
         const blockingConfirm = s.confirm?.kind === "typeName" || s.confirm?.kind === "loop";
-        if (!s.settingsOpen && !blockingConfirm && !hasOpenDialog()) s.setPaletteOpen(true);
+        if (!s.settingsOpen && !s.auditExportOpen && !blockingConfirm && !hasOpenDialog()) s.setPaletteOpen(true);
       } else if (e.key === "," && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -48,7 +48,7 @@ export function App() {
       } else if (e.key === "`") {
         const s = useBridge.getState();
         const blockingConfirm = s.confirm?.kind === "typeName" || s.confirm?.kind === "loop";
-        if (s.settingsOpen || s.paletteOpen || blockingConfirm || hasOpenDialog()) return;
+        if (s.settingsOpen || s.auditExportOpen || s.paletteOpen || blockingConfirm || hasOpenDialog()) return;
         e.preventDefault();
         const wasTable = useResults.getState().tab === "table";
         useResults.getState().setTab("terminal");

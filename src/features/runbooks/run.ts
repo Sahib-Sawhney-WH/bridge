@@ -16,6 +16,9 @@ type Prepared = { built: BuiltCommand; commandId: string | null; isCurrent: () =
  * while `run_command` gets the values (history redacts them). `overrides` (a loop's item) win over
  * the stored values, for the argv and for the "still current" check alike.
  */
+const sameRunbook = (a: LoadedRunbook | null, b: { slug: string; libraryId?: string }): boolean =>
+  a !== null && a.slug === b.slug && (a.libraryId ?? "") === (b.libraryId ?? "");
+
 function prepare(open: LoadedRunbook, i: number, overrides?: Record<string, string>): Prepared | { error: string } {
   const step = open.runbook.steps[i];
   if (!step) return { error: "This step no longer exists." };
@@ -26,13 +29,20 @@ function prepare(open: LoadedRunbook, i: number, overrides?: Record<string, stri
   const built: BuiltCommand = { argv: sub.argv, kinds: stepBuilt(step, open.runbook, values).kinds };
   const isCurrent = () => {
     const now = useRunbook.getState().open;
-    if (!now || now.slug !== open.slug || now.modified !== open.modified) return false;
+    if (!now || !sameRunbook(now, open) || now.modified !== open.modified) return false;
     const nowStep = now.runbook.steps[i];
     if (!nowStep) return false;
     const again = substitute(nowStep, now.runbook, valuesNow());
     return "argv" in again && again.argv.length === sub.argv.length && again.argv.every((x, k) => x === sub.argv[k]);
   };
-  const source: RunSource = { slug: open.slug, step: i, secretFields: secretKeptFields(open.runbook, i), keepable: !step.forEach, argv: [...step.argv] };
+  const source: RunSource = {
+    slug: open.slug,
+    libraryId: open.libraryId,
+    step: i,
+    secretFields: secretKeptFields(open.runbook, i),
+    keepable: !step.forEach,
+    argv: [...step.argv],
+  };
   return { built, commandId: open.steps[i]?.commandId ?? null, isCurrent, source };
 }
 
@@ -79,14 +89,14 @@ function keepValues(rb: RunbookFile, keep: Record<string, string>, runId: string
  */
 function clearKept(open: LoadedRunbook, i: number, keep: Record<string, string>): (() => void) | undefined {
   const s = useRunbook.getState();
-  if (s.open?.slug !== open.slug) return undefined;
+  if (!sameRunbook(s.open, open)) return undefined;
   const oldValues = Object.keys(keep).map((name) => [name, s.values[name]] as const);
   const oldNote = s.stepNote[i];
   for (const name of Object.keys(keep)) s.setValue(name, "");
   s.setStepNote(i, null);
   return () => {
     const now = useRunbook.getState();
-    if (now.open?.slug !== open.slug) return;
+    if (!sameRunbook(now.open, open)) return;
     for (const [name, old] of oldValues) if (old !== undefined && now.values[name] === "") now.setValue(name, old);
     if (oldNote !== undefined && now.stepNote[i] === undefined) now.setStepNote(i, oldNote);
   };
@@ -96,12 +106,19 @@ export const CHANGED_DURING_RUN = "The runbook changed while this step ran. Run 
 export const CONTEXT_CHANGED_DURING_RUN = "The context changed while this step ran. Run it again to keep its values.";
 
 /** Records a step's exit and fills in its kept values, only for the same runbook session (or reporting a file change). */
-function onExit(slug: string, startedSession: number, startedModified: number, i: number, code: number | null, kept: KeepResult | null) {
+function onExit(
+  target: { slug: string; libraryId?: string },
+  startedSession: number,
+  startedModified: number,
+  i: number,
+  code: number | null,
+  kept: KeepResult | null,
+) {
   const s = useRunbook.getState();
-  if (s.open?.slug !== slug) return;
+  if (!sameRunbook(s.open, target)) return;
   if (s.session !== startedSession) {
-    // If the file itself was modified and reloaded while a keeping step ran, still report that its kept values weren't applied.
-    if (s.open.modified !== startedModified && kept && "error" in kept) {
+    // If the same file was modified and reloaded while a keeping step ran, still report that its kept values weren't applied.
+    if (s.open && s.open.modified !== startedModified && kept && "error" in kept) {
       s.setStepNote(i, kept.error);
       s.setStepStatus(i, "attention");
     }
@@ -144,14 +161,17 @@ async function start(open: LoadedRunbook, i: number, p: Prepared, armConfirm: bo
       let kept = keeps && code === 0 ? keepValues(open.runbook, keep, runId) : null;
       // Kept values go only to the exact session and version of the file the step ran from.
       const now = useRunbook.getState();
-      if (kept && (now.session !== startedSession || now.open?.modified !== open.modified)) kept = { error: CHANGED_DURING_RUN };
-      else if (kept && now.contextEpoch !== epoch) kept = { error: CONTEXT_CHANGED_DURING_RUN };
-      onExit(open.slug, startedSession, open.modified, i, code, kept);
+      if (kept && (now.session !== startedSession || !sameRunbook(now.open, open) || now.open?.modified !== open.modified)) {
+        kept = { error: CHANGED_DURING_RUN };
+      } else if (kept && now.contextEpoch !== epoch) {
+        kept = { error: CONTEXT_CHANGED_DURING_RUN };
+      }
+      onExit(open, startedSession, open.modified, i, code, kept);
       resolveExit({ code, stop: kept && "error" in kept ? noteInSentence(kept.error, kept.field) : null });
     },
   });
   // The exit event can arrive before run_command resolves; never overwrite its status.
-  if (outcome === "started" && useRunbook.getState().open?.slug === open.slug && useRunbook.getState().session === startedSession) {
+  if (outcome === "started" && sameRunbook(useRunbook.getState().open, open) && useRunbook.getState().session === startedSession) {
     // Something ran: the context-switch message has done its job. A refused run keeps it.
     useRunbook.getState().setNotice(null);
     if (!exited) useRunbook.getState().setStepStatus(i, "running");
@@ -173,7 +193,7 @@ export async function runStep(i: number): Promise<GateOutcome | "confirmLoop" | 
   if ("error" in p) return p;
   const { outcome } = await start(open, i, p, true);
   // A confirm is pending: no old Done or Failed may show for this step meanwhile.
-  if ((outcome === "repeat" || outcome === "typeName") && useRunbook.getState().open?.slug === open.slug) {
+  if ((outcome === "repeat" || outcome === "typeName") && sameRunbook(useRunbook.getState().open, open)) {
     useRunbook.getState().setStepStatus(i, null);
   }
   return outcome;
@@ -197,7 +217,7 @@ function blockedReason(open: LoadedRunbook, contextId: string | null): string | 
   if (bridge.paletteOpen || bridge.modalOpen || dialog) return "a dialog was open";
   if ((bridge.activeContext?.id ?? null) !== contextId) return "the context changed";
   const now = useRunbook.getState().open;
-  if (!now || now.slug !== open.slug || now.modified !== open.modified) return "the runbook changed";
+  if (!now || !sameRunbook(now, open) || now.modified !== open.modified) return "the runbook changed";
   return null;
 }
 

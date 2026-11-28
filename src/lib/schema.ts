@@ -74,7 +74,7 @@ export type HistoryFilter = {
   limit?: number;
 };
 export type AuditQueryResult = { total: number; entries: HistoryEntry[]; contexts: string[] };
-export type AuditExportResult = { path: string; count: number };
+export type AuditExportResult = { path: string; count: number; total?: number; truncated?: boolean };
 
 export type AzState =
   | { state: "missing" }
@@ -107,7 +107,7 @@ export type SwitchResult = { context: Context; pacProfileMissing: string | null 
 export type Gate =
   | { kind: "none" }
   | { kind: "repeat" }
-  | { kind: "typeName"; expected: string; hint: string }
+  | { kind: "typeName"; expected: string; hint: string; policyTriggered?: boolean; policyReason?: string }
   | { kind: "blocked"; reason: string };
 export type EnvironmentType = "production" | "sandbox" | "developer" | "trial" | "default";
 // Mirror of src-tauri/src/resolvers (ResolverOption, ResolveResult).

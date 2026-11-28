@@ -117,7 +117,7 @@ export function ContextSwitcher() {
                   >
                     <span className="w-4">{c.id === current.id && <Check size={14} className="text-accent-fg" />}</span>
                     <span className="min-w-0 flex-1 truncate text-fg">{c.name}</span>
-                    {c.production && <ProdBadge />}
+                    {(c.production || (c.id === current.id && policyProduction)) && <ProdBadge />}
                   </DropdownMenu.RadioItem>
                 ))}
               </DropdownMenu.RadioGroup>

@@ -11,7 +11,7 @@ import { stepBuilt } from "./placeholders";
 import { errorText, RUNBOOKS_KEY, useRunbook } from "./store";
 import { addStep } from "./yamlEdit";
 
-type Added = { slug: string; name: string; step: number };
+type Added = { slug: string; libraryId?: string; name: string; step: number };
 
 /** Adds the captured step to a runbook the user picked, or to one they just created. Mounted once in App. */
 export function AddToRunbookDialog() {
@@ -56,22 +56,30 @@ function Body({ capture }: { capture: Capture }) {
   /** Saves straight to disk, for a runbook that isn't open in the view. */
   const addDirect = async (loaded: LoadedRunbook): Promise<Added> => {
     const text = addStep(loaded.text, planCapture(loaded.runbook, capture));
-    const saved = await ipc.saveRunbook(loaded.slug, text, loaded.modified);
+    const saved = loaded.libraryId
+      ? await ipc.saveRunbook(loaded.slug, text, loaded.modified, loaded.libraryId)
+      : await ipc.saveRunbook(loaded.slug, text, loaded.modified);
     refresh();
-    return { slug: saved.slug, name: saved.runbook.name, step: saved.runbook.steps.length };
+    return { slug: saved.slug, libraryId: saved.libraryId, name: saved.runbook.name, step: saved.runbook.steps.length };
   };
 
-  const addTo = async (slug: string) => {
+  const addTo = async (slug: string, libraryId?: string) => {
     setBusy(true);
     setError(null);
     try {
-      if (useRunbook.getState().open?.slug === slug) {
+      const currentOpen = useRunbook.getState().open;
+      const isSameOpen =
+        currentOpen !== null &&
+        !currentOpen.readOnly &&
+        currentOpen.slug === slug &&
+        (currentOpen.libraryId ?? "") === (libraryId ?? "");
+      if (isSameOpen) {
         // The open view must see this edit, so it goes through the store's queue.
         const { applyEdit, clearSaveError } = useRunbook.getState();
         clearSaveError();
         await applyEdit((text) => {
           const latest = useRunbook.getState().open;
-          if (!latest) throw new Error("The runbook was closed.");
+          if (!latest || latest.readOnly) throw new Error("The runbook was closed.");
           return addStep(text, planCapture(latest.runbook, capture));
         });
         const { saveError, open } = useRunbook.getState();
@@ -80,10 +88,13 @@ function Body({ capture }: { capture: Capture }) {
           throw new Error(saveError);
         }
         // The edit is skipped when another runbook was opened meanwhile; only this one counts.
-        if (open?.slug !== slug) throw new Error("The runbook was closed.");
-        setAdded({ slug, name: open.runbook.name, step: open.runbook.steps.length });
+        if (!open || open.slug !== slug || (open.libraryId ?? "") !== (libraryId ?? "")) {
+          throw new Error("The runbook was closed.");
+        }
+        setAdded({ slug, libraryId, name: open.runbook.name, step: open.runbook.steps.length });
       } else {
-        setAdded(await addDirect(await ipc.getRunbook(slug)));
+        const fetched = libraryId ? await ipc.getRunbook(slug, libraryId) : await ipc.getRunbook(slug);
+        setAdded(await addDirect(fetched));
       }
     } catch (e) {
       setError(errorText(e, "Something went wrong. Try again."));
@@ -111,12 +122,14 @@ function Body({ capture }: { capture: Capture }) {
   const openIt = async () => {
     if (!added) return;
     try {
-      await useRunbook.getState().openRunbook(added.slug);
+      await useRunbook.getState().openRunbook(added.slug, added.libraryId);
       cancel();
     } catch (e) {
       setError(errorText(e, "Something went wrong. Try again."));
     }
   };
+
+  const writableRunbooks = (list.data?.runbooks ?? []).filter((r) => !r.readOnly);
 
   const preview = stepBuilt({ title: capture.title, argv: capture.argv }, { name: "", variables: capture.variables, steps: [] }, {});
 
@@ -152,20 +165,29 @@ function Body({ capture }: { capture: Capture }) {
             </p>
             <ul aria-labelledby="pick-runbook" className="grid max-h-[30vh] gap-0.5 overflow-y-auto">
               {list.isError && <li className="px-2 py-2 text-danger">Couldn't load your runbooks.</li>}
-              {(list.data?.runbooks ?? []).map((r) => (
-                <li key={r.slug}>
+              {writableRunbooks.map((r) => (
+                <li key={`${r.libraryId ?? "personal"}-${r.slug}`}>
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void addTo(r.slug)}
+                    onClick={() => void addTo(r.slug, r.libraryId)}
                     className="flex w-full items-baseline gap-3 rounded-ctl px-3 py-2 text-left hover:bg-bg focus:bg-bg disabled:opacity-45"
                   >
                     <span className="min-w-0 flex-1 truncate text-fg">{r.name}</span>
+                    {r.libraryName && (
+                      <span className="shrink-0 rounded-ctl border border-line-strong px-1.5 py-0.5 text-[11px] text-faint">
+                        {r.libraryName}
+                      </span>
+                    )}
                     <span className="shrink-0 text-[12px] text-faint">{r.stepCount === 1 ? "1 step" : `${r.stepCount} steps`}</span>
                   </button>
                 </li>
               ))}
-              {list.data && list.data.runbooks.length === 0 && <li className="px-3 py-2 text-muted">You have no runbooks yet.</li>}
+              {list.data && writableRunbooks.length === 0 && (
+                <li className="px-3 py-2 text-muted">
+                  {list.data.runbooks.length > 0 ? "No editable runbooks yet (read-only libraries are hidden)." : "You have no runbooks yet."}
+                </li>
+              )}
             </ul>
             {creating ? (
               <form onSubmit={(e) => void create(e)} className="flex items-end gap-2">

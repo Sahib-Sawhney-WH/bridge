@@ -27,10 +27,12 @@ export function ConfirmDialog() {
 }
 
 function ConfirmBody({ confirm }: { confirm: TypeName }) {
-  const contextName = useBridge((s) => s.activeContext?.name);
+  const activeContext = useBridge((s) => s.activeContext);
+  const contextName = activeContext?.name;
   const setConfirm = useBridge((s) => s.setConfirm);
   const [typed, setTyped] = useState("");
   const matches = typed === confirm.expected;
+  const showPolicyBadge = confirm.policyTriggered === true && !activeContext?.production;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -43,11 +45,14 @@ function ConfirmBody({ confirm }: { confirm: TypeName }) {
     <form onSubmit={submit}>
       <div className="border-b border-line px-4 py-3">
         <Dialog.Title className="flex items-center gap-2 text-[14px] font-medium text-fg">
-          <span className="rounded-ctl bg-danger px-1.5 text-[11px] font-semibold tracking-wide text-on-danger">PROD</span>{" "}
+          <span className="rounded-ctl bg-danger px-1.5 text-[11px] font-semibold tracking-wide text-on-danger">
+            {showPolicyBadge ? "POLICY" : "PROD"}
+          </span>{" "}
           {contextName && <span className="min-w-0 truncate">· {contextName}</span>}
         </Dialog.Title>
       </div>
       <div className="grid gap-3 p-4">
+        {confirm.policyReason && <p className="text-[12px] text-muted">{confirm.policyReason}</p>}
         <Preview built={confirm.built} />
         <label className="grid gap-1 text-[12px] text-muted">
           <span>

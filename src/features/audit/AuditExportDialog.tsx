@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Export } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
 import type { AuditFormat, AuditOutcome, Cli, HistoryFilter } from "../../lib/schema";
@@ -73,15 +73,30 @@ function Body({ onClose }: { onClose: () => void }) {
   const [outcome, setOutcome] = useState<AuditOutcome>("all");
   const [productionOnly, setProductionOnly] = useState(false);
   const [queryText, setQueryText] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [format, setFormat] = useState<AuditFormat>("csv");
   const [exporting, setExporting] = useState(false);
   const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
   // Capture reference time once when the dialog opens so the query key stays stable across re-renders.
   const [openedAt] = useState(() => Date.now());
 
+  useEffect(() => {
+    const trimmed = queryText.trim();
+    if (!trimmed) {
+      setDebouncedQuery("");
+      return;
+    }
+    const t = window.setTimeout(() => setDebouncedQuery(trimmed), 150);
+    return () => window.clearTimeout(t);
+  }, [queryText]);
+
+  const customFromTs = preset === "custom" ? parseDateInput(customFrom, false) : undefined;
+  const customToTs = preset === "custom" ? parseDateInput(customTo, true) : undefined;
+  const invalidDateRange = customFromTs !== undefined && customToTs !== undefined && customFromTs > customToTs;
+
   const filter: HistoryFilter = useMemo(() => {
     const f: HistoryFilter = { limit: 5 };
-    if (queryText.trim()) f.query = queryText.trim();
+    if (debouncedQuery) f.query = debouncedQuery;
     if (cli) f.cli = cli as Cli;
     if (contextName) f.contextName = contextName;
     if (outcome !== "all") f.outcome = outcome;
@@ -95,35 +110,38 @@ function Body({ onClose }: { onClose: () => void }) {
     } else if (preset === "30d") {
       f.fromTs = openedAt - 30 * DAY_MS;
     } else if (preset === "custom") {
-      const fromTs = parseDateInput(customFrom, false);
-      const toTs = parseDateInput(customTo, true);
-      if (fromTs !== undefined) f.fromTs = fromTs;
-      if (toTs !== undefined) f.toTs = toTs;
+      if (customFromTs !== undefined) f.fromTs = customFromTs;
+      if (customToTs !== undefined) f.toTs = customToTs;
     }
     return f;
-  }, [queryText, cli, contextName, outcome, productionOnly, preset, customFrom, customTo, openedAt]);
+  }, [debouncedQuery, cli, contextName, outcome, productionOnly, preset, customFromTs, customToTs, openedAt]);
 
   const preview = useQuery({
     queryKey: ["auditPreview", filter],
     queryFn: () => ipc.queryAudit(filter),
     staleTime: 0,
+    enabled: !invalidDateRange,
+    placeholderData: keepPreviousData,
   });
 
-  const total = preview.data?.total ?? 0;
-  const entries = preview.data?.entries ?? [];
+  const total = invalidDateRange ? 0 : (preview.data?.total ?? 0);
+  const entries = invalidDateRange ? [] : (preview.data?.entries ?? []);
   const contexts = preview.data?.contexts ?? [];
 
   const runExport = async () => {
-    if (exporting || total === 0) return;
+    if (exporting || invalidDateRange || total === 0) return;
     setExporting(true);
     setMessage(null);
     try {
       const { limit: _drop, ...exportFilter } = filter;
       const result = await ipc.exportAudit(exportFilter, format);
       if (result) {
+        const capNote = result.truncated && result.total
+          ? ` (capped at ${result.count.toLocaleString("en-US")} of ${result.total.toLocaleString("en-US")})`
+          : "";
         setMessage({
           error: false,
-          text: `Exported ${result.count.toLocaleString("en-US")} ${result.count === 1 ? "entry" : "entries"} to ${result.path}.`,
+          text: `Exported ${result.count.toLocaleString("en-US")} ${result.count === 1 ? "entry" : "entries"} to ${result.path}${capNote}.`,
         });
       }
     } catch (err) {
@@ -144,11 +162,12 @@ function Body({ onClose }: { onClose: () => void }) {
             <select
               id={`${ids}-range`}
               value={preset}
+              disabled={exporting}
               onChange={(e) => {
                 setPreset(e.target.value as DatePreset);
                 setMessage(null);
               }}
-              className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg"
+              className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg disabled:opacity-45"
             >
               <option value="all">All time</option>
               <option value="today">Today</option>
@@ -165,11 +184,12 @@ function Body({ onClose }: { onClose: () => void }) {
             <select
               id={`${ids}-cli`}
               value={cli}
+              disabled={exporting}
               onChange={(e) => {
                 setCli(e.target.value);
                 setMessage(null);
               }}
-              className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg"
+              className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg disabled:opacity-45"
             >
               <option value="">All CLIs</option>
               {CLIS.map((c) => (
@@ -187,11 +207,12 @@ function Body({ onClose }: { onClose: () => void }) {
             <select
               id={`${ids}-ctx`}
               value={contextName}
+              disabled={exporting}
               onChange={(e) => {
                 setContextName(e.target.value);
                 setMessage(null);
               }}
-              className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg"
+              className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg disabled:opacity-45"
             >
               <option value="">All contexts</option>
               {contexts.map((name) => (
@@ -209,11 +230,12 @@ function Body({ onClose }: { onClose: () => void }) {
             <select
               id={`${ids}-outcome`}
               value={outcome}
+              disabled={exporting}
               onChange={(e) => {
                 setOutcome(e.target.value as AuditOutcome);
                 setMessage(null);
               }}
-              className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg"
+              className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg disabled:opacity-45"
             >
               <option value="all">All outcomes</option>
               <option value="success">Succeeded</option>
@@ -231,55 +253,68 @@ function Body({ onClose }: { onClose: () => void }) {
               type="text"
               autoComplete="off"
               spellCheck={false}
+              disabled={exporting}
               value={queryText}
               onChange={(e) => {
                 setQueryText(e.target.value);
                 setMessage(null);
               }}
               placeholder="e.g. keyvault, delete, rg-prod"
-              className="rounded-ctl border border-line-strong bg-bg px-2.5 py-1.5 text-fg placeholder:text-faint"
+              className="rounded-ctl border border-line-strong bg-bg px-2.5 py-1.5 text-fg placeholder:text-faint disabled:opacity-45"
             />
           </div>
         </div>
 
         {preset === "custom" && (
-          <div className="grid grid-cols-2 gap-3">
-            <div className="grid gap-1">
-              <label htmlFor={`${ids}-from`} className="text-[12px] text-muted">
-                From date
-              </label>
-              <input
-                id={`${ids}-from`}
-                type="date"
-                value={customFrom}
-                onChange={(e) => {
-                  setCustomFrom(e.target.value);
-                  setMessage(null);
-                }}
-                className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg"
-              />
+          <div className="grid gap-1.5">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-1">
+                <label htmlFor={`${ids}-from`} className="text-[12px] text-muted">
+                  From date
+                </label>
+                <input
+                  id={`${ids}-from`}
+                  type="date"
+                  disabled={exporting}
+                  max={customTo || undefined}
+                  value={customFrom}
+                  onChange={(e) => {
+                    setCustomFrom(e.target.value);
+                    setMessage(null);
+                  }}
+                  className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg disabled:opacity-45"
+                />
+              </div>
+              <div className="grid gap-1">
+                <label htmlFor={`${ids}-to`} className="text-[12px] text-muted">
+                  To date
+                </label>
+                <input
+                  id={`${ids}-to`}
+                  type="date"
+                  disabled={exporting}
+                  min={customFrom || undefined}
+                  value={customTo}
+                  onChange={(e) => {
+                    setCustomTo(e.target.value);
+                    setMessage(null);
+                  }}
+                  className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg disabled:opacity-45"
+                />
+              </div>
             </div>
-            <div className="grid gap-1">
-              <label htmlFor={`${ids}-to`} className="text-[12px] text-muted">
-                To date
-              </label>
-              <input
-                id={`${ids}-to`}
-                type="date"
-                value={customTo}
-                onChange={(e) => {
-                  setCustomTo(e.target.value);
-                  setMessage(null);
-                }}
-                className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-fg"
-              />
-            </div>
+            {invalidDateRange && (
+              <p role="alert" className="text-[12px] text-danger">
+                From date must be on or before To date.
+              </p>
+            )}
           </div>
         )}
 
         <label className="flex w-fit items-center gap-2 text-fg">
           <input
             type="checkbox"
+            disabled={exporting}
             checked={productionOnly}
             onChange={(e) => {
               setProductionOnly(e.target.checked);
@@ -323,7 +358,7 @@ function Body({ onClose }: { onClose: () => void }) {
         <div className="grid gap-1.5">
           <div className="flex items-baseline justify-between text-[12px]">
             <span className="text-muted">Preview</span>
-            <span className="text-faint">
+            <span aria-live="polite" className="text-faint">
               {preview.isLoading
                 ? "Counting…"
                 : `${total.toLocaleString("en-US")} matching ${total === 1 ? "entry" : "entries"}`}
@@ -341,9 +376,12 @@ function Body({ onClose }: { onClose: () => void }) {
             <ul aria-label="Matching audit entries" className="grid gap-1 rounded-ctl border border-line bg-sunken p-2">
               {entries.map((entry) => {
                 const ctx = typeof entry.context.contextName === "string" ? entry.context.contextName : null;
+                const cmdLine = entry.argv.join(" ");
                 return (
                   <li key={entry.id} className="flex items-baseline gap-2 rounded-ctl px-2 py-1 text-[12px]">
-                    <code className="min-w-0 flex-1 truncate font-mono text-fg">{entry.argv.join(" ")}</code>
+                    <code title={cmdLine} className="min-w-0 flex-1 truncate font-mono text-fg">
+                      {cmdLine}
+                    </code>
                     {ctx && <span className="shrink-0 text-faint">{ctx}</span>}
                     {entry.policyBlocked ? (
                       <span className="shrink-0 text-danger">blocked</span>
@@ -364,7 +402,11 @@ function Body({ onClose }: { onClose: () => void }) {
           )}
         </div>
 
-        <p aria-live="polite" className={`text-[12px] empty:hidden ${message?.error ? "text-danger" : "text-fg"}`}>
+        <p
+          role={message?.error ? "alert" : "status"}
+          aria-live={message?.error ? undefined : "polite"}
+          className={`text-[12px] empty:hidden ${message?.error ? "text-danger" : "text-fg"}`}
+        >
           {message?.text ?? ""}
         </p>
       </div>
@@ -375,7 +417,7 @@ function Body({ onClose }: { onClose: () => void }) {
         </button>
         <button
           type="button"
-          disabled={exporting || total === 0 || preview.isLoading}
+          disabled={exporting || invalidDateRange || total === 0 || preview.isLoading}
           onClick={() => void runExport()}
           className="rounded-ctl bg-accent px-3.5 py-1.5 font-medium text-on-accent disabled:cursor-not-allowed disabled:opacity-45"
         >

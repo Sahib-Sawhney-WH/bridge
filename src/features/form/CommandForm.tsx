@@ -324,7 +324,7 @@ export function CommandForm() {
             Add to runbook
           </button>
           {!running && error ? (
-            <span role="alert" className="min-w-0 truncate text-[12px] text-danger" title={error}>
+            <span role="alert" className="min-w-0 break-words text-[12px] text-danger">
               {error}
             </span>
           ) : (

@@ -150,43 +150,57 @@ impl SettingsStore {
             next.default_shell = validate_default_shell(&raw, allowed_shells)?;
         }
         if let Some(ai_patch) = patch.ai {
-            if ai_patch.enabled == Some(true) && policy.ai_locked_off() {
-                return Err(AppError::PolicyBlocked(
-                    "AI assist is disabled by your organization's policy.".into(),
-                ));
-            }
-            if let Some(enabled) = ai_patch.enabled {
-                next.ai.enabled = enabled;
-            }
-            if let Some(provider) = ai_patch.provider {
-                next.ai.provider = provider;
-            }
-            if let Some(azure_auth) = ai_patch.azure_auth {
-                next.ai.azure_auth = azure_auth;
-            }
-            if let Some(raw) = ai_patch.endpoint {
-                let parsed = validate_ai_endpoint(next.ai.provider, &raw)?;
-                if let Some(ref url) = parsed {
-                    if !policy.ai_locked_off() {
+            if policy.ai_locked_off() {
+                if ai_patch.enabled == Some(false)
+                    && ai_patch.provider.is_none()
+                    && ai_patch.endpoint.is_none()
+                    && ai_patch.model.is_none()
+                    && ai_patch.deployment.is_none()
+                    && ai_patch.api_version.is_none()
+                    && ai_patch.azure_auth.is_none()
+                {
+                    next.ai.enabled = false;
+                } else {
+                    return Err(AppError::PolicyBlocked(if policy.corrupt.is_some() {
+                        crate::policy::CORRUPT_POLICY_MSG.into()
+                    } else {
+                        "AI assist is disabled by your organization's policy.".into()
+                    }));
+                }
+            } else {
+                let provider_changed = ai_patch.provider.is_some_and(|p| p != next.ai.provider);
+                if let Some(enabled) = ai_patch.enabled {
+                    next.ai.enabled = enabled;
+                }
+                if let Some(provider) = ai_patch.provider {
+                    next.ai.provider = provider;
+                }
+                if let Some(azure_auth) = ai_patch.azure_auth {
+                    next.ai.azure_auth = azure_auth;
+                }
+                if let Some(raw) = ai_patch.endpoint {
+                    let parsed = validate_ai_endpoint(next.ai.provider, &raw)?;
+                    if let Some(ref url) = parsed {
                         policy.check_ai_endpoint(url)?;
                     }
-                }
-                next.ai.endpoint = parsed.map(String::from);
-            } else if next.ai.enabled {
-                if let Some(ref existing) = next.ai.endpoint {
-                    if let Some(url) = validate_ai_endpoint(next.ai.provider, existing)? {
-                        policy.check_ai_endpoint(&url)?;
+                    next.ai.endpoint = parsed.map(String::from);
+                } else if let Some(ref existing) = next.ai.endpoint {
+                    match validate_ai_endpoint(next.ai.provider, existing) {
+                        Ok(Some(url)) => policy.check_ai_endpoint(&url)?,
+                        Ok(None) => next.ai.endpoint = None,
+                        Err(_) if provider_changed => next.ai.endpoint = None,
+                        Err(e) => return Err(e),
                     }
                 }
-            }
-            if let Some(raw) = ai_patch.model {
-                next.ai.model = trim_opt(&raw);
-            }
-            if let Some(raw) = ai_patch.deployment {
-                next.ai.deployment = trim_opt(&raw);
-            }
-            if let Some(raw) = ai_patch.api_version {
-                next.ai.api_version = trim_opt(&raw);
+                if let Some(raw) = ai_patch.model {
+                    next.ai.model = trim_opt(&raw);
+                }
+                if let Some(raw) = ai_patch.deployment {
+                    next.ai.deployment = trim_opt(&raw);
+                }
+                if let Some(raw) = ai_patch.api_version {
+                    next.ai.api_version = trim_opt(&raw);
+                }
             }
         }
         self.save(&next)?;
@@ -194,7 +208,14 @@ impl SettingsStore {
         Ok(next)
     }
 
-    pub fn add_library(&self, name: &str, path: &str, read_only: bool) -> AppResult<RunbookLibraryConfig> {
+    pub fn add_library(
+        &self,
+        name: &str,
+        path: &str,
+        read_only: bool,
+        policy: &AdminPolicy,
+        personal_dir: &std::path::Path,
+    ) -> AppResult<RunbookLibraryConfig> {
         let name = name.trim();
         let path = path.trim();
         if name.is_empty() || name.chars().count() > 80 {
@@ -203,12 +224,33 @@ impl SettingsStore {
         if path.is_empty() {
             return Err(AppError::Invalid("Choose a folder for the library.".into()));
         }
-        if !std::path::Path::new(path).is_dir() {
+        let path_buf = PathBuf::from(path);
+        if !path_buf.is_absolute() {
+            return Err(AppError::Invalid("Choose an absolute folder path for the library.".into()));
+        }
+        if !path_buf.is_dir() {
             return Err(AppError::Invalid("That folder doesn't exist.".into()));
+        }
+        let canon = std::fs::canonicalize(&path_buf)
+            .map_err(|_| AppError::Invalid("That folder couldn't be accessed.".into()))?;
+        if std::fs::canonicalize(personal_dir).ok().as_ref() == Some(&canon) {
+            return Err(AppError::Invalid("That's already your Personal runbooks folder.".into()));
+        }
+        for pl in &policy.runbook_libraries {
+            if let Ok(p_canon) = std::fs::canonicalize(&pl.path) {
+                if canon == p_canon || canon.starts_with(&p_canon) {
+                    return Err(AppError::Invalid("That folder is already managed by your organization's policy.".into()));
+                }
+            }
         }
         let mut guard = self.current.lock().map_err(poisoned)?;
         let mut next = guard.clone();
-        if next.runbook_libraries.iter().any(|l| l.path.eq_ignore_ascii_case(path)) {
+        let duplicate = next.runbook_libraries.iter().any(|l| {
+            std::fs::canonicalize(&l.path)
+                .map(|c| c == canon)
+                .unwrap_or_else(|_| l.path == path)
+        });
+        if duplicate {
             return Err(AppError::Invalid("That folder is already mounted as a library.".into()));
         }
         let lib = RunbookLibraryConfig {
@@ -281,15 +323,14 @@ pub fn validate_ai_endpoint(provider: AiProvider, raw: &str) -> AppResult<Option
             AppError::Invalid("Use an https:// address.".into())
         }
     })?;
+    if crate::policy::has_url_credentials_or_fragment(&url) {
+        return Err(AppError::Invalid(
+            "AI endpoint addresses cannot contain credentials or fragments.".into(),
+        ));
+    }
     match provider {
         AiProvider::Local => {
-            let is_loopback = url.host_str().is_some_and(|h| {
-                if h.eq_ignore_ascii_case("localhost") {
-                    return true;
-                }
-                let bare = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(h);
-                bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-            });
+            let is_loopback = url.host_str().is_some_and(crate::policy::is_loopback_host);
             if url.scheme() == "http" && is_loopback {
                 Ok(Some(url))
             } else {
@@ -308,14 +349,20 @@ pub fn validate_ai_endpoint(provider: AiProvider, raw: &str) -> AppResult<Option
     }
 }
 
-/// Trims, then accepts only an `https://` URL with a host. Empty means "no address" (updates off).
+/// Trims, then accepts only an `https://` URL with a host and no credentials/fragment. Empty means "no address" (updates off).
 pub fn validate_update_url(raw: &str) -> AppResult<Option<Url>> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(None);
     }
     match raw.parse::<Url>() {
-        Ok(url) if url.scheme() == "https" && url.host_str().is_some_and(|h| !h.is_empty()) => Ok(Some(url)),
+        Ok(url)
+            if url.scheme() == "https"
+                && url.host_str().is_some_and(|h| !h.is_empty())
+                && !crate::policy::has_url_credentials_or_fragment(&url) =>
+        {
+            Ok(Some(url))
+        }
         _ => Err(AppError::Invalid("Use an https:// address.".into())),
     }
 }
