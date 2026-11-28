@@ -1,4 +1,4 @@
-//! `~/.bridge/settings.json`: theme, update address and a reserved default-shell slot.
+//! `~/.bridge/settings.json`: theme, update address and default shell.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -26,12 +26,13 @@ pub struct Settings {
     pub default_shell: Option<String>,
 }
 
-/// `update_url: Some("")` clears the address.
+/// `update_url: Some("")` clears the address; `default_shell: Some("")` resets to the platform default.
 #[derive(Deserialize, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
     pub theme: Option<Theme>,
     pub update_url: Option<String>,
+    pub default_shell: Option<String>,
 }
 
 pub struct SettingsStore {
@@ -61,7 +62,7 @@ impl SettingsStore {
         Ok(self.current.lock().map_err(poisoned)?.clone())
     }
 
-    pub fn update(&self, patch: SettingsPatch, policy: &Policy) -> AppResult<Settings> {
+    pub fn update(&self, patch: SettingsPatch, policy: &Policy, allowed_shells: &[&str]) -> AppResult<Settings> {
         let mut guard = self.current.lock().map_err(poisoned)?;
         let mut next = guard.clone();
         if let Some(theme) = patch.theme {
@@ -72,6 +73,9 @@ impl SettingsStore {
                 return Err(AppError::Invalid("Your organization sets the update address.".into()));
             }
             next.update_url = validate_update_url(&raw)?.map(String::from);
+        }
+        if let Some(raw) = patch.default_shell {
+            next.default_shell = validate_default_shell(&raw, allowed_shells)?;
         }
         self.save(&next)?;
         *guard = next.clone();
@@ -100,6 +104,19 @@ pub fn validate_update_url(raw: &str) -> AppResult<Option<Url>> {
     match raw.parse::<Url>() {
         Ok(url) if url.scheme() == "https" && url.host_str().is_some_and(|h| !h.is_empty()) => Ok(Some(url)),
         _ => Err(AppError::Invalid("Use an https:// address.".into())),
+    }
+}
+
+/// Empty clears back to the platform default; otherwise the id must match one of the installed shells.
+pub fn validate_default_shell(raw: &str, allowed_shells: &[&str]) -> AppResult<Option<String>> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if allowed_shells.contains(&raw) {
+        Ok(Some(raw.to_string()))
+    } else {
+        Err(AppError::Invalid("Choose one of the installed shells.".into()))
     }
 }
 
@@ -153,7 +170,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let s = SettingsStore::open(path.clone());
-        let out = s.update(SettingsPatch { theme: Some(Theme::Dark), update_url: Some(" https://updates.contoso.com/bridge.json ".into()) }, &Policy::Unset).unwrap();
+        let out = s
+            .update(
+                SettingsPatch { theme: Some(Theme::Dark), update_url: Some(" https://updates.contoso.com/bridge.json ".into()), default_shell: None },
+                &Policy::Unset,
+                &[],
+            )
+            .unwrap();
         assert_eq!(out.update_url.as_deref(), Some("https://updates.contoso.com/bridge.json"));
         assert!(!dir.path().join("settings.json.tmp").exists());
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -165,8 +188,8 @@ mod tests {
     fn empty_update_url_turns_updates_off() {
         let dir = tempfile::tempdir().unwrap();
         let s = SettingsStore::open(dir.path().join("settings.json"));
-        s.update(SettingsPatch { theme: None, update_url: Some("https://a.example/u.json".into()) }, &Policy::Unset).unwrap();
-        let out = s.update(SettingsPatch { theme: None, update_url: Some("   ".into()) }, &Policy::Unset).unwrap();
+        s.update(SettingsPatch { theme: None, update_url: Some("https://a.example/u.json".into()), default_shell: None }, &Policy::Unset, &[]).unwrap();
+        let out = s.update(SettingsPatch { theme: None, update_url: Some("   ".into()), default_shell: None }, &Policy::Unset, &[]).unwrap();
         assert_eq!(out.update_url, None);
     }
 
@@ -184,10 +207,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = SettingsStore::open(dir.path().join("settings.json"));
         let policy = Policy::UpdateUrl("https://corp.example/u.json".parse().unwrap());
-        let err = s.update(SettingsPatch { theme: None, update_url: Some("https://mine.example/u.json".into()) }, &policy).unwrap_err();
+        let err = s
+            .update(SettingsPatch { theme: None, update_url: Some("https://mine.example/u.json".into()), default_shell: None }, &policy, &[])
+            .unwrap_err();
         assert_eq!(err.to_string(), "Your organization sets the update address.");
-        // The theme can still change under a policy.
-        assert_eq!(s.update(SettingsPatch { theme: Some(Theme::Light), update_url: None }, &policy).unwrap().theme, Theme::Light);
+        // The theme and default shell can still change under a policy.
+        let updated = s
+            .update(SettingsPatch { theme: Some(Theme::Light), update_url: None, default_shell: Some("pwsh".into()) }, &policy, &["powershell", "pwsh"])
+            .unwrap();
+        assert_eq!(updated.theme, Theme::Light);
+        assert_eq!(updated.default_shell.as_deref(), Some("pwsh"));
+    }
+
+    #[test]
+    fn default_shell_saves_clears_and_refuses_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SettingsStore::open(dir.path().join("settings.json"));
+        let allowed = ["powershell", "pwsh"];
+        let out = s.update(SettingsPatch { default_shell: Some(" pwsh ".into()), ..Default::default() }, &Policy::Unset, &allowed).unwrap();
+        assert_eq!(out.default_shell.as_deref(), Some("pwsh"));
+        let cleared = s.update(SettingsPatch { default_shell: Some("".into()), ..Default::default() }, &Policy::Unset, &allowed).unwrap();
+        assert_eq!(cleared.default_shell, None);
+        let err = s.update(SettingsPatch { default_shell: Some("/bin/evil".into()), ..Default::default() }, &Policy::Unset, &allowed).unwrap_err();
+        assert_eq!(err.to_string(), "Choose one of the installed shells.");
     }
 
     #[test]

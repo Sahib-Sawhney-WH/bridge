@@ -337,7 +337,13 @@ mod tests {
         check_with(&store, || Policy::UpdateUrl("https://corp.example/u.json".parse().unwrap()), true, probe).await;
         check_with(&store, || Policy::UpdatesOff, true, probe).await;
         // Third check: the policy value is gone, so the user's own address applies.
-        store.update(crate::settings::SettingsPatch { theme: None, update_url: Some("https://mine.example/u.json".into()) }, &Policy::Unset).unwrap();
+        store
+            .update(
+                crate::settings::SettingsPatch { theme: None, update_url: Some("https://mine.example/u.json".into()), default_shell: None },
+                &Policy::Unset,
+                &[],
+            )
+            .unwrap();
         check_with(&store, || Policy::Unset, true, probe).await;
         assert_eq!(*seen.lock().unwrap(), vec!["https://corp.example/u.json".to_string(), "https://mine.example/u.json".to_string()]);
     }
@@ -389,7 +395,13 @@ mod tests {
         let err = |r: AppResult<()>| r.unwrap_err().to_string();
         // No address in Settings and no policy: updates are off.
         assert_eq!(err(install_allowed(&store, || Policy::Unset, true, Some(&mine))), "Updates are turned off.");
-        store.update(crate::settings::SettingsPatch { theme: None, update_url: Some(mine.to_string()) }, &Policy::Unset).unwrap();
+        store
+            .update(
+                crate::settings::SettingsPatch { theme: None, update_url: Some(mine.to_string()), default_shell: None },
+                &Policy::Unset,
+                &[],
+            )
+            .unwrap();
         assert!(install_allowed(&store, || Policy::Unset, true, Some(&mine)).is_ok());
         // The administrator turned updates off after the check.
         assert_eq!(err(install_allowed(&store, || Policy::UpdatesOff, true, Some(&mine))), "Updates are turned off.");
