@@ -19,10 +19,12 @@ export function buildCommand(schema: CommandSchema, values: FormValues, opts: Bu
     argv.push(text);
     kinds.push(kind);
   };
-  // With the switch on, `--json` is added once, last, so the form's own `--json` box is skipped here.
+  // With the switch on, the table output flag (`--json` on pac, `-o json` on kubectl/azd) is added once, last.
   const extra = opts.asTable ? tableArgs(schema) : null;
+  const skipOutputParam = extra?.[0] === "-o" && (schema.cli === "kubectl" || schema.cli === "azd");
   for (const p of schema.params) {
     if (extra?.[0] === "--json" && p.name === "--json") continue;
+    if (skipOutputParam && [p.name, ...p.aliases].some((n) => n === "-o" || n === "--output")) continue;
     const v = values[p.name];
     if (v === undefined || v === false) continue;
     if (p.type === "bool") {
@@ -46,11 +48,12 @@ export function buildCommand(schema: CommandSchema, values: FormValues, opts: Bu
 /**
  * The tokens the table switch adds, or null when the command can't take them.
  * - pac command with a `--json` bool param: `--json`.
- * - JSON-capable command with no `-o`/`--output` of its own (az): `-o json`. A command's own `-o`
- *   would take `-o json` as its value instead of the output format.
+ * - kubectl / azd commands that support JSON output: `-o json` (replacing any `-o`/`--output` param).
+ * - Other JSON-capable commands with no `-o`/`--output` of their own (az): `-o json`.
  */
 export function tableArgs(schema: CommandSchema): string[] | null {
   if (schema.cli === "pac") return schema.params.some((p) => p.name === "--json" && p.type === "bool") ? ["--json"] : null;
+  if (schema.cli === "kubectl" || schema.cli === "azd") return schema.supportsJsonOutput ? ["-o", "json"] : null;
   const ownOutput = schema.params.some((p) => [p.name, ...p.aliases].some((n) => n === "-o" || n === "--output"));
   return schema.supportsJsonOutput && !ownOutput ? ["-o", "json"] : null;
 }

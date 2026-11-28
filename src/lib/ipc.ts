@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
-  HistoryEntry, IndexEntry, LoadedRunbook, PacProfile, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
+  HistoryEntry, IndexEntry, KubeContext, LoadedRunbook, PacProfile, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -31,6 +31,8 @@ export const ipc = {
   listPacProfiles: () => invoke<PacProfile[]>("list_pac_profiles"),
   selectPacProfile: (index: number) => invoke<void>("select_pac_profile", { index }),
   selectEnvironment: (environment: string) => invoke<void>("select_environment", { environment }),
+  listKubeContexts: () => invoke<KubeContext[]>("list_kube_contexts"),
+  selectKubeContext: (name: string) => invoke<void>("select_kube_context", { name }),
 
   listContexts: () => invoke<Context[]>("list_contexts"),
   activeContext: () => invoke<Context>("active_context"),

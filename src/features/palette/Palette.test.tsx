@@ -8,7 +8,7 @@ import { CommandForm } from "../form/CommandForm";
 import { useRunbook } from "../runbooks/store";
 import { Palette } from "./Palette";
 
-const missing = vi.hoisted(() => ({ on: false, history: [] as unknown[] }));
+const missing = vi.hoisted(() => ({ on: false, optionalMissing: false, extraIndex: [] as unknown[], history: [] as unknown[] }));
 const rb = vi.hoisted(() => ({
   list: { runbooks: [] as unknown[], skipped: [] as string[] },
   get: vi.fn((..._a: unknown[]) => Promise.resolve({})),
@@ -21,8 +21,19 @@ vi.mock("../../lib/ipc", () => ({
       { id: "az keyvault secret set", cli: "az", summary: "Save a secret to a key vault, or add a new version if it exists.", risk: "medium" },
       { id: "az group list", cli: "az", summary: "List resource groups.", risk: "low" },
       { id: "pac env list", cli: "pac", summary: "List all Dataverse environments.", risk: "low" },
+      ...missing.extraIndex,
     ]),
-    catalogStatus: () => Promise.resolve(missing.on ? [{ cli: "pac", state: "missing", version: null, commands: 0, generatedAt: null, skipped: [], message: null }] : [{ cli: "az", state: "ready", version: "2.81.0", commands: 6003, generatedAt: Date.now(), skipped: [], message: null }]),
+    catalogStatus: () => Promise.resolve(
+      missing.on
+        ? [{ cli: "pac", state: "missing", version: null, commands: 0, generatedAt: null, skipped: [], message: null }]
+        : missing.optionalMissing
+          ? [
+              { cli: "az", state: "ready", version: "2.81.0", commands: 6003, generatedAt: Date.now(), skipped: [], message: null },
+              { cli: "kubectl", state: "missing", version: null, commands: 0, generatedAt: null, skipped: [], message: null },
+              { cli: "azd", state: "missing", version: null, commands: 0, generatedAt: null, skipped: [], message: null },
+            ]
+          : [{ cli: "az", state: "ready", version: "2.81.0", commands: 6003, generatedAt: Date.now(), skipped: [], message: null }],
+    ),
     listHistory: () => Promise.resolve(missing.history),
     // With resolver.on, every command is the fixture under its own id, with --name backed by a resolver.
     getCommand: (id: string) => Promise.resolve(resolver.on ? withNameResolver(id) : fixture),
@@ -384,5 +395,28 @@ test("the Settings item does nothing while another dialog is open", async () => 
     expect(useBridge.getState().modalOpen).toBe(true);
   } finally {
     useBridge.setState({ modalOpen: false });
+  }
+});
+
+test("installed kubectl commands group under their own heading; missing optional CLIs use the More CLIs popover", async () => {
+  missing.optionalMissing = true;
+  missing.extraIndex = [{ id: "kubectl get", cli: "kubectl", summary: "List Kubernetes resources.", risk: "low" }];
+  try {
+    useBridge.setState({ paletteOpen: true });
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    // Missing optional CLIs do not spam inline "Install kubectl:" banners in the palette footer.
+    expect(await screen.findByRole("button", { name: "More CLIs" })).toBeInTheDocument();
+    expect(screen.queryByText("Install kubectl:")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "More CLIs" }));
+    expect(await screen.findByText("winget install Kubernetes.kubectl")).toBeInTheDocument();
+    expect(screen.getByText("winget install Microsoft.Azd")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Search commands" }), "kubectl");
+    expect(await screen.findByText("Kubernetes CLI (kubectl)")).toBeInTheDocument();
+  } finally {
+    missing.optionalMissing = false;
+    missing.extraIndex = [];
+    useBridge.setState({ paletteOpen: false });
   }
 });

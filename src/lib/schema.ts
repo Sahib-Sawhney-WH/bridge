@@ -1,5 +1,5 @@
 // Mirror of src-tauri/src/catalog/schema.rs. Change both, plus tests/fixtures/catalog, together.
-export type Cli = "az" | "pac";
+export type Cli = "az" | "pac" | "azd" | "func" | "kubectl";
 export type Risk = "low" | "medium" | "high";
 export type CommandStatus = "ga" | "preview" | "experimental" | "deprecated";
 export type ParamType = "string" | "int" | "bool" | "enum" | "json" | "file" | "list";
@@ -67,7 +67,12 @@ export type PacState =
   | { state: "missing" }
   | { state: "signedOut" }
   | { state: "signedIn"; profileName: string | null; user: string; environmentName: string | null; environmentUrl: string | null };
-export type AppContext = { az: AzState; pac: PacState };
+export type KubeState =
+  | { state: "missing" }
+  | { state: "noContext" }
+  | { state: "active"; context: string; cluster: string | null; namespace: string | null };
+export type KubeContext = { name: string; cluster: string | null; namespace: string | null; current: boolean };
+export type AppContext = { az: AzState; pac: PacState; kube: KubeState };
 export type Subscription = { id: string; name: string; tenantId: string; isDefault: boolean };
 export type PacProfile = {
   index: number; active: boolean; name: string | null; user: string; cloud: string | null;
