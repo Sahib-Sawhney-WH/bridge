@@ -1,0 +1,23 @@
+kubectl controls the Kubernetes cluster manager.
+
+Basic Commands (Beginner):
+  create          Create a resource from a file or from stdin
+  get             Display one or many resources
+
+Deploy Commands:
+  rollout         Manage the rollout of a resource
+  scale           Set a new size for a deployment, replica set, or replication controller
+
+Cluster Management Commands:
+  cordon          Mark node as unschedulable
+  drain           Drain node in preparation for maintenance
+
+Advanced Commands:
+  apply           Apply a configuration to a resource by file name or stdin
+  delete          Delete resources by file names, stdin, resources and names, or by resources and label selector
+  replace         Replace a resource by file name or stdin
+
+Other Commands:
+  completion      Output shell completion code for the specified shell
+  config          Modify kubeconfig files
+  help            Help about any command

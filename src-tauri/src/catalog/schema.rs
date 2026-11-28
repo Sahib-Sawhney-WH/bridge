@@ -5,15 +5,21 @@ use serde::{Deserialize, Serialize};
 pub enum Cli {
     Az,
     Pac,
+    Azd,
+    Func,
+    Kubectl,
 }
 
 impl Cli {
-    pub const ALL: [Cli; 2] = [Cli::Az, Cli::Pac];
+    pub const ALL: [Cli; 5] = [Cli::Az, Cli::Pac, Cli::Azd, Cli::Func, Cli::Kubectl];
 
     pub fn program(&self) -> &'static str {
         match self {
             Cli::Az => "az",
             Cli::Pac => "pac",
+            Cli::Azd => "azd",
+            Cli::Func => "func",
+            Cli::Kubectl => "kubectl",
         }
     }
 
@@ -175,7 +181,12 @@ mod tests {
     #[test]
     fn program_names() {
         assert_eq!(Cli::from_program("pac"), Some(Cli::Pac));
+        assert_eq!(Cli::from_program("azd"), Some(Cli::Azd));
+        assert_eq!(Cli::from_program("func"), Some(Cli::Func));
+        assert_eq!(Cli::from_program("kubectl"), Some(Cli::Kubectl));
         assert_eq!(Cli::from_program("powershell"), None);
+        assert_eq!(Cli::from_program("aws"), None);
         assert_eq!(Cli::Az.program(), "az");
+        assert_eq!(Cli::Kubectl.program(), "kubectl");
     }
 }

@@ -1,6 +1,10 @@
 pub mod adapter;
 pub mod az;
+pub mod azd;
 pub mod cache;
+pub mod func;
+pub mod help_walk;
+pub mod kubectl;
 pub mod overlay;
 pub mod pac;
 pub mod risk;

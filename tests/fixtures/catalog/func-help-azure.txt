@@ -1,0 +1,4 @@
+Usage: func azure [context] <action> [-/--options]
+
+Contexts:
+  functionapp   Commands for working with Azure Function Apps

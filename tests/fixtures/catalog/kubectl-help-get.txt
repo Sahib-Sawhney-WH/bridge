@@ -1,0 +1,17 @@
+Display one or many resources.
+
+Options:
+    -A, --all-namespaces=false:
+        If present, list the requested object(s) across all namespaces.
+
+    -f, --filename=[]:
+        Filename, directory, or URL to files identifying the resource to get from a server.
+
+    -n, --namespace='':
+        If present, the namespace scope for this CLI request.
+
+    -o, --output='':
+        Output format. One of: (json, yaml, name, wide).
+
+    -l, --selector='':
+        Selector (label query) to filter on.

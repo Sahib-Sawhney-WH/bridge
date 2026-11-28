@@ -1,0 +1,7 @@
+Usage: func azure functionapp publish <FunctionAppName> [options]
+
+Options:
+  --force                    Force publish even if remote settings differ
+  --build-remote             Perform build on Azure instead of locally
+  --publish-local-settings   Publish local.settings.json values to Azure
+  --slot [-s]                Deployment slot name

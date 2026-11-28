@@ -21,7 +21,7 @@ pub const RESERVED: &[&str] = &[
     "erroractionpreference", "psnativecommandargumentpassing", "verbosepreference", "confirmpreference",
     "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest", "iswindows",
     "islinux", "ismacos", "iscoreclr", "switch", "stacktrace", "pscmdlet", "psboundparameters", "psscriptroot",
-    "pscommandpath", "rb_out", "rb_item", "rb_failed", "rb_total", "rb_status",
+    "pscommandpath", "rb_out", "rb_item", "rb_failed", "rb_total", "rb_status", "kubeconfig", "azd_config_dir",
 ];
 
 const MAX_LINE: usize = 200;
@@ -170,12 +170,14 @@ fn check_step(rb: &RunbookFile, n: usize, step: &Step) -> Result<(), String> {
         return Err(at(&format!("the title must be one line of at most {MAX_LINE} characters.")));
     }
     let parsed: Vec<Vec<Part>> = step.argv.iter().map(|a| parts(a).map_err(|e| at(&e))).collect::<Result<_, _>>()?;
-    let program = parsed.first().ok_or_else(|| at("only az and pac commands can run from Bridge."))?;
+    let program = parsed
+        .first()
+        .ok_or_else(|| at("only az, pac, azd, func and kubectl commands can run from Bridge."))?;
     if has_var(program) {
         return Err(at("a variable can't be part of the command path."));
     }
-    if !matches!(program.as_slice(), [Part::Lit(l)] if l == "az" || l == "pac") {
-        return Err(at("only az and pac commands can run from Bridge."));
+    if !matches!(program.as_slice(), [Part::Lit(l)] if crate::catalog::schema::Cli::from_program(l).is_some()) {
+        return Err(at("only az, pac, azd, func and kubectl commands can run from Bridge."));
     }
     // The command path is the leading run of non-flag words after the program (as `id_from_argv` reads it).
     let path_end = step.argv.iter().skip(1).position(|a| a.starts_with('-')).map_or(step.argv.len(), |i| i + 1);
@@ -423,10 +425,13 @@ mod tests {
 
     #[test]
     fn argv_must_start_with_a_known_cli() {
-        let e = "Step 1: only az and pac commands can run from Bridge.";
-        assert_eq!(rb("  a: {}", r#"["kubectl", "get"]"#).unwrap_err(), e);
+        let e = "Step 1: only az, pac, azd, func and kubectl commands can run from Bridge.";
+        assert_eq!(rb("  a: {}", r#"["aws", "s3", "ls"]"#).unwrap_err(), e);
         assert_eq!(rb("  a: {}", "[]").unwrap_err(), e);
         assert!(rb("  a: {}", r#"["pac", "env", "list"]"#).is_ok());
+        assert!(rb("  a: {}", r#"["kubectl", "get", "pods"]"#).is_ok());
+        assert!(rb("  a: {}", r#"["azd", "up"]"#).is_ok());
+        assert!(rb("  a: {}", r#"["func", "start"]"#).is_ok());
     }
 
     #[test]
