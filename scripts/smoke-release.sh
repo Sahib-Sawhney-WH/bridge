@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SECONDS_WAIT="${2:-10}"
+SECONDS_WAIT="${2:-30}"
 
 if [ "${1:-}" != "" ]; then
   BIN="$1"
@@ -39,16 +39,26 @@ trap cleanup EXIT
 
 BRIDGE_HOME="$DATA" "$BIN" &
 PID=$!
-sleep "$SECONDS_WAIT"
 
+deadline=$(( $(date +%s) + SECONDS_WAIT ))
+while [ ! -f "$DATA/history.db" ]; do
+  if ! kill -0 "$PID" 2>/dev/null; then
+    wait "$PID" || status=$?
+    echo "The release build exited early (exit code ${status:-0})." >&2
+    exit 1
+  fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "The release build didn't create history.db within ${SECONDS_WAIT}s. Contents of $DATA:" >&2
+    ls -la "$DATA" >&2 || true
+    exit 1
+  fi
+  sleep 0.5
+done
+
+sleep 2
 if ! kill -0 "$PID" 2>/dev/null; then
   wait "$PID" || status=$?
-  echo "The release build exited early (exit code ${status:-0})." >&2
-  exit 1
-fi
-
-if [ ! -f "$DATA/history.db" ]; then
-  echo "The release build didn't create history.db." >&2
+  echo "The release build exited after startup (exit code ${status:-0})." >&2
   exit 1
 fi
 

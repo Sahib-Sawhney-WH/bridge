@@ -203,6 +203,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           BRIDGE_UPDATER_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY }}
       - name: Start the release build
+        env:
+          NO_AT_BRIDGE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: xvfb-run -a bash scripts/smoke-release.sh
       - uses: actions/upload-artifact@v4
         with:
