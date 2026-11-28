@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::Url;
 
 use crate::error::{poisoned, AppError, AppResult};
-use crate::policy::UpdatePolicy;
+use crate::policy::{AdminPolicy, UpdatePolicy};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -16,6 +16,59 @@ pub enum Theme {
     System,
     Light,
     Dark,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AiProvider {
+    #[default]
+    AzureOpenAi,
+    Local,
+    OpenAiCompatible,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AzureAuthMode {
+    #[default]
+    EntraId,
+    ApiKey,
+}
+
+/// Optional AI assist configuration stored in `settings.json`.
+/// Never contains secrets: API keys live only in the OS credential store or `BRIDGE_AI_API_KEY`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiSettings {
+    pub enabled: bool,
+    pub provider: AiProvider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_version: Option<String>,
+    pub azure_auth: AzureAuthMode,
+}
+
+impl AiSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSettingsPatch {
+    pub enabled: Option<bool>,
+    pub provider: Option<AiProvider>,
+    pub endpoint: Option<String>,
+    pub model: Option<String>,
+    pub deployment: Option<String>,
+    pub api_version: Option<String>,
+    pub azure_auth: Option<AzureAuthMode>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -40,6 +93,8 @@ pub struct Settings {
     pub default_shell: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runbook_libraries: Vec<RunbookLibraryConfig>,
+    #[serde(default, skip_serializing_if = "AiSettings::is_default")]
+    pub ai: AiSettings,
 }
 
 /// `update_url: Some("")` clears the address; `default_shell: Some("")` resets to the platform default.
@@ -49,6 +104,7 @@ pub struct SettingsPatch {
     pub theme: Option<Theme>,
     pub update_url: Option<String>,
     pub default_shell: Option<String>,
+    pub ai: Option<AiSettingsPatch>,
 }
 
 pub struct SettingsStore {
@@ -78,20 +134,60 @@ impl SettingsStore {
         Ok(self.current.lock().map_err(poisoned)?.clone())
     }
 
-    pub fn update(&self, patch: SettingsPatch, policy: &UpdatePolicy, allowed_shells: &[&str]) -> AppResult<Settings> {
+    pub fn update(&self, patch: SettingsPatch, policy: &AdminPolicy, allowed_shells: &[&str]) -> AppResult<Settings> {
         let mut guard = self.current.lock().map_err(poisoned)?;
         let mut next = guard.clone();
         if let Some(theme) = patch.theme {
             next.theme = theme;
         }
         if let Some(raw) = patch.update_url {
-            if *policy != UpdatePolicy::Unset {
+            if policy.update != UpdatePolicy::Unset {
                 return Err(AppError::Invalid("Your organization sets the update address.".into()));
             }
             next.update_url = validate_update_url(&raw)?.map(String::from);
         }
         if let Some(raw) = patch.default_shell {
             next.default_shell = validate_default_shell(&raw, allowed_shells)?;
+        }
+        if let Some(ai_patch) = patch.ai {
+            if ai_patch.enabled == Some(true) && policy.ai_locked_off() {
+                return Err(AppError::PolicyBlocked(
+                    "AI assist is disabled by your organization's policy.".into(),
+                ));
+            }
+            if let Some(enabled) = ai_patch.enabled {
+                next.ai.enabled = enabled;
+            }
+            if let Some(provider) = ai_patch.provider {
+                next.ai.provider = provider;
+            }
+            if let Some(azure_auth) = ai_patch.azure_auth {
+                next.ai.azure_auth = azure_auth;
+            }
+            if let Some(raw) = ai_patch.endpoint {
+                let parsed = validate_ai_endpoint(next.ai.provider, &raw)?;
+                if let Some(ref url) = parsed {
+                    if !policy.ai_locked_off() {
+                        policy.check_ai_endpoint(url)?;
+                    }
+                }
+                next.ai.endpoint = parsed.map(String::from);
+            } else if next.ai.enabled {
+                if let Some(ref existing) = next.ai.endpoint {
+                    if let Some(url) = validate_ai_endpoint(next.ai.provider, existing)? {
+                        policy.check_ai_endpoint(&url)?;
+                    }
+                }
+            }
+            if let Some(raw) = ai_patch.model {
+                next.ai.model = trim_opt(&raw);
+            }
+            if let Some(raw) = ai_patch.deployment {
+                next.ai.deployment = trim_opt(&raw);
+            }
+            if let Some(raw) = ai_patch.api_version {
+                next.ai.api_version = trim_opt(&raw);
+            }
         }
         self.save(&next)?;
         *guard = next.clone();
@@ -159,6 +255,56 @@ impl SettingsStore {
             return Err(err.into());
         }
         Ok(())
+    }
+}
+
+fn trim_opt(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// Validates an AI endpoint URL according to provider security rules:
+/// - `Local`: strictly `http://` on loopback (`localhost`, `127.0.0.1`, or `[::1]`).
+/// - `AzureOpenAi` / `OpenAiCompatible`: strictly `https://` with a host.
+///
+/// Empty means unset.
+pub fn validate_ai_endpoint(provider: AiProvider, raw: &str) -> AppResult<Option<Url>> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let url = raw.parse::<Url>().map_err(|_| match provider {
+        AiProvider::Local => AppError::Invalid(
+            "Local AI endpoints must use http://localhost, http://127.0.0.1, or http://[::1].".into(),
+        ),
+        AiProvider::AzureOpenAi | AiProvider::OpenAiCompatible => {
+            AppError::Invalid("Use an https:// address.".into())
+        }
+    })?;
+    match provider {
+        AiProvider::Local => {
+            let is_loopback = url.host_str().is_some_and(|h| {
+                if h.eq_ignore_ascii_case("localhost") {
+                    return true;
+                }
+                let bare = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(h);
+                bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+            });
+            if url.scheme() == "http" && is_loopback {
+                Ok(Some(url))
+            } else {
+                Err(AppError::Invalid(
+                    "Local AI endpoints must use http://localhost, http://127.0.0.1, or http://[::1].".into(),
+                ))
+            }
+        }
+        AiProvider::AzureOpenAi | AiProvider::OpenAiCompatible => {
+            if url.scheme() == "https" && url.host_str().is_some_and(|h| !h.is_empty()) {
+                Ok(Some(url))
+            } else {
+                Err(AppError::Invalid("Use an https:// address.".into()))
+            }
+        }
     }
 }
 
@@ -239,8 +385,8 @@ mod tests {
         let s = SettingsStore::open(path.clone());
         let out = s
             .update(
-                SettingsPatch { theme: Some(Theme::Dark), update_url: Some(" https://updates.contoso.com/bridge.json ".into()), default_shell: None },
-                &Policy::Unset,
+                SettingsPatch { theme: Some(Theme::Dark), update_url: Some(" https://updates.contoso.com/bridge.json ".into()), default_shell: None, ai: None },
+                &AdminPolicy::unset(),
                 &[],
             )
             .unwrap();
@@ -255,8 +401,8 @@ mod tests {
     fn empty_update_url_turns_updates_off() {
         let dir = tempfile::tempdir().unwrap();
         let s = SettingsStore::open(dir.path().join("settings.json"));
-        s.update(SettingsPatch { theme: None, update_url: Some("https://a.example/u.json".into()), default_shell: None }, &Policy::Unset, &[]).unwrap();
-        let out = s.update(SettingsPatch { theme: None, update_url: Some("   ".into()), default_shell: None }, &Policy::Unset, &[]).unwrap();
+        s.update(SettingsPatch { theme: None, update_url: Some("https://a.example/u.json".into()), default_shell: None, ai: None }, &AdminPolicy::unset(), &[]).unwrap();
+        let out = s.update(SettingsPatch { theme: None, update_url: Some("   ".into()), default_shell: None, ai: None }, &AdminPolicy::unset(), &[]).unwrap();
         assert_eq!(out.update_url, None);
     }
 
@@ -273,14 +419,15 @@ mod tests {
     fn locked_url_cannot_be_changed() {
         let dir = tempfile::tempdir().unwrap();
         let s = SettingsStore::open(dir.path().join("settings.json"));
-        let policy = Policy::UpdateUrl("https://corp.example/u.json".parse().unwrap());
+        let mut policy = AdminPolicy::unset();
+        policy.update = Policy::UpdateUrl("https://corp.example/u.json".parse().unwrap());
         let err = s
-            .update(SettingsPatch { theme: None, update_url: Some("https://mine.example/u.json".into()), default_shell: None }, &policy, &[])
+            .update(SettingsPatch { theme: None, update_url: Some("https://mine.example/u.json".into()), default_shell: None, ai: None }, &policy, &[])
             .unwrap_err();
         assert_eq!(err.to_string(), "Your organization sets the update address.");
         // The theme and default shell can still change under a policy.
         let updated = s
-            .update(SettingsPatch { theme: Some(Theme::Light), update_url: None, default_shell: Some("pwsh".into()) }, &policy, &["powershell", "pwsh"])
+            .update(SettingsPatch { theme: Some(Theme::Light), update_url: None, default_shell: Some("pwsh".into()), ai: None }, &policy, &["powershell", "pwsh"])
             .unwrap();
         assert_eq!(updated.theme, Theme::Light);
         assert_eq!(updated.default_shell.as_deref(), Some("pwsh"));
@@ -291,12 +438,67 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = SettingsStore::open(dir.path().join("settings.json"));
         let allowed = ["powershell", "pwsh"];
-        let out = s.update(SettingsPatch { default_shell: Some(" pwsh ".into()), ..Default::default() }, &Policy::Unset, &allowed).unwrap();
+        let out = s.update(SettingsPatch { default_shell: Some(" pwsh ".into()), ..Default::default() }, &AdminPolicy::unset(), &allowed).unwrap();
         assert_eq!(out.default_shell.as_deref(), Some("pwsh"));
-        let cleared = s.update(SettingsPatch { default_shell: Some("".into()), ..Default::default() }, &Policy::Unset, &allowed).unwrap();
+        let cleared = s.update(SettingsPatch { default_shell: Some("".into()), ..Default::default() }, &AdminPolicy::unset(), &allowed).unwrap();
         assert_eq!(cleared.default_shell, None);
-        let err = s.update(SettingsPatch { default_shell: Some("/bin/evil".into()), ..Default::default() }, &Policy::Unset, &allowed).unwrap_err();
+        let err = s.update(SettingsPatch { default_shell: Some("/bin/evil".into()), ..Default::default() }, &AdminPolicy::unset(), &allowed).unwrap_err();
         assert_eq!(err.to_string(), "Choose one of the installed shells.");
+    }
+
+    #[test]
+    fn ai_settings_validate_endpoints_enforce_policy_and_store_no_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let s = SettingsStore::open(path.clone());
+
+        // Local rejects non-loopback http and https.
+        assert!(validate_ai_endpoint(AiProvider::Local, "http://192.168.1.5:11434").is_err());
+        assert!(validate_ai_endpoint(AiProvider::Local, "https://localhost:11434").is_err());
+        assert!(validate_ai_endpoint(AiProvider::Local, "http://localhost:11434/v1").is_ok());
+        assert!(validate_ai_endpoint(AiProvider::Local, "http://127.0.0.1:11434").is_ok());
+        assert!(validate_ai_endpoint(AiProvider::Local, "http://[::1]:11434").is_ok());
+
+        // Cloud providers reject plain http.
+        assert!(validate_ai_endpoint(AiProvider::AzureOpenAi, "http://contoso.openai.azure.com").is_err());
+        assert!(validate_ai_endpoint(AiProvider::OpenAiCompatible, "http://api.openai.com/v1").is_err());
+
+        // Policy lock prevents enabling AI.
+        let mut locked = AdminPolicy::unset();
+        locked.allow_ai = Some(false);
+        let err = s
+            .update(
+                SettingsPatch {
+                    ai: Some(AiSettingsPatch { enabled: Some(true), ..Default::default() }),
+                    ..Default::default()
+                },
+                &locked,
+                &[],
+            )
+            .unwrap_err();
+        assert!(matches!(err, AppError::PolicyBlocked(_)));
+
+        // Valid config saves cleanly and never serializes any apiKey field.
+        let saved = s
+            .update(
+                SettingsPatch {
+                    ai: Some(AiSettingsPatch {
+                        enabled: Some(true),
+                        provider: Some(AiProvider::Local),
+                        endpoint: Some("http://localhost:11434/v1".into()),
+                        model: Some("llama3.1".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                &AdminPolicy::unset(),
+                &[],
+            )
+            .unwrap();
+        assert!(saved.ai.enabled);
+        assert_eq!(saved.ai.provider, AiProvider::Local);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.to_ascii_lowercase().contains("apikey"), "settings.json must never store API keys: {raw}");
     }
 
     #[test]

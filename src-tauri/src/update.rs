@@ -353,8 +353,8 @@ mod tests {
         // Third check: the policy value is gone, so the user's own address applies.
         store
             .update(
-                crate::settings::SettingsPatch { theme: None, update_url: Some("https://mine.example/u.json".into()), default_shell: None },
-                &Policy::Unset,
+                crate::settings::SettingsPatch { theme: None, update_url: Some("https://mine.example/u.json".into()), default_shell: None, ai: None },
+                &crate::policy::AdminPolicy::unset(),
                 &[],
             )
             .unwrap();
@@ -411,8 +411,8 @@ mod tests {
         assert_eq!(err(install_allowed(&store, || Policy::Unset, true, Some(&mine))), "Updates are turned off.");
         store
             .update(
-                crate::settings::SettingsPatch { theme: None, update_url: Some(mine.to_string()), default_shell: None },
-                &Policy::Unset,
+                crate::settings::SettingsPatch { theme: None, update_url: Some(mine.to_string()), default_shell: None, ai: None },
+                &crate::policy::AdminPolicy::unset(),
                 &[],
             )
             .unwrap();

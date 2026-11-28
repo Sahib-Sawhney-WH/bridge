@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod audit;
 pub mod catalog;
 pub mod contexts;
@@ -183,6 +184,10 @@ pub fn run() {
             ipc::refresh_runbook_library,
             ipc::get_settings,
             ipc::set_settings,
+            ipc::ai_suggest,
+            ipc::ai_test_connection,
+            ipc::ai_set_api_key,
+            ipc::ai_clear_api_key,
             ipc::policy_status,
             ipc::command_block,
             ipc::update_status,

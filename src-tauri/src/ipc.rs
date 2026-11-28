@@ -925,8 +925,9 @@ pub async fn refresh_runbook_library(settings: State<'_, SettingsState>, id: Str
 
 // ---- Settings ----
 
+use crate::ai::{AiKeySource, AiKeyStatus, AiSuggestResult, AiTestResult};
 use crate::policy::{self, AdminPolicy, PolicySummary};
-use crate::settings::{update_config, Settings, SettingsPatch, SettingsStore, Theme};
+use crate::settings::{update_config, AiSettings, Settings, SettingsPatch, SettingsStore, Theme};
 
 pub struct SettingsState {
     pub store: SettingsStore,
@@ -944,12 +945,22 @@ pub struct SettingsView {
     pub available_shells: Vec<crate::runner::shell::ShellChoice>,
     pub active_shell_label: String,
     pub policy: PolicySummary,
+    pub ai: AiSettings,
+    pub ai_locked_off: bool,
+    pub ai_allowed_endpoints: Vec<String>,
+    pub ai_has_api_key: bool,
+    pub ai_key_source: AiKeySource,
 }
 
 /// Never fails: an unreadable exe path only means this process can't update.
 fn view(settings: &Settings, policy: &AdminPolicy) -> SettingsView {
     let config = update_config(settings, &policy.update);
     let resolved = crate::runner::shell::resolve_shell(settings.default_shell.as_deref(), vec![]);
+    let key = crate::ai::key_status();
+    let mut ai = settings.ai.clone();
+    if policy.ai_locked_off() {
+        ai.enabled = false;
+    }
     SettingsView {
         theme: settings.theme,
         update_url: config.url.map(String::from),
@@ -959,6 +970,11 @@ fn view(settings: &Settings, policy: &AdminPolicy) -> SettingsView {
         available_shells: crate::runner::shell::available_shells(),
         active_shell_label: resolved.label,
         policy: policy.summary(),
+        ai,
+        ai_locked_off: policy.ai_locked_off(),
+        ai_allowed_endpoints: policy.allowed_ai_endpoints.clone(),
+        ai_has_api_key: key.has_api_key,
+        ai_key_source: key.source,
     }
 }
 
@@ -1003,7 +1019,7 @@ pub fn set_settings(
     let before_shell = current.default_shell.clone();
     let shells = crate::runner::shell::available_shells();
     let allowed: Vec<&str> = shells.iter().map(|s| s.id.as_str()).collect();
-    let updated = settings.store.update(patch, &policy.update, &allowed)?;
+    let updated = settings.store.update(patch, &policy, &allowed)?;
     apply_window_theme(&app, updated.theme);
     let result = view(&updated, &policy);
     if before_shell != updated.default_shell {
@@ -1032,6 +1048,42 @@ pub fn set_settings(
 /// A newly set or changed address is checked right away. Turning updates off checks nothing.
 fn should_check_after_save(before: Option<&tauri::Url>, after: Option<&tauri::Url>) -> bool {
     after.is_some() && before != after
+}
+
+// ---- AI Assist ----
+
+#[tauri::command]
+pub async fn ai_suggest(
+    state: State<'_, AppState>,
+    settings: State<'_, SettingsState>,
+    prompt: String,
+) -> AppResult<AiSuggestResult> {
+    let cfg = settings.store.get()?.ai;
+    let policy = policy::read_admin_policy();
+    let az_launcher = launcher_for(&state, Cli::Az).ok();
+    let catalog = Arc::clone(&state.catalog);
+    crate::ai::suggest(&cfg, &policy, &catalog, az_launcher, &prompt).await
+}
+
+#[tauri::command]
+pub async fn ai_test_connection(
+    state: State<'_, AppState>,
+    settings: State<'_, SettingsState>,
+) -> AppResult<AiTestResult> {
+    let cfg = settings.store.get()?.ai;
+    let policy = policy::read_admin_policy();
+    let az_launcher = launcher_for(&state, Cli::Az).ok();
+    crate::ai::test_connection(&cfg, &policy, az_launcher).await
+}
+
+#[tauri::command]
+pub async fn ai_set_api_key(key: String) -> AppResult<AiKeyStatus> {
+    blocking(move || crate::ai::set_api_key(&key)).await
+}
+
+#[tauri::command]
+pub async fn ai_clear_api_key() -> AppResult<AiKeyStatus> {
+    blocking(crate::ai::clear_api_key).await
 }
 
 // ---- Updates ----

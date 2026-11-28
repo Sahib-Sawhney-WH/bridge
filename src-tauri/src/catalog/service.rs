@@ -214,6 +214,15 @@ impl CatalogService {
         entries.values().find_map(|e| e.commands.iter().find(|c| c.id == id).cloned())
     }
 
+    pub fn all_commands(&self) -> Vec<CommandSchema> {
+        let Ok(entries) = self.entries.read() else { return vec![] };
+        Cli::ALL
+            .iter()
+            .filter_map(|c| entries.get(c))
+            .flat_map(|e| e.commands.iter().cloned())
+            .collect()
+    }
+
     pub fn launcher(&self, cli: Cli) -> Option<Launcher> {
         let cached = self.entries.read().ok()?.get(&cli)?.launcher.clone();
         cached.or_else(|| self.adapters.iter().find(|a| a.cli() == cli)?.locate())

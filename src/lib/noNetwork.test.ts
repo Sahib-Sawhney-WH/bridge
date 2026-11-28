@@ -31,6 +31,9 @@ test.each([
 const ALLOWED_URLS = [
   'placeholder="https://updates.example.com/bridge.json"',
   'placeholder="https://contoso.crm.dynamics.com"',
+  '"https://my-resource.openai.azure.com"',
+  '"http://localhost:11434/v1"',
+  '"https://api.openai.com/v1"',
 ];
 
 test("the only web addresses in the sources are input placeholders", () => {

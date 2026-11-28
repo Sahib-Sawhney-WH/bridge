@@ -169,6 +169,55 @@ impl AdminPolicy {
         }
         false
     }
+
+    /// True when AI assist is locked off (either explicitly via `allowAi: false` or via a corrupt policy).
+    pub fn ai_locked_off(&self) -> bool {
+        self.corrupt.is_some() || self.allow_ai == Some(false)
+    }
+
+    /// Checks whether AI assist may be used against `endpoint` under this policy.
+    pub fn check_ai_endpoint(&self, endpoint: &Url) -> crate::error::AppResult<()> {
+        if self.corrupt.is_some() {
+            return Err(crate::error::AppError::PolicyBlocked(CORRUPT_POLICY_MSG.into()));
+        }
+        if self.allow_ai == Some(false) {
+            return Err(crate::error::AppError::PolicyBlocked(
+                "AI assist is disabled by your organization's policy.".into(),
+            ));
+        }
+        if !self.allowed_ai_endpoints.is_empty() {
+            let Some(actual) = normalized_origin(endpoint) else {
+                return Err(crate::error::AppError::PolicyBlocked(
+                    "That AI endpoint isn't allowed by your organization's policy.".into(),
+                ));
+            };
+            let allowed = self.allowed_ai_endpoints.iter().any(|entry| {
+                entry
+                    .parse::<Url>()
+                    .ok()
+                    .and_then(|u| normalized_origin(&u))
+                    .is_some_and(|o| o == actual)
+            });
+            if !allowed {
+                return Err(crate::error::AppError::PolicyBlocked(
+                    "That AI endpoint isn't allowed by your organization's policy.".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Normalizes a URL's origin (`scheme://host[:port]`) for policy allowlist matching.
+fn normalized_origin(url: &Url) -> Option<String> {
+    let scheme = url.scheme().to_ascii_lowercase();
+    let host = url.host_str()?.to_ascii_lowercase();
+    let port = url.port_or_known_default();
+    let omit_port = (scheme == "https" && port == Some(443)) || (scheme == "http" && port == Some(80));
+    match port {
+        Some(p) if !omit_port => Some(format!("{scheme}://{host}:{p}")),
+        _ => Some(format!("{scheme}://{host}")),
+    }
 }
 
 /// Prefix match (case-insensitive per token) against both the catalog `command_id` and `argv`'s
@@ -718,6 +767,36 @@ mod tests {
         assert!(glob_match_ci("*prod*", "my-prod-cluster"));
         assert!(glob_match_ci("exact", "EXACT"));
         assert!(!glob_match_ci("exact", "exact2"));
+    }
+
+    #[test]
+    fn ai_policy_lock_and_endpoint_allowlist() {
+        let mut p = AdminPolicy::unset();
+        let azure: Url = "https://northwind.openai.azure.com/openai/deployments/gpt4o/chat/completions".parse().unwrap();
+        let other: Url = "https://api.openai.com/v1/chat/completions".parse().unwrap();
+        let local: Url = "http://localhost:11434/v1/chat/completions".parse().unwrap();
+
+        assert!(!p.ai_locked_off());
+        assert!(p.check_ai_endpoint(&azure).is_ok());
+
+        p.allow_ai = Some(false);
+        assert!(p.ai_locked_off());
+        assert!(matches!(p.check_ai_endpoint(&azure), Err(crate::error::AppError::PolicyBlocked(_))));
+
+        p.allow_ai = Some(true);
+        p.allowed_ai_endpoints = vec![
+            "https://NORTHWIND.openai.azure.com:443".into(),
+            "http://localhost:11434".into(),
+        ];
+        assert!(p.check_ai_endpoint(&azure).is_ok());
+        assert!(p.check_ai_endpoint(&local).is_ok());
+        assert!(matches!(p.check_ai_endpoint(&other), Err(crate::error::AppError::PolicyBlocked(_))));
+        let wrong_port: Url = "http://localhost:8080/v1/chat/completions".parse().unwrap();
+        assert!(matches!(p.check_ai_endpoint(&wrong_port), Err(crate::error::AppError::PolicyBlocked(_))));
+
+        let corrupt = AdminPolicy::corrupt("bad json");
+        assert!(corrupt.ai_locked_off());
+        assert!(matches!(corrupt.check_ai_endpoint(&azure), Err(crate::error::AppError::PolicyBlocked(_))));
     }
 
     #[cfg(windows)]

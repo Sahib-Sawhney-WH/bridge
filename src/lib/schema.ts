@@ -182,6 +182,39 @@ export type RunbookTag = { name: string; step: number; item?: number };
 
 export type Theme = "system" | "light" | "dark";
 export type ShellChoice = { id: string; label: string };
+export type AiProvider = "azureOpenAi" | "local" | "openaiCompatible";
+export type AzureAuthMode = "entraId" | "apiKey";
+export type AiKeySource = "env" | "keychain" | "none";
+export type AiSettings = {
+  enabled: boolean;
+  provider: AiProvider;
+  endpoint?: string | null;
+  model?: string | null;
+  deployment?: string | null;
+  apiVersion?: string | null;
+  azureAuth: AzureAuthMode;
+};
+export type AiSettingsPatch = {
+  enabled?: boolean;
+  provider?: AiProvider;
+  endpoint?: string;
+  model?: string;
+  deployment?: string;
+  apiVersion?: string;
+  azureAuth?: AzureAuthMode;
+};
+export type AiKeyStatus = { hasApiKey: boolean; source: AiKeySource };
+export type AiSuggestion = {
+  commandId: string;
+  summary: string;
+  risk: Risk;
+  explanation: string;
+  values: Record<string, string | boolean>;
+  droppedFlags: number;
+  blockedReason?: string;
+};
+export type AiSuggestResult = { suggestions: AiSuggestion[]; note?: string };
+export type AiTestResult = { ok: boolean; message: string };
 export type PolicySummary = {
   active: boolean;
   corrupt: boolean;
@@ -201,6 +234,11 @@ export type Settings = {
   availableShells: ShellChoice[];
   activeShellLabel: string;
   policy?: PolicySummary;
+  ai?: AiSettings;
+  aiLockedOff?: boolean;
+  aiAllowedEndpoints?: string[];
+  aiHasApiKey?: boolean;
+  aiKeySource?: AiKeySource;
 };
-export type SettingsPatch = { theme?: Theme; updateUrl?: string; defaultShell?: string };
+export type SettingsPatch = { theme?: Theme; updateUrl?: string; defaultShell?: string; ai?: AiSettingsPatch };
 export type UpdateInfo = { version: string; notes: string | null };

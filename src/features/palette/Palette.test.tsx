@@ -15,6 +15,10 @@ const rb = vi.hoisted(() => ({
   imp: vi.fn((..._a: unknown[]) => Promise.resolve(null as unknown)),
 }));
 const resolver = vi.hoisted(() => ({ on: false, resolve: vi.fn((..._a: unknown[]) => Promise.resolve({ options: [] })) }));
+const aiMock = vi.hoisted(() => ({
+  enabled: false,
+  suggest: vi.fn((..._a: unknown[]) => Promise.resolve({ suggestions: [] as unknown[], note: undefined as string | undefined })),
+}));
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     searchIndex: () => Promise.resolve([
@@ -41,6 +45,19 @@ vi.mock("../../lib/ipc", () => ({
     listRunbooks: () => Promise.resolve(rb.list),
     getRunbook: (...a: unknown[]) => rb.get(...a),
     importRunbook: (...a: unknown[]) => rb.imp(...a),
+    getSettings: () =>
+      Promise.resolve({
+        theme: "system",
+        updateUrl: null,
+        updateUrlLocked: false,
+        canUpdate: false,
+        defaultShell: null,
+        availableShells: [],
+        activeShellLabel: "PowerShell",
+        ai: { enabled: aiMock.enabled, provider: "local", azureAuth: "entraId" },
+        aiLockedOff: false,
+      }),
+    aiSuggest: (...a: unknown[]) => aiMock.suggest(...a),
   },
 }));
 
@@ -417,6 +434,49 @@ test("installed kubectl commands group under their own heading; missing optional
   } finally {
     missing.optionalMissing = false;
     missing.extraIndex = [];
+    useBridge.setState({ paletteOpen: false });
+  }
+});
+
+test("Ask AI is hidden when disabled, shows grounded suggestions when enabled, and pre-fills the form without running", async () => {
+  useBridge.setState({ paletteOpen: true, command: null, values: {}, run: null });
+  const { unmount } = render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+  expect(screen.queryByRole("button", { name: /Ask AI/ })).not.toBeInTheDocument();
+  unmount();
+
+  aiMock.enabled = true;
+  aiMock.suggest.mockResolvedValueOnce({
+    suggestions: [
+      {
+        commandId: "az keyvault secret set",
+        summary: "Save a secret to a key vault",
+        risk: "medium",
+        explanation: "Stores a secret in your Key Vault.",
+        values: { "--vault-name": "kv-ops", "--name": "db-pass" },
+        droppedFlags: 1,
+      },
+    ],
+    note: undefined,
+  });
+  try {
+    useBridge.setState({ paletteOpen: true, command: null, values: {}, run: null });
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    const input = await screen.findByRole("textbox", { name: "Search commands" });
+    await userEvent.type(input, "store a secret in kv-ops");
+    await userEvent.click(await screen.findByRole("button", { name: /Ask AI/ }));
+
+    expect(aiMock.suggest).toHaveBeenCalledWith("store a secret in kv-ops");
+    expect(await screen.findByText("Stores a secret in your Key Vault.")).toBeInTheDocument();
+    expect(screen.getByText("Dropped 1 unsupported flag.")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /az keyvault secret set/ }));
+    await waitFor(() => expect(useBridge.getState().command?.id).toBe("az keyvault secret set"));
+    expect(useBridge.getState().values["--vault-name"]).toBe("kv-ops");
+    expect(useBridge.getState().values["--name"]).toBe("db-pass");
+    expect(useBridge.getState().values["--value"]).toBeUndefined();
+    expect(useBridge.getState().run).toBeNull();
+  } finally {
+    aiMock.enabled = false;
     useBridge.setState({ paletteOpen: false });
   }
 });

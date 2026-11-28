@@ -1,12 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowsClockwise, BookOpen, ClockCounterClockwise, DownloadSimple, Export, GearSix, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowsClockwise, BookOpen, ClockCounterClockwise, DownloadSimple, Export, GearSix, ListPlus, MagnifyingGlass, Sparkle } from "@phosphor-icons/react";
 import { formatCount } from "../../lib/format";
 import { ipc } from "../../lib/ipc";
 import { ariaMod, hasPrimaryMod, modLabel } from "../../lib/platform";
-import type { CatalogStatus, HistoryEntry, IndexEntry, RunbookSummary } from "../../lib/schema";
+import type { AiSuggestResult, AiSuggestion, CatalogStatus, HistoryEntry, IndexEntry, RunbookSummary } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { CLI_LABELS, CopyButton, CORE_CLIS, installCommand } from "../contexts/install";
 import { popoverClass } from "../contexts/styles";
@@ -14,6 +14,7 @@ import { RiskTag } from "../guardrails/RiskTag";
 import { captureFromHistory } from "../runbooks/capture";
 import { searchRunbooks } from "../runbooks/search";
 import { errorText, RUNBOOKS_KEY, useRunbook } from "../runbooks/store";
+import { SETTINGS_KEY } from "../settings/keys";
 import { openCommand } from "./openCommand";
 import { groupByCli, prepareTargets, recentCommands, search } from "./search";
 
@@ -76,8 +77,21 @@ export function Palette() {
   const [active, setActive] = useState(0);
   const [footerError, setFooterError] = useState<string | null>(null);
   const [refreshingLib, setRefreshingLib] = useState<string | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<AiSuggestResult | null>(null);
+  const aiSeq = useRef(0);
   const listRef = useRef<HTMLUListElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Only fetched when the palette is open; `skipToken` avoids warnings in unit tests that don't mock getSettings.
+  const settings = useQuery({
+    queryKey: SETTINGS_KEY,
+    queryFn: ipc.getSettings ? ipc.getSettings : skipToken,
+    staleTime: Infinity,
+    enabled: open,
+  });
+  const aiEnabled = Boolean(settings.data?.ai?.enabled && !settings.data?.aiLockedOff);
 
   const index = useQuery({ queryKey: ["index"], queryFn: ipc.searchIndex, staleTime: Infinity });
   const statuses = useQuery({ queryKey: ["catalogStatus"], queryFn: ipc.catalogStatus });
@@ -103,6 +117,12 @@ export function Palette() {
 
   useEffect(() => setActive(0), [query, mode]);
   useEffect(() => setFooterError(null), [mode, open]);
+  useEffect(() => {
+    aiSeq.current += 1;
+    setAiLoading(false);
+    setAiError(null);
+    setAiResult(null);
+  }, [query, mode, open]);
   useEffect(() => {
     if (!open) {
       setQuery("");
@@ -162,10 +182,41 @@ export function Palette() {
     setOpen(false);
   };
 
+  const askAi = async () => {
+    const prompt = query.trim();
+    if (!aiEnabled || mode !== "commands" || !prompt || aiLoading) return;
+    const seq = ++aiSeq.current;
+    setAiLoading(true);
+    setAiError(null);
+    setAiResult(null);
+    try {
+      const res = await ipc.aiSuggest(prompt);
+      if (seq !== aiSeq.current) return;
+      setAiResult(res);
+    } catch (e) {
+      if (seq !== aiSeq.current) return;
+      setAiError(errorText(e, "AI assist couldn't suggest a command."));
+    } finally {
+      if (seq === aiSeq.current) setAiLoading(false);
+    }
+  };
+
+  const pickSuggestion = async (s: AiSuggestion) => {
+    setFooterError(null);
+    try {
+      await openCommand(queryClient, s.commandId, undefined, s.values);
+    } catch (e) {
+      setFooterError(errorText(e, "Couldn't open that command."));
+    }
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key.toLowerCase() === "o" && hasPrimaryMod(e) && !e.shiftKey) {
       e.preventDefault();
       if (mode === "runbooks") void importFile();
+    } else if (e.key === "Enter" && e.shiftKey && aiEnabled && mode === "commands" && query.trim()) {
+      e.preventDefault();
+      void askAi();
     } else if (e.key === "Enter" && e.altKey) {
       e.preventDefault();
       if (mode === "history") capture(items[clampedActive]);
@@ -248,6 +299,18 @@ export function Palette() {
               aria-activedescendant={items.length ? `palette-item-${clampedActive}` : undefined}
               className="h-12 flex-1 bg-transparent text-[14px] text-fg outline-none placeholder:text-faint"
             />
+            {aiEnabled && mode === "commands" && (
+              <button
+                type="button"
+                disabled={aiLoading || !query.trim()}
+                onClick={() => void askAi()}
+                title="Ask AI (Shift+Enter)"
+                className="flex shrink-0 items-center gap-1 rounded-ctl border border-line-strong px-2 py-1 text-[12px] text-fg hover:bg-bg disabled:opacity-45"
+              >
+                <Sparkle size={13} weight="regular" aria-hidden />
+                {aiLoading ? "Thinking…" : "Ask AI"}
+              </button>
+            )}
             <div role="tablist" aria-label="Search in" className="flex rounded-ctl border border-line p-0.5 text-[12px]">
               {MODES.map((m) => (
                 <button
@@ -266,6 +329,80 @@ export function Palette() {
               ))}
             </div>
           </div>
+          {aiEnabled && mode === "commands" && (aiLoading || aiError || aiResult) && (
+            <section aria-label="AI suggestions" className="border-b border-line bg-bg/60 px-4 py-2.5">
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-faint">
+                <span className="flex items-center gap-1.5">
+                  <Sparkle size={12} weight="regular" aria-hidden />
+                  AI suggestions (pre-fills form only — never runs automatically)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    aiSeq.current += 1;
+                    setAiLoading(false);
+                    setAiError(null);
+                    setAiResult(null);
+                  }}
+                  className="rounded-ctl px-1.5 py-0.5 text-[11px] text-muted hover:bg-raised hover:text-fg"
+                >
+                  Dismiss
+                </button>
+              </div>
+              {aiLoading && <p className="text-[12px] text-muted">Looking up matching catalog commands…</p>}
+              {aiError && (
+                <p role="alert" className="text-[12px] text-danger">
+                  {aiError}
+                </p>
+              )}
+              {aiResult?.note && aiResult.suggestions.length === 0 && (
+                <p className="text-[12px] text-muted">{aiResult.note}</p>
+              )}
+              {aiResult && aiResult.suggestions.length > 0 && (
+                <div className="grid gap-1.5">
+                  {aiResult.suggestions.map((s) => {
+                    const entries = Object.entries(s.values);
+                    return (
+                      <button
+                        key={s.commandId}
+                        type="button"
+                        onClick={() => void pickSuggestion(s)}
+                        className="grid gap-1 rounded-ctl border border-line-strong bg-raised px-3 py-2 text-left hover:border-accent"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[12px] font-medium text-fg">{s.commandId}</span>
+                          <RiskTag risk={s.risk} />
+                          {s.blockedReason && (
+                            <span
+                              title={s.blockedReason}
+                              className="rounded-ctl bg-danger px-1.5 py-0.5 text-[11px] font-medium text-on-danger"
+                            >
+                              Blocked by policy
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[12px] text-muted">{s.explanation}</p>
+                        {entries.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {entries.map(([k, v]) => (
+                              <code key={k} className="rounded-ctl bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-fg">
+                                {typeof v === "boolean" ? (v ? k : `${k}=false`) : `${k} ${v}`}
+                              </code>
+                            ))}
+                          </div>
+                        )}
+                        {s.droppedFlags > 0 && (
+                          <p className="text-[11px] text-warn">
+                            Dropped {s.droppedFlags} unsupported {s.droppedFlags === 1 ? "flag" : "flags"}.
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
           <div className="px-4 pt-3 pb-1 text-[12px] text-faint">{heading}</div>
           <ul id="palette-results" ref={listRef} role="listbox" aria-label={heading} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
             {items.length === 0 && <li role="presentation" className="px-2 py-6 text-center text-muted">{empty}</li>}

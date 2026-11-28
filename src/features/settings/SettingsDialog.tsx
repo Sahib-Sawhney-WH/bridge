@@ -1,9 +1,9 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowsClockwise, FolderPlus, Trash } from "@phosphor-icons/react";
+import { ArrowsClockwise, FolderPlus, Sparkle, Trash } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
-import type { LibraryInfo, Settings, Theme } from "../../lib/schema";
+import type { AiKeySource, AiProvider, AiSettings, AzureAuthMode, LibraryInfo, Settings, Theme } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { applyTheme } from "../../lib/theme";
 import { RUNBOOKS_KEY } from "../runbooks/store";
@@ -245,6 +245,13 @@ function Form({ settings }: { settings: Settings }) {
       </form>
 
       <RunbookLibrariesSection />
+
+      <AiAssistSection
+        settings={settings}
+        onUpdated={(next) => {
+          queryClient.setQueryData(SETTINGS_KEY, next);
+        }}
+      />
 
       <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
         <div className="grid gap-0.5">
@@ -536,6 +543,355 @@ function RunbookLibrariesSection() {
               Add library
             </button>
           </div>
+        </form>
+      )}
+
+      <p aria-live="polite" className={`text-[12px] empty:hidden ${message?.error ? "text-danger" : "text-muted"}`}>
+        {message?.text ?? ""}
+      </p>
+    </section>
+  );
+}
+
+const DEFAULT_AI: AiSettings = {
+  enabled: false,
+  provider: "azureOpenAi",
+  endpoint: null,
+  model: null,
+  deployment: null,
+  apiVersion: null,
+  azureAuth: "entraId",
+};
+
+const ENDPOINT_PLACEHOLDERS: Record<AiProvider, string> = {
+  azureOpenAi: "https://my-resource.openai.azure.com",
+  local: "http://localhost:11434/v1",
+  openaiCompatible: "https://api.openai.com/v1",
+};
+
+function AiAssistSection({ settings, onUpdated }: { settings: Settings; onUpdated: (next: Settings) => void }) {
+  const ids = useId();
+  const initial = settings.ai ?? DEFAULT_AI;
+  const lockedOff = settings.aiLockedOff ?? settings.policy?.aiLockedOff ?? false;
+  const allowedEndpoints = settings.aiAllowedEndpoints ?? [];
+  const [enabled, setEnabled] = useState(lockedOff ? false : initial.enabled);
+  const [provider, setProvider] = useState<AiProvider>(initial.provider);
+  const [endpoint, setEndpoint] = useState(initial.endpoint ?? "");
+  const [model, setModel] = useState(initial.model ?? "");
+  const [deployment, setDeployment] = useState(initial.deployment ?? "");
+  const [apiVersion, setApiVersion] = useState(initial.apiVersion ?? "");
+  const [azureAuth, setAzureAuth] = useState<AzureAuthMode>(initial.azureAuth ?? "entraId");
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [keySource, setKeySource] = useState<AiKeySource>(settings.aiKeySource ?? (settings.aiHasApiKey ? "keychain" : "none"));
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
+
+  const needsApiKey = provider === "openaiCompatible" || (provider === "azureOpenAi" && azureAuth === "apiKey");
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (lockedOff || saving) return;
+    setSaving(true);
+    setMessage(null);
+    try {
+      const next = await ipc.setSettings({
+        ai: {
+          enabled,
+          provider,
+          endpoint,
+          model,
+          deployment,
+          apiVersion,
+          azureAuth,
+        },
+      });
+      onUpdated(next);
+      setMessage({ error: false, text: next.ai?.enabled ? "AI assist settings saved." : "AI assist turned off." });
+    } catch (err) {
+      setMessage({ error: true, text: errorText(err, "Couldn't save AI assist settings.") });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleEnabled = async (nextEnabled: boolean) => {
+    setEnabled(nextEnabled);
+    setMessage(null);
+    if (!nextEnabled && initial.enabled) {
+      setSaving(true);
+      try {
+        const next = await ipc.setSettings({ ai: { enabled: false } });
+        onUpdated(next);
+        setMessage({ error: false, text: "AI assist turned off." });
+      } catch (err) {
+        setEnabled(true);
+        setMessage({ error: true, text: errorText(err, "Couldn't turn AI assist off.") });
+      } finally {
+        setSaving(false);
+      }
+    }
+  };
+
+  const saveKey = async () => {
+    if (keyBusy || !apiKeyDraft.trim()) return;
+    setKeyBusy(true);
+    setMessage(null);
+    try {
+      const status = await ipc.aiSetApiKey(apiKeyDraft);
+      setApiKeyDraft("");
+      setKeySource(status.source);
+      setMessage({ error: false, text: "API key saved in your OS credential store." });
+    } catch (err) {
+      setMessage({ error: true, text: errorText(err, "Couldn't save the API key.") });
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const clearKey = async () => {
+    if (keyBusy) return;
+    setKeyBusy(true);
+    setMessage(null);
+    try {
+      const status = await ipc.aiClearApiKey();
+      setKeySource(status.source);
+      setMessage({
+        error: false,
+        text: status.source === "env" ? "Removed saved key (BRIDGE_AI_API_KEY env var is still set)." : "API key removed.",
+      });
+    } catch (err) {
+      setMessage({ error: true, text: errorText(err, "Couldn't remove the API key.") });
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const testConnection = async () => {
+    if (lockedOff || testing || saving) return;
+    setTesting(true);
+    setMessage(null);
+    try {
+      // Save current fields first so Test connection tests what's shown.
+      const saved = await ipc.setSettings({
+        ai: { enabled, provider, endpoint, model, deployment, apiVersion, azureAuth },
+      });
+      onUpdated(saved);
+      const res = await ipc.aiTestConnection();
+      setMessage({ error: !res.ok, text: res.message });
+    } catch (err) {
+      setMessage({ error: true, text: errorText(err, "Connection test failed.") });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <section aria-label="AI assist" className="grid gap-3 border-t border-line pt-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Sparkle size={14} weight="regular" aria-hidden className="text-muted" />
+          <h3 className="text-[12px] font-medium text-muted">AI assist (optional)</h3>
+        </div>
+        {lockedOff && (
+          <span className="rounded-ctl border border-line-strong px-1.5 py-0.5 text-[11px] text-faint">Policy locked</span>
+        )}
+      </div>
+
+      {lockedOff ? (
+        <p className="text-[12px] text-muted">AI assist is disabled by your organization's policy.</p>
+      ) : (
+        <form onSubmit={(e) => void save(e)} className="grid gap-3">
+          {allowedEndpoints.length > 0 && (
+            <p className="text-[12px] text-muted">
+              Organization policy restricts AI endpoints to: <span className="font-mono text-fg">{allowedEndpoints.join(", ")}</span>
+            </p>
+          )}
+
+          <label className="flex w-fit items-center gap-2 text-[13px] text-fg">
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={(e) => void toggleEnabled(e.target.checked)}
+              className="accent-accent"
+            />
+            Enable AI assist in Command Palette
+          </label>
+
+          {enabled && (
+            <div className="grid gap-2.5 rounded-ctl border border-line bg-bg p-3">
+              <div className="grid gap-1">
+                <label htmlFor={`${ids}-ai-provider`} className="text-[12px] text-muted">
+                  Provider
+                </label>
+                <select
+                  id={`${ids}-ai-provider`}
+                  value={provider}
+                  onChange={(e) => {
+                    setProvider(e.target.value as AiProvider);
+                    setMessage(null);
+                  }}
+                  className="rounded-ctl border border-line-strong bg-raised px-2 py-1 text-fg"
+                >
+                  <option value="azureOpenAi">Azure OpenAI / Microsoft Foundry</option>
+                  <option value="local">Local (Ollama / Foundry Local)</option>
+                  <option value="openaiCompatible">OpenAI-compatible (HTTPS)</option>
+                </select>
+              </div>
+
+              <div className="grid gap-1">
+                <label htmlFor={`${ids}-ai-endpoint`} className="text-[12px] text-muted">
+                  Endpoint
+                </label>
+                <input
+                  id={`${ids}-ai-endpoint`}
+                  type="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={endpoint}
+                  onChange={(e) => setEndpoint(e.target.value)}
+                  placeholder={ENDPOINT_PLACEHOLDERS[provider]}
+                  className="rounded-ctl border border-line-strong bg-raised px-2 py-1 font-mono text-[12px] text-fg placeholder:text-faint"
+                />
+                {provider === "local" && (
+                  <p className="text-[11px] text-faint">Loopback only (localhost, 127.0.0.1, or [::1]). Works 100% offline.</p>
+                )}
+              </div>
+
+              {provider === "azureOpenAi" ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="grid gap-1">
+                      <label htmlFor={`${ids}-ai-deployment`} className="text-[12px] text-muted">
+                        Deployment name
+                      </label>
+                      <input
+                        id={`${ids}-ai-deployment`}
+                        type="text"
+                        autoComplete="off"
+                        value={deployment}
+                        onChange={(e) => setDeployment(e.target.value)}
+                        placeholder="gpt-4o"
+                        className="rounded-ctl border border-line-strong bg-raised px-2 py-1 font-mono text-[12px] text-fg placeholder:text-faint"
+                      />
+                    </div>
+                    <div className="grid gap-1">
+                      <label htmlFor={`${ids}-ai-version`} className="text-[12px] text-muted">
+                        API version
+                      </label>
+                      <input
+                        id={`${ids}-ai-version`}
+                        type="text"
+                        autoComplete="off"
+                        value={apiVersion}
+                        onChange={(e) => setApiVersion(e.target.value)}
+                        placeholder="2024-10-21"
+                        className="rounded-ctl border border-line-strong bg-raised px-2 py-1 font-mono text-[12px] text-fg placeholder:text-faint"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-1">
+                    <label htmlFor={`${ids}-ai-az-auth`} className="text-[12px] text-muted">
+                      Authentication
+                    </label>
+                    <select
+                      id={`${ids}-ai-az-auth`}
+                      value={azureAuth}
+                      onChange={(e) => setAzureAuth(e.target.value as AzureAuthMode)}
+                      className="rounded-ctl border border-line-strong bg-raised px-2 py-1 text-fg"
+                    >
+                      <option value="entraId">Entra ID via az CLI (no stored key)</option>
+                      <option value="apiKey">API key</option>
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <div className="grid gap-1">
+                  <label htmlFor={`${ids}-ai-model`} className="text-[12px] text-muted">
+                    Model
+                  </label>
+                  <input
+                    id={`${ids}-ai-model`}
+                    type="text"
+                    autoComplete="off"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder={provider === "local" ? "qwen2.5-coder" : "gpt-4o-mini"}
+                    className="rounded-ctl border border-line-strong bg-raised px-2 py-1 font-mono text-[12px] text-fg placeholder:text-faint"
+                  />
+                </div>
+              )}
+
+              {needsApiKey && (
+                <div className="grid gap-1.5 border-t border-line pt-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor={`${ids}-ai-key`} className="text-[12px] text-muted">
+                      API key
+                    </label>
+                    <span className="text-[11px] text-faint">
+                      {keySource === "env"
+                        ? "Using BRIDGE_AI_API_KEY env var"
+                        : keySource === "keychain"
+                          ? "Saved in OS credential store"
+                          : "Not set"}
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      id={`${ids}-ai-key`}
+                      type="password"
+                      autoComplete="off"
+                      value={apiKeyDraft}
+                      onChange={(e) => setApiKeyDraft(e.target.value)}
+                      placeholder="Stored only in your OS credential store"
+                      className="min-w-0 flex-1 rounded-ctl border border-line-strong bg-raised px-2 py-1 font-mono text-[12px] text-fg placeholder:text-faint"
+                    />
+                    <button
+                      type="button"
+                      disabled={keyBusy || !apiKeyDraft.trim()}
+                      onClick={() => void saveKey()}
+                      className="shrink-0 rounded-ctl border border-line-strong px-2.5 py-1 text-[12px] text-fg hover:bg-raised disabled:opacity-45"
+                    >
+                      Save key
+                    </button>
+                    {keySource === "keychain" && (
+                      <button
+                        type="button"
+                        disabled={keyBusy}
+                        onClick={() => void clearKey()}
+                        className="shrink-0 rounded-ctl border border-line-strong px-2 py-1 text-[12px] text-muted hover:bg-raised hover:text-danger disabled:opacity-45"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={testing || saving || !endpoint.trim()}
+                  onClick={() => void testConnection()}
+                  className="rounded-ctl border border-line-strong px-3 py-1 text-[12px] text-fg hover:bg-raised disabled:opacity-45"
+                >
+                  {testing ? "Testing…" : "Test connection"}
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || testing}
+                  className="rounded-ctl bg-accent px-3 py-1 text-[12px] font-medium text-on-accent disabled:opacity-45"
+                >
+                  {saving ? "Saving…" : "Save AI settings"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <p className="text-[11px] text-faint">
+            Off by default. Only your question and up to 20 matching CLI command schemas are sent — never secrets, history, or terminal output. Suggestions only pre-fill the form and never run automatically.
+          </p>
         </form>
       )}
 

@@ -89,7 +89,7 @@ type BridgeState = {
   setShellLabel: (label: string) => void;
   setActiveContext: (c: Context | null) => void;
   setConfirm: (c: Confirm | null) => void;
-  selectCommand: (command: CommandSchema, values?: FormValues, opts?: { asTable?: boolean }) => void;
+  selectCommand: (command: CommandSchema, values?: FormValues, opts?: { asTable?: boolean; prefill?: FormValues }) => void;
   clearCommand: () => void;
   setValue: (name: string, value: FormValue) => void;
   setPaletteOpen: (open: boolean) => void;
@@ -171,7 +171,11 @@ export const useBridge = create<BridgeState>()((set) => ({
   selectCommand: (command, values, opts) =>
     set((s) => ({
       command,
-      values: values ?? withContext(defaults(command), command, s.activeContext),
+      values:
+        values ??
+        (opts?.prefill
+          ? { ...withContext(defaults(command), command, s.activeContext), ...opts.prefill }
+          : withContext(defaults(command), command, s.activeContext)),
       asTable: opts?.asTable ?? false,
       paletteOpen: false,
       confirm: null,

@@ -30,6 +30,7 @@ vi.mock("../../lib/ipc", () => ({
       settings.current = {
         ...settings.current,
         ...patch,
+        ai: patch.ai ? { ...(settings.current.ai ?? { enabled: false, provider: "azureOpenAi", azureAuth: "entraId" }), ...patch.ai } : settings.current.ai,
         updateUrl: patch.updateUrl === undefined ? settings.current.updateUrl : patch.updateUrl || null,
         defaultShell: nextShell,
         activeShellLabel,
@@ -42,6 +43,9 @@ vi.mock("../../lib/ipc", () => ({
     addRunbookLibrary: vi.fn(),
     removeRunbookLibrary: vi.fn(() => Promise.resolve()),
     refreshRunbookLibrary: vi.fn(() => Promise.resolve("Already up to date.")),
+    aiTestConnection: vi.fn(() => Promise.resolve({ ok: true, message: "Connection succeeded." })),
+    aiSetApiKey: vi.fn(() => Promise.resolve({ hasApiKey: true, source: "keychain" as const })),
+    aiClearApiKey: vi.fn(() => Promise.resolve({ hasApiKey: false, source: "none" as const })),
   },
 }));
 
@@ -53,6 +57,9 @@ const mocked = ipc as unknown as {
   addRunbookLibrary: ReturnType<typeof vi.fn>;
   removeRunbookLibrary: ReturnType<typeof vi.fn>;
   refreshRunbookLibrary: ReturnType<typeof vi.fn>;
+  aiTestConnection: ReturnType<typeof vi.fn>;
+  aiSetApiKey: ReturnType<typeof vi.fn>;
+  aiClearApiKey: ReturnType<typeof vi.fn>;
 };
 
 let client: QueryClient;
@@ -263,4 +270,35 @@ test("lists mounted runbook libraries, refreshes git repos, adds and removes use
   await userEvent.click(screen.getByRole("button", { name: "Add library" }));
   expect(mocked.addRunbookLibrary).toHaveBeenCalledWith("Extra", "C:/extra-rb", true);
   mocked.listRunbookLibraries.mockResolvedValue([]);
+});
+
+test("AI assist is off by default, configures providers and API key in keychain, and respects policy lock", async () => {
+  const { unmount } = render(<Dialog />);
+  const toggle = await screen.findByRole("checkbox", { name: "Enable AI assist in Command Palette" });
+  expect(toggle).not.toBeChecked();
+
+  await userEvent.click(toggle);
+  await userEvent.selectOptions(screen.getByLabelText("Provider"), "openaiCompatible");
+  await userEvent.type(screen.getByLabelText("Endpoint"), "https://api.example.com/v1");
+  await userEvent.type(screen.getByLabelText("Model"), "gpt-4o-mini");
+
+  // Save API key directly to OS credential store; input clears immediately.
+  const keyInput = screen.getByLabelText("API key");
+  await userEvent.type(keyInput, "sk-test-secret");
+  await userEvent.click(screen.getByRole("button", { name: "Save key" }));
+  expect(mocked.aiSetApiKey).toHaveBeenCalledWith("sk-test-secret");
+  expect(await screen.findByText("Saved in OS credential store")).toBeInTheDocument();
+  expect(keyInput).toHaveValue("");
+
+  // Test connection saves settings and calls aiTestConnection.
+  await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  expect(mocked.aiTestConnection).toHaveBeenCalled();
+  expect(await screen.findByText("Connection succeeded.")).toBeInTheDocument();
+  unmount();
+
+  // When policy locks AI off, the enable toggle is hidden behind the locked banner.
+  settings.current = { ...base, aiLockedOff: true };
+  render(<Dialog />);
+  expect(await screen.findByText("AI assist is disabled by your organization's policy.")).toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "Enable AI assist in Command Palette" })).not.toBeInTheDocument();
 });
