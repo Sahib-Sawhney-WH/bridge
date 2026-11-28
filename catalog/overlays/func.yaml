@@ -1,0 +1,14 @@
+# Curated corrections on top of generated func data. Never required for a command to work.
+commands:
+  "func azure functionapp publish":
+    summary: Publish your local Azure Functions project to a function app in Azure.
+    risk: medium
+  "func start":
+    summary: Start the local Azure Functions host.
+    risk: low
+  "func init":
+    summary: Create a new Azure Functions project in the current folder.
+    risk: medium
+  "func new":
+    summary: Add a new function to the current project.
+    risk: medium

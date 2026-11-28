@@ -5,7 +5,7 @@ use crate::catalog::risk::risk_for_verb;
 use crate::catalog::schema::Risk;
 
 /// Flags whose value names the thing a command acts on, in priority order.
-const TARGET_FLAGS: [&str; 7] = ["--name", "-n", "--resource-group", "-g", "--environment", "-env", "--id"];
+const TARGET_FLAGS: [&str; 8] = ["--name", "-n", "--resource-group", "-g", "--environment", "-env", "-e", "--id"];
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -79,15 +79,34 @@ pub fn path_is_clean(argv: &[String], known: impl Fn(&str) -> bool) -> bool {
     }
 }
 
+/// Flag- or CLI-specific risk elevations that depend on the full argv (e.g. `kubectl replace --force`, `azd down`).
+fn argv_risk_override(argv: &[String]) -> Option<Risk> {
+    let program = argv.first().map(String::as_str)?;
+    let path: Vec<&str> = argv.iter().skip(1).take_while(|a| !a.starts_with('-')).map(String::as_str).collect();
+    match (program, path.as_slice()) {
+        ("kubectl", ["replace", ..])
+            if argv.iter().any(|a| a == "--force" || a.eq_ignore_ascii_case("--force=true")) =>
+        {
+            Some(Risk::High)
+        }
+        ("azd", ["down", ..]) => Some(Risk::High),
+        _ => None,
+    }
+}
+
 /// The risk a run is gated on: the highest of the catalog risk for `command_id`, the catalog risk
-/// for the command `argv` itself names, and the verb heuristic on `argv`. A caller can't lower it
-/// by sending a low-risk id with a high-risk argv.
+/// for the command `argv` itself names, argv-specific elevations, and the verb heuristic on `argv`.
+/// A caller can't lower it by sending a low-risk id with a high-risk argv.
 pub fn effective_risk(command_id: Option<&str>, argv: &[String], catalog_risk: impl Fn(&str) -> Option<Risk>) -> Risk {
     let argv_risk = catalog_risk(&id_from_argv(argv));
     // An argv path the catalog doesn't know can hide its verb behind a flag, so every word counts.
     // A known argv path keeps the last-token reading. A known command_id never vouches for an unknown argv path.
     let verb = if argv_risk.is_some() { risk_for_argv(argv) } else { risk_for_any_word(argv) };
-    [command_id.and_then(&catalog_risk), argv_risk, Some(verb)].into_iter().flatten().max().unwrap_or(Risk::Low)
+    [command_id.and_then(&catalog_risk), argv_risk, argv_risk_override(argv), Some(verb)]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(Risk::Low)
 }
 
 /// The highest verb-heuristic risk of any non-flag word after the program.
@@ -208,6 +227,22 @@ mod tests {
     fn the_path_check_alone_accepts_a_flag_before_the_path_when_nothing_is_known() {
         // Documents the fallback: path_is_clean does not catch this; effective_risk must.
         assert!(path_is_clean(&v(&["az", "group", "--only-show-errors", "delete"]), |_| false));
+    }
+
+    #[test]
+    fn kubectl_replace_force_and_azd_down_are_high_risk() {
+        let replace_only = v(&["kubectl", "replace", "-f", "pod.yaml"]);
+        let replace_force = v(&["kubectl", "replace", "-f", "pod.yaml", "--force"]);
+        let replace_force_eq = v(&["kubectl", "replace", "-f", "pod.yaml", "--force=true"]);
+        let catalog = |id: &str| if id == "kubectl replace" { Some(Risk::Medium) } else { None };
+
+        assert_eq!(effective_risk(Some("kubectl replace"), &replace_only, catalog), Risk::Medium);
+        assert_eq!(effective_risk(Some("kubectl replace"), &replace_force, catalog), Risk::High);
+        assert_eq!(effective_risk(Some("kubectl replace"), &replace_force_eq, catalog), Risk::High);
+
+        let down = v(&["azd", "down", "-e", "prod"]);
+        assert_eq!(effective_risk(None, &down, |_| None), Risk::High);
+        assert_eq!(gate(Risk::High, true, &down, "Contoso"), Gate::TypeName { expected: "prod".into(), hint: "-e".into() });
     }
 
     #[test]

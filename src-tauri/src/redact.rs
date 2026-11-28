@@ -34,7 +34,51 @@ pub fn is_secret_flag(flag: &str, path: &[String]) -> bool {
         return true;
     }
     // `az keyvault secret set --value` carries the secret itself.
-    f == "--value" && path.iter().any(|p| p == "secret")
+    if f == "--value" && path.iter().any(|p| p == "secret") {
+        return true;
+    }
+    // `kubectl create secret ... --from-literal` carries secret key=value pairs.
+    f == "--from-literal" && path.iter().any(|p| p == "create") && path.iter().any(|p| p == "secret")
+}
+
+/// `azd env set <KEY> <VALUE>` (or `azd env set <KEY>=<VALUE>`) takes its value positionally;
+/// treat every value as secret so it never reaches history, logs, or saved runbooks.
+fn mask_azd_env_set(argv: &[String], out: &mut [String]) {
+    if argv.first().map(String::as_str) != Some("azd") {
+        return;
+    }
+    let path: Vec<&str> = argv.iter().skip(1).take_while(|a| !a.starts_with('-')).map(String::as_str).collect();
+    if path.len() < 2 || path[0] != "env" || path[1] != "set" {
+        return;
+    }
+    // Flags after `azd env set` that take a following argument (not positional key/value).
+    const VALUE_FLAGS: [&str; 5] = ["-e", "--environment", "-C", "--cwd", "--output"];
+    let mut skip_next = false;
+    let mut positional = 0usize;
+    for (i, arg) in argv.iter().enumerate().skip(3) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg.starts_with('-') {
+            if !arg.contains('=') && (VALUE_FLAGS.contains(&arg.as_str()) || arg == "-o") {
+                skip_next = true;
+            }
+            continue;
+        }
+        if let Some((key, _)) = arg.split_once('=') {
+            if !key.is_empty() {
+                out[i] = format!("{key}={REDACTED}");
+            } else {
+                out[i] = REDACTED.to_string();
+            }
+            continue;
+        }
+        positional += 1;
+        if positional >= 2 {
+            out[i] = REDACTED.to_string();
+        }
+    }
 }
 
 /// Masks every value of a secret flag. List params arrive as one token per item, so every token
@@ -80,6 +124,7 @@ pub fn redact(argv: &[String], schema: Option<&CommandSchema>) -> Vec<String> {
         }
         out.push(arg.clone());
     }
+    mask_azd_env_set(argv, &mut out);
     out
 }
 
@@ -317,6 +362,40 @@ mod tests {
     fn masking_stops_at_the_next_flag() {
         let argv = v(&["az", "login", "--password", "pw", "--tenant", "t"]);
         assert_eq!(redact(&argv, None), v(&["az", "login", "--password", "***", "--tenant", "t"]));
+    }
+
+    #[test]
+    fn masks_kubectl_secrets_and_azd_env_set_values() {
+        // kubectl token, password, client-key, and create secret --from-literal
+        assert_eq!(redact(&v(&["kubectl", "get", "pods", "--token", "tok1"]), None).last().unwrap(), "***");
+        assert_eq!(redact(&v(&["kubectl", "get", "pods", "--password", "pw1"]), None).last().unwrap(), "***");
+        assert_eq!(redact(&v(&["kubectl", "get", "pods", "--client-key", "k1"]), None).last().unwrap(), "***");
+        assert_eq!(
+            redact(&v(&["kubectl", "create", "secret", "generic", "db", "--from-literal=pw=hunter2"]), None),
+            v(&["kubectl", "create", "secret", "generic", "db", "--from-literal=***"])
+        );
+        assert_eq!(
+            redact(&v(&["kubectl", "create", "secret", "generic", "db", "--from-literal", "pw=hunter2"]), None),
+            v(&["kubectl", "create", "secret", "generic", "db", "--from-literal", "***"])
+        );
+        // --from-literal on configmap (not secret) stays visible.
+        assert_eq!(
+            redact(&v(&["kubectl", "create", "configmap", "cfg", "--from-literal=env=dev"]), None).last().unwrap(),
+            "--from-literal=env=dev"
+        );
+        // azd env set positional value (both `KEY VALUE` and `KEY=VALUE`, with flags before or after).
+        assert_eq!(
+            redact(&v(&["azd", "env", "set", "API_KEY", "s3cr3t"]), None),
+            v(&["azd", "env", "set", "API_KEY", "***"])
+        );
+        assert_eq!(
+            redact(&v(&["azd", "env", "set", "-e", "prod", "API_KEY", "s3cr3t"]), None),
+            v(&["azd", "env", "set", "-e", "prod", "API_KEY", "***"])
+        );
+        assert_eq!(
+            redact(&v(&["azd", "env", "set", "API_KEY=s3cr3t", "--environment", "prod"]), None),
+            v(&["azd", "env", "set", "API_KEY=***", "--environment", "prod"])
+        );
     }
 
     #[test]

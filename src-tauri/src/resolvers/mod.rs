@@ -457,6 +457,15 @@ resolvers:
         assert_eq!(options.len(), 3);
         assert_eq!(options[1].value, "https://northwind-prod.crm.dynamics.com/");
         assert_eq!(options[1].label.as_deref(), Some("Northwind Prod"));
+
+        let kubectl = load_dir(&dir, Cli::Kubectl, |_| None);
+        assert!(kubectl.skipped.is_empty(), "{:?}", kubectl.skipped);
+        assert!(kubectl.resolvers.iter().any(|r| r.id == "kubectl-namespace"));
+        assert!(kubectl.resolvers.iter().any(|r| r.id == "kubectl-context"));
+
+        let azd = load_dir(&dir, Cli::Azd, |_| None);
+        assert!(azd.skipped.is_empty(), "{:?}", azd.skipped);
+        assert!(azd.resolvers.iter().any(|r| r.id == "azd-environment"));
     }
 
     fn group_resolver() -> Resolver {

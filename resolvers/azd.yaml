@@ -1,0 +1,8 @@
+# Live dropdowns for azd parameters. Runs in the active Bridge context's AZD_CONFIG_DIR.
+resolvers:
+  azd-environment:
+    params: ["--environment", "-e"]
+    cli: azd
+    argv: ["azd", "env", "list", "--output", "json"]
+    parse: json
+    value: Name
