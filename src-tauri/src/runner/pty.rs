@@ -10,6 +10,8 @@ pub struct PtyHandle {
     pub writer: Box<dyn Write + Send>,
     pub master: Box<dyn MasterPty + Send>,
     pub killer: Box<dyn ChildKiller + Send + Sync>,
+    #[cfg(unix)]
+    pub pid: Option<u32>,
 }
 
 pub fn size(cols: u16, rows: u16) -> PtySize {
@@ -40,6 +42,8 @@ pub fn spawn(
     }
     let mut child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
     drop(pair.slave);
+    #[cfg(unix)]
+    let pid = child.process_id();
     let killer = child.clone_killer();
     let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
     let writer = pair.master.take_writer().map_err(pty_err)?;
@@ -63,5 +67,11 @@ pub fn spawn(
         let code = child.wait().ok().map(|s| s.exit_code() as i32);
         on_exit(code);
     });
-    Ok(PtyHandle { writer, master: pair.master, killer })
+    Ok(PtyHandle {
+        writer,
+        master: pair.master,
+        killer,
+        #[cfg(unix)]
+        pid,
+    })
 }

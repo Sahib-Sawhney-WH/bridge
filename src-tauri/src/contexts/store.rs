@@ -346,11 +346,25 @@ mod tests {
     fn is_under_rejects_outside_and_root_itself() {
         let r = root();
         let inside = r.join("abc");
+        let outside = root();
         std::fs::create_dir_all(&inside).unwrap();
         assert!(is_under(&inside, &r));
+        assert!(is_under(&inside.join("..").join("abc"), &r));
         assert!(!is_under(&r, &r));
+        assert!(!is_under(&inside.join(".."), &r));
+        assert!(!is_under(&inside.join("..").join("..").join(outside.file_name().unwrap()), &r));
         assert!(!is_under(&std::env::temp_dir(), &r));
         assert!(!is_under(&r.join("missing"), &r));
+
+        // A symlink inside `root` pointing outside must resolve outside and be rejected.
+        let link = r.join("escape");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&outside, &link).is_ok();
+        if linked {
+            assert!(!is_under(&link, &r));
+        }
     }
 
     #[tokio::test]

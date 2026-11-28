@@ -254,10 +254,12 @@ pub fn cancel_run(state: State<'_, AppState>, run_id: String) -> AppResult<()> {
 #[tauri::command]
 pub fn shell_start(app: AppHandle, state: State<'_, AppState>, cols: u16, rows: u16) -> AppResult<()> {
     let out = app.clone();
+    let env = crate::contexts::store::env_for(&state.store.active());
+    let launcher = crate::runner::shell::resolve_shell(None, env).launcher;
     state.runner.start_shell(
+        launcher,
         cols,
         rows,
-        crate::contexts::store::env_for(&state.store.active()),
         move |data| {
             let _ = out.emit("shell://output", ShellOutput { data });
         },
