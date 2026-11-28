@@ -2,6 +2,22 @@
 
 Find an `az`, `pac`, `azd`, `func` or `kubectl` command by describing what you want to do, fill in a form that shows the exact command as you type, and run it in the built-in terminal.
 
+## Download and install
+
+Pre-built installers for **Windows 11**, **macOS 12+ (Apple Silicon)** and **Linux (x86_64)** are published on the [**Releases page**](https://github.com/Sahib-Sawhney-WH/bridge/releases/latest):
+
+| Platform | File | Notes |
+|---|---|---|
+| **Windows 11 (x64)** | `Bridge_<version>_x64_en-US.msi` | Per-machine installer (bundles WebView2 offline; suited to Intune) |
+| **Windows 11 (x64)** | `Bridge_<version>.0_x64.msix` | Packaged MSIX installer |
+| **macOS 12+ (Apple Silicon)** | `Bridge_<version>_aarch64.dmg` | Drag **Bridge** to Applications |
+| **Linux (x86_64)** | `Bridge_<version>_amd64.deb` | Debian / Ubuntu: `sudo apt install ./Bridge_<version>_amd64.deb` |
+| **Linux (x86_64)** | `Bridge_<version>_amd64.AppImage` | Portable: `chmod +x Bridge_*.AppImage && ./Bridge_*.AppImage` |
+
+Every release includes `SHA256SUMS.txt` so you can verify downloads before installing.
+
+> **Note on unsigned builds:** Community releases built without code-signing certificates will trigger Windows SmartScreen ("More info → Run anyway") or macOS Gatekeeper (`xattr -dr com.apple.quarantine /Applications/Bridge.app`) on first launch. Organizations deploying Bridge can build and sign installers in their own CI using the [Signing](#signing) variables below.
+
 ## Requirements
 
 Bridge runs on **Windows 11**, **macOS 12+** and **Linux**.
@@ -17,7 +33,7 @@ Bridge runs on **Windows 11**, **macOS 12+** and **Linux**.
   - **Azure Developer CLI (`azd`):** `winget install Microsoft.Azd` (Windows), `brew install azd` (macOS/Linux)
   - **Azure Functions Core Tools (`func`):** `winget install Microsoft.Azure.FunctionsCoreTools` (Windows), `brew install azure-functions-core-tools@4` (macOS), `npm install -g azure-functions-core-tools@4` (Linux)
   - **Kubernetes CLI (`kubectl`):** `winget install Kubernetes.kubectl` (Windows), `brew install kubectl` (macOS), `sudo snap install kubectl --classic` (Linux, or `az aks install-cli`)
-- **For development:** Rust (rustup), Node 24 or later, pnpm, plus platform build tools (Windows: Visual Studio Build Tools with C++; macOS: Xcode Command Line Tools; Linux: `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`, `libxdo-dev`, `build-essential`).
+- **For development:** Rust (rustup), Node 24 or later, pnpm, plus platform build tools (Windows: Visual Studio Build Tools with C++; macOS: Xcode Command Line Tools; Linux: `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`, `libxdo-dev`, `libdbus-1-dev`, `build-essential`).
 
 ## Develop
 
@@ -140,6 +156,8 @@ A step can keep one part of its result for the steps after it, and a later step 
 - **macOS:** `dmg/` and `macos/` (`.app`, plus `.app.tar.gz` when updater signing keys are set).
 - **Linux:** `appimage/` (`.AppImage`) and `deb/` (`.deb`).
 
+Pushing a version tag (`git tag v1.0.0 && git push origin v1.0.0`) runs [`.github/workflows/build.yml`](.github/workflows/build.yml) across Windows, macOS and Linux, verifies all test suites, generates `SHA256SUMS.txt`, and publishes every installer to GitHub Releases.
+
 Unsigned builds work and print one warning (`Unsigned build: set BRIDGE_SIGN_MODE to sign it.` on Windows, or `Unsigned build: set APPLE_SIGNING_IDENTITY to sign it.` on macOS). In CI, pull requests from forks and Dependabot get no secrets, so they build unsigned.
 
 ### Signing
@@ -163,7 +181,7 @@ Set these environment variables before `pnpm release`. Never commit certificates
 - **Off by default.** With no update address, Bridge makes no network calls of its own.
 - Turn them on by typing an address in **Settings, Check for updates from** (it must start with `https://`). Bridge then checks at startup and every 24 hours, and shows **Update available** in the bar at the top. **Check now** in Settings checks right away. Nothing installs until you click **Install and restart**, and never during a run. Installing closes Bridge, including the terminal session.
 - **Policy:**
-  - Windows: `%ProgramData%\Bridge\policy.json` (or set `HKLM\Software\Policies\Bridge\PolicyPath` to point to another file; `HKLM\Software\Policies\Bridge\UpdateUrl` also remains supported and overrides `updateUrl`).
+  - Windows: `C:\ProgramData\Bridge\policy.json` (resolved from the machine-wide `HKLM\...\ProfileList\ProgramData` registry value rather than a user-overridable environment variable; `HKLM\Software\Policies\Bridge\PolicyPath` can point to another file, and `HKLM\Software\Policies\Bridge\UpdateUrl` remains supported and overrides `updateUrl`).
   - macOS and Linux: `/etc/bridge/policy.json`.
   - Supported fields (`"version": 1`): `updateUrl`, `blockedCommands` (`[{ "pattern": "az role assignment delete", "reason": "..." }]`), `requireTypedConfirm`, `productionTenants`, `productionSubscriptions`, `productionKubeContexts` (supports `*` wildcards), `allowAi`, `allowedAiEndpoints`, and `runbookLibraries`.
   - On all platforms, policy wins and locks managed fields. A present but unreadable or invalid policy file fails closed (updates off, AI off, and commands blocked until fixed).

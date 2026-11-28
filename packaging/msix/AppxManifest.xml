@@ -6,7 +6,7 @@
   <Identity Name="Bridge.Desktop" Publisher="{{PUBLISHER}}" Version="{{VERSION}}" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Bridge</DisplayName>
-    <PublisherDisplayName>Bridge</PublisherDisplayName>
+    <PublisherDisplayName>Sahib Sawhney</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
