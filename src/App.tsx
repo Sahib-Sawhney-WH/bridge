@@ -12,6 +12,7 @@ import { SettingsDialog } from "./features/settings/SettingsDialog";
 import { runCurrentCommand } from "./features/form/CommandForm";
 import { FormPane } from "./features/form/FormPane";
 import { events, ipc } from "./lib/ipc";
+import { hasPrimaryMod } from "./lib/platform";
 import { useBridge } from "./lib/store";
 import { applyTheme } from "./lib/theme";
 import { appendOutput, contextSwitched, finishCapture } from "./features/results/capture";
@@ -26,7 +27,7 @@ export function App() {
   useEffect(() => {
     // Capture phase, so shortcuts work even while xterm has focus.
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey) return;
+      if (!hasPrimaryMod(e)) return;
       if (e.key.toLowerCase() === "k" && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -53,7 +54,11 @@ export function App() {
   // main.tsx applied the saved theme before the first render; this keeps it in step with later saves.
   const settings = useQuery({ queryKey: SETTINGS_KEY, queryFn: ipc.getSettings, staleTime: Infinity });
   const theme = settings.data?.theme;
+  const activeShellLabel = settings.data?.activeShellLabel;
   useEffect(() => (theme ? applyTheme(theme) : undefined), [theme]);
+  useEffect(() => {
+    if (activeShellLabel) useBridge.getState().setShellLabel(activeShellLabel);
+  }, [activeShellLabel]);
 
   // Any saved runbook refreshes the list, wherever the save came from.
   useEffect(() => {
@@ -91,6 +96,7 @@ export function App() {
       events.onUpdateAvailable((info) => queryClient.setQueryData(UPDATE_KEY, info)),
       // A later check found nothing, policy turned updates off, or the address changed: stop offering it.
       events.onUpdateCleared(() => queryClient.setQueryData(UPDATE_KEY, null)),
+      events.onShellRestarting(({ label }) => useBridge.getState().setShellLabel(label)),
     ];
     return () => subs.forEach((p) => void p.then((off) => off()));
   }, [queryClient]);

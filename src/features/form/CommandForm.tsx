@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { CaretRight, ListPlus, Play, X } from "@phosphor-icons/react";
 import { buildCommand, canShowTable, exampleToValues, formatForDisplay, tableArgs } from "../../lib/argv";
 import type { ParamSchema } from "../../lib/schema";
+import { modLabel } from "../../lib/platform";
 import { useBridge } from "../../lib/store";
 import { firstError, validate } from "../../lib/validate";
 import { whatIfArgv, whatIfFor } from "../../lib/whatif";
@@ -262,7 +263,7 @@ export function CommandForm() {
           >
             <Play size={14} weight="regular" />
             {arming ? "Run again to confirm" : "Run"}
-            <kbd className={`rounded-ctl px-1 font-mono text-[12px] ${arming ? "bg-on-danger/15" : "bg-on-accent/15"}`}>Ctrl ↵</kbd>
+            <kbd className={`rounded-ctl px-1 font-mono text-[12px] ${arming ? "bg-on-danger/15" : "bg-on-accent/15"}`}>{modLabel()} ↵</kbd>
           </button>
           {whatIfId && (
             <button

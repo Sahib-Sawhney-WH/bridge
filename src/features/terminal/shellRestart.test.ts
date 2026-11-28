@@ -1,14 +1,14 @@
-import { createShellRestarter, RESTART_NOTICE } from "./shellRestart";
+import { createShellRestarter, RESTART_NOTICE, restartNotice } from "./shellRestart";
 
-function setup() {
+function setup(name = "The shell") {
   let t = 0;
   const start = vi.fn();
   const write = vi.fn();
-  const r = createShellRestarter({ start, write, now: () => t });
+  const r = createShellRestarter({ start, write, now: () => t, shellName: () => name });
   return { r, start, write, advance: (ms: number) => (t += ms) };
 }
 
-test("restarts PowerShell at most 3 times in 10 seconds, then shows a notice", () => {
+test("restarts the shell at most 3 times in 10 seconds, then shows a notice", () => {
   const { r, start, write, advance } = setup();
   for (let i = 0; i < 3; i++) {
     r.onExit();
@@ -18,7 +18,8 @@ test("restarts PowerShell at most 3 times in 10 seconds, then shows a notice", (
   r.onExit();
   expect(start).toHaveBeenCalledTimes(3);
   expect(write).toHaveBeenLastCalledWith(expect.stringContaining(RESTART_NOTICE));
-  expect(RESTART_NOTICE).toBe("PowerShell keeps closing. Press Enter to try again.");
+  expect(RESTART_NOTICE).toBe("The shell keeps closing. Press Enter to try again.");
+  expect(restartNotice("zsh")).toBe("zsh keeps closing. Press Enter to try again.");
 });
 
 test("after the cap, only Enter restarts, and only once", () => {
@@ -70,13 +71,13 @@ test("a context switch's restart doesn't count toward the cap and prints no exit
 });
 
 test("only the next exit is expected", () => {
-  const { r, start, write } = setup();
+  const { r, start, write } = setup("zsh");
   r.expectExit();
   r.onExit();
   write.mockClear();
   r.onExit();
   expect(start).toHaveBeenCalledTimes(2);
-  expect(write).toHaveBeenCalledWith(expect.stringContaining("PowerShell exited"));
+  expect(write).toHaveBeenCalledWith(expect.stringContaining("zsh exited"));
 });
 
 test("a switch while PowerShell is stopped starts it for the new context", () => {

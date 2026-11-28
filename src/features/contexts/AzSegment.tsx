@@ -5,7 +5,7 @@ import { CaretDown, Check, CloudSlash } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
 import type { AzState } from "../../lib/schema";
 import { runInTerminal } from "../terminal/runInTerminal";
-import { CopyButton, INSTALL_COMMAND } from "./install";
+import { CopyButton, installCommand } from "./install";
 import { popoverClass, segmentClass } from "./styles";
 
 export function AzSegment({ az }: { az: AzState }) {
@@ -50,8 +50,8 @@ export function AzSegment({ az }: { az: AzState }) {
             <div className="grid gap-2 p-3">
               <p className="text-muted">Install the Azure CLI, then restart Bridge.</p>
               <div className="flex items-center gap-3">
-                <code className="min-w-0 flex-1 rounded-ctl bg-sunken px-2 py-1.5 font-mono text-[12px]">{INSTALL_COMMAND.az}</code>
-                <CopyButton text={INSTALL_COMMAND.az} />
+                <code className="min-w-0 flex-1 rounded-ctl bg-sunken px-2 py-1.5 font-mono text-[12px]">{installCommand("az")}</code>
+                <CopyButton text={installCommand("az")} />
               </div>
             </div>
           )}

@@ -328,6 +328,28 @@ test("Ctrl+O in the Runbooks tab imports, and the input announces it", async () 
   }
 });
 
+test("on macOS, Runbooks import announces Meta+O and accepts Cmd+O", async () => {
+  const spy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  rb.imp.mockResolvedValue(loadedSecrets([]));
+  try {
+    useRunbook.setState({ open: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "runbooks" }));
+    const input = screen.getByRole("textbox", { name: "Search runbooks" });
+    expect(input).toHaveAttribute("aria-keyshortcuts", "Meta+O");
+    expect(screen.getByText("Cmd+O imports")).toBeInTheDocument();
+    input.focus();
+    await user.keyboard("{Meta>}o{/Meta}");
+    await waitFor(() => expect(rb.imp).toHaveBeenCalledTimes(1));
+  } finally {
+    spy.mockRestore();
+    rb.imp.mockReset();
+    useRunbook.getState().closeRunbook();
+  }
+});
+
 test("typing 'theme' offers Settings", async () => {
   useBridge.setState({ paletteOpen: true, settingsOpen: false });
   render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);

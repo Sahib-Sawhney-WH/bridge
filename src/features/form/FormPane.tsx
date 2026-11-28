@@ -1,6 +1,7 @@
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ipc } from "../../lib/ipc";
+import { modLabel } from "../../lib/platform";
 import { useBridge } from "../../lib/store";
 import { openCommand } from "../palette/openCommand";
 import { recentCommands } from "../palette/search";
@@ -32,7 +33,7 @@ export function FormPane() {
       >
         <MagnifyingGlass size={16} weight="regular" />
         <span className="flex-1">Search commands</span>
-        <kbd className="rounded-ctl border border-line px-1.5 font-mono text-[12px] text-faint">Ctrl K</kbd>
+        <kbd className="rounded-ctl border border-line px-1.5 font-mono text-[12px] text-faint">{modLabel()} K</kbd>
       </button>
       {recent.length > 0 && (
         <div className="mt-8 max-w-md">

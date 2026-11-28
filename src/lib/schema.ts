@@ -131,6 +131,15 @@ export type ExportTarget = "powerShell" | "bash" | "gitHubActions" | "azureDevOp
 export type RunbookTag = { name: string; step: number; item?: number };
 
 export type Theme = "system" | "light" | "dark";
-export type Settings = { theme: Theme; updateUrl: string | null; updateUrlLocked: boolean; canUpdate: boolean; defaultShell: string | null };
-export type SettingsPatch = { theme?: Theme; updateUrl?: string };
+export type ShellChoice = { id: string; label: string };
+export type Settings = {
+  theme: Theme;
+  updateUrl: string | null;
+  updateUrlLocked: boolean;
+  canUpdate: boolean;
+  defaultShell: string | null;
+  availableShells: ShellChoice[];
+  activeShellLabel: string;
+};
+export type SettingsPatch = { theme?: Theme; updateUrl?: string; defaultShell?: string };
 export type UpdateInfo = { version: string; notes: string | null };
