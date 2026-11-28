@@ -2,11 +2,18 @@
 
 Find an `az` or `pac` command by describing what you want to do, fill in a form that shows the exact command as you type, and run it in the built-in terminal.
 
-## Requirements (Windows 11)
+## Requirements
 
-- Azure CLI: `winget install Microsoft.AzureCLI`
-- Power Platform CLI: `winget install Microsoft.PowerAppsCLI`
-- For development: Rust (rustup), Visual Studio Build Tools with C++, Node 24 or later, pnpm
+Bridge runs on **Windows 11**, **macOS 12+** and **Linux**.
+
+- **Azure CLI (`az`):**
+  - Windows: `winget install Microsoft.AzureCLI`
+  - macOS: `brew install azure-cli`
+  - Linux: `pipx install azure-cli` (or your distribution's `azure-cli` package)
+- **Power Platform CLI (`pac`):**
+  - Windows: `winget install Microsoft.PowerAppsCLI` (or `dotnet tool install --global Microsoft.PowerApps.CLI.Tool`)
+  - macOS / Linux: `dotnet tool install --global Microsoft.PowerApps.CLI.Tool`
+- **For development:** Rust (rustup), Node 24 or later, pnpm, plus platform build tools (Windows: Visual Studio Build Tools with C++; macOS: Xcode Command Line Tools; Linux: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`, `build-essential`).
 
 ## Develop
 
@@ -28,7 +35,7 @@ pnpm release                                      # release build: MSI and MSIX 
 - Each context has its own Azure sign-in folder (`AZURE_CONFIG_DIR`), so you can stay signed in to several tenants at once. The Default context uses your normal `~/.azure`.
 - pac profiles are machine-wide, so a context only remembers which profile and environment to select.
 - High-risk commands ask you to press Run twice. In a production context they ask you to type the resource name instead.
-- Limit: commands you type yourself in the PowerShell pane are not checked. That pane is the raw terminal.
+- Limit: commands you type yourself in the terminal pane are not checked. That pane is the raw terminal.
 
 ## Live dropdowns
 
@@ -109,19 +116,22 @@ A step can keep one part of its result for the steps after it, and a later step 
 
 ## Settings and themes
 
-- Press **Ctrl+,** or pick **Settings** in the palette to open Settings. **Esc** closes it.
-- **Theme:** System, Light or Dark. System follows Windows and changes while Bridge is open. A change applies at once, with no restart. The terminal follows the theme.
+- Press **Ctrl+,** (**Cmd+,** on macOS) or pick **Settings** in the palette to open Settings. **Esc** closes it.
+- **Keyboard shortcuts:** macOS uses **Cmd** (**Cmd+K**, **Cmd+Enter**, **Cmd+`**, **Cmd+,**, **Cmd+O**, and **Cmd+C**/**Cmd+V** in the terminal so **Ctrl+C** and **Ctrl+K** keep working in your shell). Windows and Linux use **Ctrl**.
+- **Theme:** System, Light or Dark. System follows your OS and changes while Bridge is open. A change applies at once, with no restart. The terminal follows the theme.
+- **Default shell:** chooses the shell opened in the built-in terminal (Automatic uses Windows PowerShell 5.1 on Windows, `$SHELL` falling back to `/bin/zsh` on macOS and `/bin/bash` on Linux, and offers installed alternatives including `pwsh`). Changing it restarts the embedded shell.
 - Settings are stored in `~/.bridge/settings.json`. If the file is damaged, Bridge starts with defaults and leaves the file alone until you change a setting.
 - **Data folder:** set the `BRIDGE_HOME` environment variable to keep all of Bridge's data (settings, history, contexts, runbooks and the catalog cache) somewhere other than `~/.bridge`, for example on a portable drive.
 
 ## Installing and updating
 
-`pnpm release` (Node 24, Rust, WiX and the Windows SDK) builds two installers under `src-tauri/target/release/bundle/`:
+`pnpm release` (Node 24 and Rust) builds platform installers under `src-tauri/target/release/bundle/`:
 
-- `msi/`: a per-machine MSI. It bundles WebView2 offline, so each MSI is about 210 MB, and it installs on air-gapped machines. It suits Intune.
-- `msix/`: an MSIX, built from the same release build by `scripts/package-msix.ps1`.
+- **Windows:** `msi/` (per-machine MSI bundling WebView2 offline, ~210 MB, suited to Intune) and `msix/` (built by `scripts/package-msix.ps1`).
+- **macOS:** `dmg/` and `macos/` (`.app`, plus `.app.tar.gz` when updater signing keys are set).
+- **Linux:** `appimage/` (`.AppImage`) and `deb/` (`.deb`).
 
-Unsigned builds work and print one warning: `Unsigned build: set BRIDGE_SIGN_MODE to sign it.` In CI, pull requests from forks and Dependabot get no secrets, so they build unsigned.
+Unsigned builds work and print one warning (`Unsigned build: set BRIDGE_SIGN_MODE to sign it.` on Windows, or `Unsigned build: set APPLE_SIGNING_IDENTITY to sign it.` on macOS). In CI, pull requests from forks and Dependabot get no secrets, so they build unsigned.
 
 ### Signing
 
@@ -129,11 +139,13 @@ Set these environment variables before `pnpm release`. Never commit certificates
 
 | Variable | Meaning |
 |---|---|
-| `BRIDGE_SIGN_MODE` | `signtool` (a certificate in your store) or `trusted-signing` (Azure Trusted Signing). Empty means unsigned. |
-| `BRIDGE_CERT_THUMBPRINT` | `signtool` mode: the certificate's 40-character thumbprint. |
-| `BRIDGE_TIMESTAMP_URL` | `signtool` mode: optional RFC 3161 timestamp server. Defaults to `http://timestamp.digicert.com`. |
-| `BRIDGE_TS_ENDPOINT`, `BRIDGE_TS_ACCOUNT`, `BRIDGE_TS_PROFILE` | `trusted-signing` mode: the endpoint, account and certificate profile. Needs `artifact-signing-cli` (`cargo install artifact-signing-cli --version 0.11.0 --locked`) and `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` in the environment. |
-| `BRIDGE_MSIX_PUBLISHER` | Required when signing. It must match the signing certificate's subject exactly, or the MSIX won't install. |
+| `BRIDGE_SIGN_MODE` | Windows: `signtool` (a certificate in your store) or `trusted-signing` (Azure Trusted Signing). Empty means unsigned. |
+| `BRIDGE_CERT_THUMBPRINT` | Windows `signtool` mode: the certificate's 40-character thumbprint. |
+| `BRIDGE_TIMESTAMP_URL` | Windows `signtool` mode: optional RFC 3161 timestamp server. Defaults to `http://timestamp.digicert.com`. |
+| `BRIDGE_TS_ENDPOINT`, `BRIDGE_TS_ACCOUNT`, `BRIDGE_TS_PROFILE` | Windows `trusted-signing` mode: the endpoint, account and certificate profile. Needs `artifact-signing-cli` (`cargo install artifact-signing-cli --version 0.11.0 --locked`) and `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` in the environment. |
+| `BRIDGE_MSIX_PUBLISHER` | Windows: required when signing. It must match the signing certificate's subject exactly, or the MSIX won't install. |
+| `APPLE_SIGNING_IDENTITY` | macOS: signing identity (for example `Developer ID Application: ...`). In CI also set `APPLE_CERTIFICATE` (base64 `.p12`) and `APPLE_CERTIFICATE_PASSWORD`. |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH` | macOS notarization via App Store Connect API key (or use `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`). In CI, `APPLE_API_KEY_BASE64` writes `APPLE_API_KEY_PATH` into a temp file that is deleted after the build. |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The updater signing key (below). With it set, the build also makes the signed update files. |
 | `BRIDGE_UPDATER_PUBKEY` | The updater public key. Set it at build time, or the app can never install an update. |
 
@@ -141,9 +153,12 @@ Set these environment variables before `pnpm release`. Never commit certificates
 
 - **Off by default.** With no update address, Bridge makes no network calls of its own.
 - Turn them on by typing an address in **Settings, Check for updates from** (it must start with `https://`). Bridge then checks at startup and every 24 hours, and shows **Update available** in the bar at the top. **Check now** in Settings checks right away. Nothing installs until you click **Install and restart**, and never during a run. Installing closes Bridge, including the terminal session.
-- **Policy:** an administrator can set `HKLM\Software\Policies\Bridge\UpdateUrl` (REG_SZ). The policy wins and locks the field. An empty policy value turns updates off.
+- **Policy:**
+  - Windows: set `HKLM\Software\Policies\Bridge\UpdateUrl` (`REG_SZ`).
+  - macOS and Linux: write `{"updateUrl": "https://..."}` in `/etc/bridge/policy.json`.
+  - On all platforms, policy wins and locks the field. An empty, invalid or unreadable policy turns updates off and locks the field.
 - **Keys:** generate them with `pnpm tauri signer generate -w ~/.tauri/bridge.key`. Keep the private key out of the repo. Set `BRIDGE_UPDATER_PUBKEY` to the content of the `.pub` file when you build.
-- **Update server:** serve Tauri's static JSON over https: `version`, then `platforms.windows-x86_64.url` and `.signature`.
+- **Update server:** serve Tauri's static JSON over https: `version`, then per-platform `.url` and `.signature` entries (`windows-x86_64`, `darwin-aarch64`/`darwin-x86_64`, `linux-x86_64`, `linux-x86_64-deb`).
 - **Per-machine MSI:** updating needs admin rights, so Windows shows a UAC prompt. Intune-managed fleets should leave the update address empty and push updates through Intune.
 - **MSIX:** installs never update themselves. Updates come from App Installer or Intune.
 
