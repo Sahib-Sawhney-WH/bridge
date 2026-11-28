@@ -1,0 +1,20 @@
+name: Set up a team environment
+description: Creates a sandbox, finds the group's members and adds each one.
+variables:
+  name: { label: Environment name }
+  group: { label: Group }
+  env: { label: Environment }
+  members: { label: Team members, list: true }
+steps:
+  - title: Create the environment
+    argv: ["pac", "admin", "create", "--name", "${name}", "--type", "Sandbox", "--json"]
+    keep:
+      env: EnvironmentId
+  - title: List the group's members
+    argv: ["az", "ad", "group", "member", "list", "--group", "${group}", "-o", "json"]
+    keep:
+      members: userPrincipalName
+  - title: Add each team member
+    argv: ["pac", "admin", "assign-user", "--environment", "${env}", "--user", "${members}", "--role", "Basic User"]
+    forEach: members
+    stopOnFailure: false

@@ -15,19 +15,28 @@ path = "src/main.rs"
 [[bin]]
 name = "fake-cli"
 path = "src/bin/fake_cli.rs"
+required-features = ["dev-bins"]
 
 [[bin]]
 name = "catalog-build"
 path = "src/bin/catalog_build.rs"
+required-features = ["dev-bins"]
+
+[features]
+# Test and tooling binaries (fake-cli, catalog-build). Never part of a release bundle.
+dev-bins = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "=2.8.1"
+tauri-plugin-updater = "=2.13.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+indexmap = { version = "2", features = ["serde"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 portable-pty = "0.9"
@@ -35,6 +44,9 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 regex = "1"
 dirs = "6"
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "=0.56.0"
 
 [dev-dependencies]
 tempfile = "3"

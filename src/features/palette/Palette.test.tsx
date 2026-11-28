@@ -1,11 +1,20 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
+import type { CommandSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
+import { CommandForm } from "../form/CommandForm";
+import { useRunbook } from "../runbooks/store";
 import { Palette } from "./Palette";
 
 const missing = vi.hoisted(() => ({ on: false, history: [] as unknown[] }));
+const rb = vi.hoisted(() => ({
+  list: { runbooks: [] as unknown[], skipped: [] as string[] },
+  get: vi.fn((..._a: unknown[]) => Promise.resolve({})),
+  imp: vi.fn((..._a: unknown[]) => Promise.resolve(null as unknown)),
+}));
+const resolver = vi.hoisted(() => ({ on: false, resolve: vi.fn((..._a: unknown[]) => Promise.resolve({ options: [] })) }));
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     searchIndex: () => Promise.resolve([
@@ -15,9 +24,19 @@ vi.mock("../../lib/ipc", () => ({
     ]),
     catalogStatus: () => Promise.resolve(missing.on ? [{ cli: "pac", state: "missing", version: null, commands: 0, generatedAt: null, skipped: [], message: null }] : [{ cli: "az", state: "ready", version: "2.81.0", commands: 6003, generatedAt: Date.now(), skipped: [], message: null }]),
     listHistory: () => Promise.resolve(missing.history),
-    getCommand: () => Promise.resolve(fixture),
+    // With resolver.on, every command is the fixture under its own id, with --name backed by a resolver.
+    getCommand: (id: string) => Promise.resolve(resolver.on ? withNameResolver(id) : fixture),
+    resolve: (...a: unknown[]) => resolver.resolve(...a),
+    listRunbooks: () => Promise.resolve(rb.list),
+    getRunbook: (...a: unknown[]) => rb.get(...a),
+    importRunbook: (...a: unknown[]) => rb.imp(...a),
   },
 }));
+
+function withNameResolver(id: string): CommandSchema {
+  const schema = fixture as CommandSchema;
+  return { ...schema, id, params: schema.params.map((p) => (p.name === "--name" ? { ...p, resolver: "secret-name" } : p)) };
+}
 
 test("type, arrow, enter opens the command in the form", async () => {
   useBridge.setState({ paletteOpen: true, command: null });
@@ -84,5 +103,264 @@ test("history rows show the context a run happened in, with a PROD tag", async (
     expect(options[1]).not.toHaveTextContent("PROD");
   } finally {
     missing.history = [];
+  }
+});
+
+test("picking a command hands focus to its first field without loading that field's list", async () => {
+  // Ctrl+K from a resolver field, then pick another command whose first field is the same one.
+  resolver.on = true;
+  try {
+    useBridge.setState({ paletteOpen: false, command: withNameResolver("az keyvault secret set"), values: {} });
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CommandForm />
+        <Palette />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("combobox", { name: "Name" }));
+    await waitFor(() => expect(resolver.resolve).toHaveBeenCalledTimes(1));
+    resolver.resolve.mockClear();
+    act(() => useBridge.getState().setPaletteOpen(true));
+    await user.type(await screen.findByRole("textbox", { name: "Search commands" }), "group list");
+    expect(await screen.findByRole("option", { selected: true })).toHaveTextContent("az group list");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(useBridge.getState().command?.id).toBe("az group list"));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Name" })).toHaveFocus());
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(screen.getByRole("combobox", { name: "Name" })).toHaveFocus();
+    expect(resolver.resolve).not.toHaveBeenCalled();
+  } finally {
+    resolver.on = false;
+  }
+});
+
+test("Alt+Enter on a history row opens the picker", async () => {
+  missing.history = [
+    { id: 1, ts: 1, cli: "az", commandId: "az group list", argv: ["az", "group", "list", "--password", "***"], context: { runbook: { name: "Ops", step: 3 } }, exitCode: 0, durationMs: 1 },
+  ];
+  try {
+    useRunbook.setState({ pending: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    const search = await screen.findByRole("textbox", { name: "Search commands" });
+    await user.click(search);
+    await user.keyboard("{Tab}");
+    expect(await screen.findByRole("textbox", { name: "Search history" })).toHaveAttribute("aria-keyshortcuts", "Alt+Enter");
+    expect(await screen.findByText("Ops · step 3")).toBeInTheDocument();
+    expect(screen.getByText("Alt+Enter adds to a runbook")).toBeInTheDocument();
+    await screen.findByRole("option");
+    await user.keyboard("{Alt>}{Enter}{/Alt}");
+    expect(useBridge.getState().paletteOpen).toBe(false);
+    const argv = useRunbook.getState().pending?.argv ?? [];
+    expect(argv).toContain("${password}");
+    expect(argv).not.toContain("***");
+    expect(useBridge.getState().command).toBeNull();
+  } finally {
+    missing.history = [];
+  }
+});
+
+test("a loop item's history row names the item", async () => {
+  missing.history = [
+    { id: 1, ts: 1, cli: "az", commandId: "az group list", argv: ["az", "group", "list", "--password", "***"], context: { runbook: { name: "Ops", step: 3, item: 2 } }, exitCode: 0, durationMs: 1 },
+  ];
+  try {
+    useRunbook.setState({ pending: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    const search = await screen.findByRole("textbox", { name: "Search commands" });
+    await user.click(search);
+    await user.keyboard("{Tab}");
+    await screen.findByRole("textbox", { name: "Search history" });
+    expect(await screen.findByText("Ops · step 3 · item 2")).toBeInTheDocument();
+  } finally {
+    missing.history = [];
+  }
+});
+
+test("the row button captures a history row with a command id and is not a tab stop", async () => {
+  missing.history = [
+    { id: 1, ts: 1, cli: "az", commandId: "az group list", argv: ["az", "group", "list"], context: {}, exitCode: 0, durationMs: 1 },
+    { id: 2, ts: 2, cli: "az", commandId: null, argv: ["az", "x"], context: {}, exitCode: 0, durationMs: 1 },
+  ];
+  try {
+    useRunbook.setState({ pending: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "history" }));
+    const buttons = await screen.findAllByRole("button", { name: "Add to runbook" });
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveAttribute("tabindex", "-1");
+    await user.click(buttons[0]!);
+    expect(useRunbook.getState().pending?.argv).toEqual(["az", "group", "list"]);
+    expect(useBridge.getState().paletteOpen).toBe(false);
+  } finally {
+    missing.history = [];
+  }
+});
+
+const SECRETS = { slug: "secrets", name: "Secrets", description: "Rotate keys", stepCount: 2, hasHighRisk: true };
+const loadedSecrets = (warnings: string[] = []) => ({
+  slug: "secrets",
+  text: "",
+  runbook: { name: "Secrets", variables: {}, steps: [] },
+  steps: [],
+  warnings,
+  modified: 1,
+});
+
+test("Tab cycles commands, history, runbooks", async () => {
+  useBridge.setState({ paletteOpen: true });
+  const user = userEvent.setup();
+  render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+  await user.click(await screen.findByRole("textbox", { name: "Search commands" }));
+  const selected = () => screen.getAllByRole("tab").filter((t) => t.getAttribute("aria-selected") === "true").map((t) => t.textContent);
+  expect(screen.getAllByRole("tab")).toHaveLength(3);
+  expect(selected()).toEqual(["commands"]);
+  await user.keyboard("{Tab}");
+  expect(selected()).toEqual(["history"]);
+  await user.keyboard("{Tab}");
+  expect(selected()).toEqual(["runbooks"]);
+  expect(screen.getByRole("textbox", { name: "Search runbooks" })).toHaveAttribute("placeholder", "Search runbooks");
+  expect(await screen.findByText("No runbooks yet. Use Add to runbook in the form, or import a YAML file.")).toBeInTheDocument();
+  await user.keyboard("{Tab}");
+  expect(selected()).toEqual(["commands"]);
+});
+
+test("searching runbooks by description", async () => {
+  rb.list = { runbooks: [SECRETS, { slug: "envs", name: "Environments", stepCount: 1, hasHighRisk: false }], skipped: ["bad.yaml: not a runbook", "x.yaml: oops"] };
+  try {
+    useBridge.setState({ paletteOpen: true });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "runbooks" }));
+    expect(await screen.findAllByRole("option")).toHaveLength(2);
+    expect(screen.getByText("2 files skipped")).toHaveAttribute("title", ["bad.yaml: not a runbook", "x.yaml: oops"].join("\n"));
+    await user.type(screen.getByRole("textbox", { name: "Search runbooks" }), "rotate");
+    const options = await screen.findAllByRole("option");
+    expect(options).toHaveLength(1);
+    expect(options[0]).toHaveTextContent("Secrets");
+    expect(options[0]).toHaveTextContent("Rotate keys");
+    expect(options[0]).toHaveTextContent("2 steps");
+    expect(options[0]).toHaveTextContent("High risk");
+  } finally {
+    rb.list = { runbooks: [], skipped: [] };
+  }
+});
+
+test("Enter opens the runbook in place of the form", async () => {
+  rb.list = { runbooks: [SECRETS], skipped: [] };
+  rb.get.mockResolvedValue(loadedSecrets());
+  try {
+    useRunbook.setState({ open: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "runbooks" }));
+    await screen.findByRole("option");
+    await user.click(screen.getByRole("textbox", { name: "Search runbooks" }));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(useRunbook.getState().open?.slug).toBe("secrets"));
+    expect(rb.get).toHaveBeenCalledWith("secrets");
+    expect(useBridge.getState().paletteOpen).toBe(false);
+  } finally {
+    rb.list = { runbooks: [], skipped: [] };
+    useRunbook.getState().closeRunbook();
+  }
+});
+
+test("Import opens the imported runbook and shows its warnings", async () => {
+  rb.imp.mockResolvedValue(loadedSecrets(["Step 1: --bogus isn't a flag of az group list."]));
+  try {
+    useRunbook.setState({ open: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    const { RunbookView } = await import("../runbooks/RunbookView");
+    render(<QueryClientProvider client={new QueryClient()}><Palette /><RunbookView /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "runbooks" }));
+    await user.click(screen.getByRole("button", { name: "Import…" }));
+    expect(await screen.findByText("Step 1: --bogus isn't a flag of az group list.")).toBeInTheDocument();
+    expect(useRunbook.getState().open?.slug).toBe("secrets");
+    expect(useBridge.getState().paletteOpen).toBe(false);
+  } finally {
+    rb.imp.mockReset();
+    useRunbook.getState().closeRunbook();
+  }
+});
+
+test("a failed import shows its reason in the footer", async () => {
+  rb.imp.mockRejectedValue("That file isn't a runbook.");
+  try {
+    useBridge.setState({ paletteOpen: true });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await user.click(await screen.findByRole("tab", { name: "runbooks" }));
+    await user.click(screen.getByRole("button", { name: "Import…" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That file isn't a runbook.");
+    expect(useBridge.getState().paletteOpen).toBe(true);
+  } finally {
+    rb.imp.mockReset();
+  }
+});
+
+test("Ctrl+O in the Runbooks tab imports, and the input announces it", async () => {
+  rb.imp.mockResolvedValue(loadedSecrets([]));
+  try {
+    useRunbook.setState({ open: null });
+    useBridge.setState({ paletteOpen: true, command: null });
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    expect(await screen.findByRole("textbox", { name: "Search commands" })).not.toHaveAttribute("aria-keyshortcuts");
+    await user.click(screen.getByRole("tab", { name: "runbooks" }));
+    const input = screen.getByRole("textbox", { name: "Search runbooks" });
+    expect(input).toHaveAttribute("aria-keyshortcuts", "Control+O");
+    expect(screen.getByText("Ctrl+O imports")).toBeInTheDocument();
+    input.focus();
+    await user.keyboard("{Control>}o{/Control}");
+    await waitFor(() => expect(rb.imp).toHaveBeenCalledTimes(1));
+  } finally {
+    rb.imp.mockReset();
+    useRunbook.getState().closeRunbook();
+  }
+});
+
+test("typing 'theme' offers Settings", async () => {
+  useBridge.setState({ paletteOpen: true, settingsOpen: false });
+  render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+  await userEvent.type(screen.getByRole("textbox", { name: "Search commands" }), "theme");
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent("Settings");
+  await userEvent.keyboard("{Enter}");
+  expect(useBridge.getState().settingsOpen).toBe(true);
+  expect(useBridge.getState().paletteOpen).toBe(false);
+  useBridge.setState({ settingsOpen: false });
+});
+
+test("Settings comes after matching commands, and 'update' doesn't offer it", async () => {
+  useBridge.setState({ paletteOpen: true, settingsOpen: false });
+  render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+  const input = screen.getByRole("textbox", { name: "Search commands" });
+  await userEvent.type(input, "set");
+  const options = await screen.findAllByRole("option");
+  expect(options[0]).toHaveTextContent("az keyvault secret set");
+  expect(options.at(-1)).toHaveTextContent("Settings");
+  await userEvent.clear(input);
+  await userEvent.type(input, "update");
+  expect(screen.queryByRole("option", { name: /Settings/ })).toBeNull();
+});
+
+test("the Settings item does nothing while another dialog is open", async () => {
+  useBridge.setState({ paletteOpen: true, settingsOpen: false, modalOpen: true });
+  try {
+    render(<QueryClientProvider client={new QueryClient()}><Palette /></QueryClientProvider>);
+    await userEvent.type(screen.getByRole("textbox", { name: "Search commands" }), "theme");
+    await userEvent.keyboard("{Enter}");
+    expect(useBridge.getState().settingsOpen).toBe(false);
+    expect(useBridge.getState().modalOpen).toBe(true);
+  } finally {
+    useBridge.setState({ modalOpen: false });
   }
 });

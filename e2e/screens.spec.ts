@@ -33,7 +33,7 @@ test("capture every state", async () => {
   await shot("04-form-error");
 
   await name.fill("slow");
-  await page.getByLabel("Vault name").fill("kv-northwind-prod");
+  await page.getByLabel("Vault name", { exact: true }).fill("kv-northwind-prod");
   await shot("05-form-filled");
   await page.keyboard.press("Control+Enter");
   await expect(page.getByRole("status")).toContainText("Running");

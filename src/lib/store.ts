@@ -1,10 +1,44 @@
 import { create } from "zustand";
-import type { FormValue, FormValues } from "./argv";
-import type { CommandSchema, Context, ParamSchema } from "./schema";
+import type { BuiltCommand, FormValue, FormValues } from "./argv";
+import type { RunSource } from "../features/results/table";
+import type { CommandSchema, Context, ParamSchema, RunbookTag } from "./schema";
 
 export type Confirm =
-  | { kind: "repeat"; argv: string[]; until: number }
-  | { kind: "typeName"; argv: string[]; display: string; commandId: string | null; expected: string; hint: string };
+  | { kind: "repeat"; argv: string[]; until: number; /* which runbook step armed it, so its Run button can show "Run again to confirm" */ runbook?: RunbookTag }
+  | {
+      kind: "typeName";
+      argv: string[];
+      display: string;
+      /** The exact command the dialog previews, so it never depends on what the form holds. */
+      built: BuiltCommand;
+      commandId: string | null;
+      expected: string;
+      hint: string;
+      runbook?: RunbookTag;
+      /** Called with the exit code when the confirmed run ends, so a runbook step gets its status. */
+      afterExit?: (code: number | null, runId: string) => void;
+      /** Carried into the results capture when the confirmed run starts. */
+      source?: RunSource;
+      /** Called once the confirmed run is about to start (never when it is cancelled). */
+      onStart?: OnStart;
+    }
+  | {
+      /** One confirmation for a whole high-risk "for each" loop. In PROD the user types `count`. */
+      kind: "loop";
+      production: boolean;
+      title: string;
+      count: number;
+      /** Every item's masked preview, in order. */
+      displays: string[];
+      /** Runs the loop. The dialog clears the confirm first. */
+      onConfirm: () => void;
+    };
+
+/**
+ * Called once a run is going ahead, before the process starts. It may return an undo, called when
+ * the backend then refuses the run or it can't spawn, so a run that never happened changes nothing.
+ */
+export type OnStart = () => (() => void) | void;
 
 export type RunState = {
   runId: string;
@@ -22,8 +56,13 @@ type BridgeState = {
   values: FormValues;
   run: RunState | null;
   paletteOpen: boolean;
+  /** The Settings dialog (Ctrl+,). */
+  settingsOpen: boolean;
   activeContext: Context | null;
   confirm: Confirm | null;
+  /** "Show results as a table": adds `-o json` (az) or `--json` (pac) to the argv. Off by default, reset per command. */
+  asTable: boolean;
+  setAsTable: (on: boolean) => void;
   /** A dialog or menu other than the form is open (the context menu or dialog): Ctrl+Enter must not run. */
   modalOpen: boolean;
   /** The active context's pac profile that couldn't be selected on the last switch. */
@@ -32,10 +71,15 @@ type BridgeState = {
   setPacProfileMissing: (name: string | null) => void;
   setActiveContext: (c: Context | null) => void;
   setConfirm: (c: Confirm | null) => void;
-  selectCommand: (command: CommandSchema, values?: FormValues) => void;
+  selectCommand: (command: CommandSchema, values?: FormValues, opts?: { asTable?: boolean }) => void;
   clearCommand: () => void;
   setValue: (name: string, value: FormValue) => void;
   setPaletteOpen: (open: boolean) => void;
+  /** Opening Settings also closes the palette. Entry points use `openSettings`, which has the modal guard. */
+  setSettingsOpen: (open: boolean) => void;
+  /** Opens Settings unless another dialog or a confirmation is open: closing Settings over one would
+   *  drop that dialog's Ctrl+Enter guard. Every entry point (Ctrl+,, the gear, the palette) uses this. */
+  openSettings: () => void;
   startRun: (run: RunState) => void;
   finishRun: (runId: string, exitCode: number | null, durationMs: number) => void;
   failRun: (runId: string, error: string) => void;
@@ -72,8 +116,10 @@ function withContext(values: FormValues, command: CommandSchema, ctx: Context | 
 export const useBridge = create<BridgeState>()((set) => ({
   command: null,
   values: {},
+  asTable: false,
   run: null,
   paletteOpen: false,
+  settingsOpen: false,
   activeContext: null,
   confirm: null,
   modalOpen: false,
@@ -82,11 +128,21 @@ export const useBridge = create<BridgeState>()((set) => ({
   setPacProfileMissing: (pacProfileMissing) => set({ pacProfileMissing }),
   setActiveContext: (activeContext) => set({ activeContext }),
   setConfirm: (confirm) => set({ confirm }),
-  selectCommand: (command, values) =>
-    set((s) => ({ command, values: values ?? withContext(defaults(command), command, s.activeContext), paletteOpen: false, confirm: null })),
-  clearCommand: () => set({ command: null, values: {}, confirm: null }),
+  setAsTable: (asTable) => set({ asTable }),
+  selectCommand: (command, values, opts) =>
+    set((s) => ({
+      command,
+      values: values ?? withContext(defaults(command), command, s.activeContext),
+      asTable: opts?.asTable ?? false,
+      paletteOpen: false,
+      confirm: null,
+    })),
+  clearCommand: () => set({ command: null, values: {}, asTable: false, confirm: null }),
   setValue: (name, value) => set((s) => ({ values: { ...s.values, [name]: value } })),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, paletteOpen: false } : { settingsOpen }),
+  openSettings: () =>
+    set((s) => (s.modalOpen || s.confirm !== null ? s : { settingsOpen: true, paletteOpen: false })),
   startRun: (run) => set({ run }),
   finishRun: (runId, exitCode, durationMs) =>
     set((s) => (s.run?.runId === runId ? { run: { ...s.run, status: "done", exitCode, durationMs } } : s)),

@@ -1,8 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
+import pacFixture from "../../../tests/fixtures/catalog/pac-env-list.json";
 import type { CommandSchema, Gate } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
+import { useRunbook } from "../runbooks/store";
 import { CommandForm, runCurrentCommand } from "./CommandForm";
 
 const run = vi.fn((..._args: unknown[]) => Promise.resolve());
@@ -10,7 +12,10 @@ vi.mock("../terminal/runInTerminal", () => ({ runInTerminal: (...a: unknown[]) =
 
 let gate: Gate = { kind: "none" };
 const runGate = vi.fn((_id: string | null, _argv: string[]) => Promise.resolve(gate));
-vi.mock("../../lib/ipc", () => ({ ipc: { runGate: (id: string | null, argv: string[]) => runGate(id, argv) } }));
+const resolve = vi.fn((..._a: unknown[]) => Promise.resolve({ options: [] }));
+vi.mock("../../lib/ipc", () => ({
+  ipc: { runGate: (id: string | null, argv: string[]) => runGate(id, argv), resolve: (...a: unknown[]) => resolve(...a) },
+}));
 
 const schema = fixture as CommandSchema;
 const filled = { "--name": "s", "--vault-name": "kv" };
@@ -19,8 +24,9 @@ const argv = ["az", "keyvault", "secret", "set", "--name", "s", "--vault-name", 
 beforeEach(() => {
   run.mockClear();
   runGate.mockClear();
+  resolve.mockClear();
   gate = { kind: "none" };
-  useBridge.setState({ command: schema, values: {}, run: null, confirm: null, paletteOpen: false, modalOpen: false });
+  useBridge.setState({ command: schema, values: {}, asTable: false, run: null, confirm: null, paletteOpen: false, modalOpen: false });
 });
 
 afterEach(() => {
@@ -97,6 +103,18 @@ test("selecting a command focuses its first field", async () => {
   act(() => useBridge.getState().selectCommand(schema));
   await waitFor(() => expect(screen.getByLabelText("Name")).toHaveFocus());
   expect(run).not.toHaveBeenCalled();
+});
+
+test("picking a command focuses its first field without loading its dropdown", async () => {
+  const withResolver: CommandSchema = {
+    ...schema,
+    params: schema.params.map((p) => (p.name === "--name" ? { ...p, resolver: "secret-name" } : p)),
+  };
+  useBridge.setState({ command: withResolver });
+  render(<CommandForm />);
+  const name = screen.getByRole("combobox", { name: "Name" });
+  await waitFor(() => expect(name).toHaveFocus());
+  expect(resolve).not.toHaveBeenCalled();
 });
 
 test("runCurrentCommand does nothing while the palette is open", async () => {
@@ -210,6 +228,15 @@ test("Ctrl+Enter starts nothing while a context menu or dialog is open", async (
   expect(run).not.toHaveBeenCalled();
 });
 
+test("Ctrl+Enter starts nothing while a runbook covers the form", async () => {
+  useBridge.setState({ values: filled });
+  useRunbook.setState({ open: { slug: "r", text: "", runbook: { name: "R", variables: {}, steps: [] }, steps: [], warnings: [], modified: 1 } });
+  await act(() => runCurrentCommand());
+  useRunbook.getState().closeRunbook();
+  expect(runGate).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+});
+
 test("nothing runs if a context dialog opened while the gate was being checked", async () => {
   const resolve = deferredGate();
   useBridge.setState({ values: filled });
@@ -262,4 +289,83 @@ test("Preview changes appears only for deployments and runs what-if", async () =
     "az deployment group what-if --resource-group rg-x --template-file main.bicep",
     { commandId: "az deployment group what-if" },
   );
+});
+
+test("with the table switch on, Preview changes runs the what-if without -o json", async () => {
+  useBridge.setState({ command: deployment, asTable: true, values: { "--resource-group": "rg-x", "--template-file": "main.bicep" } });
+  render(<CommandForm />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /Preview changes/ })));
+  expect(run).toHaveBeenCalledTimes(1);
+  const argvRun = run.mock.calls[0]![0] as string[];
+  expect(argvRun).toEqual(["az", "deployment", "group", "what-if", "--resource-group", "rg-x", "--template-file", "main.bicep"]);
+  expect(argvRun).not.toContain("-o");
+});
+
+test("the table switch adds -o json to the preview and to the run", async () => {
+  render(<CommandForm />);
+  const toggle = screen.getByRole("switch", { name: "Show results as a table" });
+  expect(toggle).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByText("-o json")).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("Name"), "s");
+  await userEvent.type(screen.getByLabelText("Vault name"), "kv");
+  await userEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByLabelText("Command preview")).toHaveTextContent("az keyvault secret set --name s --vault-name kv -o json");
+  await act(() => runCurrentCommand());
+  expect(run.mock.calls[0]![0]).toEqual([...argv, "-o", "json"]);
+  expect(runGate).toHaveBeenCalledWith(schema.id, [...argv, "-o", "json"]);
+});
+
+test("the table switch shows --json for pac and adds it to the run", async () => {
+  const pacEnvList = pacFixture as CommandSchema;
+  useBridge.setState({ command: pacEnvList });
+  render(<CommandForm />);
+  const toggle = screen.getByRole("switch", { name: "Show results as a table" });
+  // Field.tsx also renders <code>--json</code>, so look only inside the switch's row.
+  const row = toggle.parentElement as HTMLElement;
+  expect(within(row).getByText("--json", { selector: "code" })).toBeInTheDocument();
+  await userEvent.click(toggle);
+  expect(screen.getByLabelText("Command preview")).toHaveTextContent("pac env list --json");
+  await act(() => runCurrentCommand());
+  expect((run.mock.calls[0]![0] as string[]).at(-1)).toBe("--json");
+});
+
+test("the table switch is hidden when the CLI can't print JSON", () => {
+  useBridge.setState({ command: { ...schema, supportsJsonOutput: false } });
+  render(<CommandForm />);
+  expect(screen.queryByRole("switch", { name: "Show results as a table" })).not.toBeInTheDocument();
+});
+
+test("the table switch is hidden when the command has its own --output", () => {
+  useBridge.setState({
+    command: { ...schema, params: [...schema.params, { name: "--output", aliases: ["-o"], type: "string", required: false, help: "" }] },
+  });
+  render(<CommandForm />);
+  expect(screen.queryByRole("switch", { name: "Show results as a table" })).not.toBeInTheDocument();
+});
+
+test("Add to runbook captures the form without its secret", async () => {
+  useRunbook.setState({ pending: null });
+  useBridge.setState({ values: { ...filled, "--value": "hunter2" } });
+  render(<CommandForm />);
+  await userEvent.click(screen.getByRole("button", { name: "Add to runbook" }));
+  const pending = useRunbook.getState().pending;
+  expect(pending?.argv.slice(-2)).toEqual(["--value", "${value}"]);
+  expect(JSON.stringify(pending)).not.toContain("hunter2");
+  expect(run).not.toHaveBeenCalled();
+});
+
+test("Add to runbook is disabled while a required non-secret field is empty", () => {
+  useBridge.setState({ values: { "--vault-name": "kv" } });
+  render(<CommandForm />);
+  expect(screen.getByRole("button", { name: "Add to runbook" })).toBeDisabled();
+});
+
+test("Add to runbook is disabled while a command is running", () => {
+  useBridge.setState({
+    values: filled,
+    run: { runId: "r", display: "", commandId: null, startedAt: 0, status: "running" },
+  });
+  render(<CommandForm />);
+  expect(screen.getByRole("button", { name: "Add to runbook" })).toBeDisabled();
 });

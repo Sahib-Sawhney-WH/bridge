@@ -19,5 +19,6 @@ export default tseslint.config(
       }],
     },
   },
+  { files: ["scripts/**/*.ts"], languageOptions: { globals: globals.node } },
   { files: ["src/lib/ipc.ts"], rules: { "no-restricted-imports": "off" } },
 );

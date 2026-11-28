@@ -1,19 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import * as Collapsible from "@radix-ui/react-collapsible";
 import { create } from "zustand";
-import { CaretRight, Play, X } from "@phosphor-icons/react";
-import { buildCommand, exampleToValues, formatForDisplay } from "../../lib/argv";
-import { ipc } from "../../lib/ipc";
-import type { Gate, ParamSchema } from "../../lib/schema";
+import { CaretRight, ListPlus, Play, X } from "@phosphor-icons/react";
+import { buildCommand, canShowTable, exampleToValues, formatForDisplay, tableArgs } from "../../lib/argv";
+import type { ParamSchema } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { firstError, validate } from "../../lib/validate";
 import { whatIfArgv, whatIfFor } from "../../lib/whatif";
+import { gateAndRun } from "../guardrails/gateAndRun";
 import { RiskTag } from "../guardrails/RiskTag";
+import { canCapture, captureFromForm } from "../runbooks/capture";
+import { useRunbook } from "../runbooks/store";
 import { runInTerminal } from "../terminal/runInTerminal";
 import { Field } from "./Field";
 import { Preview } from "./Preview";
-
-const REPEAT_MS = 5000;
+import { AUTOFOCUS_FLAG } from "./ResolverInput";
 
 /** What the footer shows in red: a failed gate check, or which failed run the user has already moved past. */
 const useFormStatus = create<{ gateError: string | null; dismissedRunId: string | null }>(() => ({
@@ -29,40 +30,28 @@ function dismissErrors() {
 
 /** Only called from an explicit Run press or Ctrl+Enter. Never from selection or history. */
 export async function runCurrentCommand(): Promise<void> {
-  const { command, values, run, paletteOpen, modalOpen, confirm, setConfirm } = useBridge.getState();
+  const { command, values, asTable, run, paletteOpen, modalOpen, confirm } = useBridge.getState();
   // While the palette or a context menu or dialog is open, the form's preview is behind it; never run unseen.
   if (!command || paletteOpen || modalOpen || run?.status === "running") return;
-  // The PROD dialog is open: only its own Run button may start this run.
-  if (confirm?.kind === "typeName") return;
+  // An open runbook covers the form, so its command is out of sight.
+  if (useRunbook.getState().open) return;
+  // A PROD or loop dialog is open: only its own Run button may start a run.
+  if (confirm?.kind === "typeName" || confirm?.kind === "loop") return;
   if (Object.keys(validate(command, values)).length) return;
   dismissErrors();
-  const built = buildCommand(command, values);
-  const display = formatForDisplay(built);
-  const same = (a: string[]) => a.length === built.argv.length && a.every((x, i) => x === built.argv[i]);
-  if (confirm?.kind === "repeat" && same(confirm.argv) && Date.now() < confirm.until) {
-    setConfirm(null);
-    void runInTerminal(built.argv, display, { commandId: command.id });
-    return;
-  }
-  let gate: Gate;
-  try {
-    gate = await ipc.runGate(command.id, built.argv);
-  } catch (err) {
-    useFormStatus.setState({ gateError: err instanceof Error ? err.message : String(err) });
-    return;
-  }
-  // The check is async: never run something the preview no longer shows.
-  const now = useBridge.getState();
-  if (now.paletteOpen || now.modalOpen || now.command?.id !== command.id || !same(buildCommand(now.command, now.values).argv)) return;
-  if (gate.kind === "repeat") {
-    setConfirm({ kind: "repeat", argv: built.argv, until: Date.now() + REPEAT_MS });
-    return;
-  }
-  if (gate.kind === "typeName") {
-    setConfirm({ kind: "typeName", argv: built.argv, display, commandId: command.id, expected: gate.expected, hint: gate.hint });
-    return;
-  }
-  void runInTerminal(built.argv, display, { commandId: command.id });
+  const built = buildCommand(command, values, { asTable });
+  const outcome = await gateAndRun({
+    built,
+    commandId: command.id,
+    isCurrent: () => {
+      if (useRunbook.getState().open) return false;
+      const now = useBridge.getState();
+      if (now.command?.id !== command.id) return false;
+      const argv = buildCommand(now.command, now.values, { asTable: now.asTable }).argv;
+      return argv.length === built.argv.length && argv.every((x, i) => x === built.argv[i]);
+    },
+  });
+  if (typeof outcome === "object") useFormStatus.setState({ gateError: outcome.error });
 }
 
 function groupOptional(params: ParamSchema[]): [string, ParamSchema[]][] {
@@ -89,6 +78,9 @@ export function CommandForm() {
   const failedRun = useBridge((s) => (s.run?.status === "failed" ? s.run : null));
   const gateError = useFormStatus((s) => s.gateError);
   const dismissedRunId = useFormStatus((s) => s.dismissedRunId);
+  const asTable = useBridge((s) => s.asTable);
+  const setAsTable = useBridge((s) => s.setAsTable);
+  const tableSwitchId = useId();
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState(false);
   const fieldsRef = useRef<HTMLDivElement>(null);
@@ -100,7 +92,12 @@ export function CommandForm() {
     setTouched({});
     // Deferred one tick so it lands after the palette dialog hands focus back on close.
     const t = window.setTimeout(() => {
-      fieldsRef.current?.querySelector<HTMLElement>("input, select, textarea, [role=switch]")?.focus();
+      const el = fieldsRef.current?.querySelector<HTMLElement>("input, select, textarea, [role=switch]");
+      if (el) {
+        // This focus comes from picking the command, which must never run a resolver.
+        el.dataset[AUTOFOCUS_FLAG] = "1";
+        el.focus();
+      }
     }, 0);
     return () => window.clearTimeout(t);
   }, [commandId]);
@@ -110,7 +107,7 @@ export function CommandForm() {
     const { confirm, setConfirm } = useBridge.getState();
     if (confirm?.kind === "repeat") setConfirm(null);
     dismissErrors();
-  }, [values]);
+  }, [values, asTable]);
 
   // The repeat window closes on its own after 5 seconds.
   useEffect(() => {
@@ -122,9 +119,11 @@ export function CommandForm() {
     return () => window.clearTimeout(t);
   }, [repeatUntil]);
 
-  const built = useMemo(() => (command ? buildCommand(command, values) : null), [command, values]);
+  const built = useMemo(() => (command ? buildCommand(command, values, { asTable }) : null), [command, values, asTable]);
+  // What-if never gets `-o json`: its useful output is the formatted diff.
+  const plain = useMemo(() => (command ? buildCommand(command, values) : null), [command, values]);
   const errors = useMemo(() => (command ? validate(command, values) : {}), [command, values]);
-  if (!command || !built) return null;
+  if (!command || !built || !plain) return null;
 
   const required = command.params.filter((p) => p.required);
   const optional = command.params.filter((p) => !p.required);
@@ -142,6 +141,7 @@ export function CommandForm() {
       key={p.name}
       param={p}
       value={values[p.name]}
+      commandId={command.id}
       error={touched[p.name] ? errors[p.name] : undefined}
       onChange={(v) => {
         setValue(p.name, v);
@@ -231,6 +231,25 @@ export function CommandForm() {
       </div>
 
       <footer className="grid gap-3 border-t border-line bg-bg px-6 py-4">
+        {canShowTable(command) && (
+          <div className="flex items-center gap-2.5">
+            <button
+              id={tableSwitchId}
+              type="button"
+              role="switch"
+              aria-checked={asTable}
+              aria-labelledby={`${tableSwitchId}-label`}
+              onClick={() => setAsTable(!asTable)}
+              className={`relative h-5 w-9 shrink-0 rounded-full border ${asTable ? "border-accent bg-accent" : "border-line-strong bg-raised"}`}
+            >
+              <span className={`absolute top-0.5 left-0 h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none ${asTable ? "translate-x-[18px] bg-on-accent" : "translate-x-0.5 bg-faint"}`} />
+            </button>
+            <label id={`${tableSwitchId}-label`} htmlFor={tableSwitchId} className="text-fg">
+              Show results as a table
+            </label>
+            <code className="font-mono text-[12px] text-faint">{tableArgs(command)?.join(" ")}</code>
+          </div>
+        )}
         <Preview built={built} />
         <div className="flex items-center gap-3">
           <button
@@ -250,15 +269,24 @@ export function CommandForm() {
               type="button"
               disabled={!!blocked || running}
               onClick={() => {
-                const argv = whatIfArgv(built.argv);
-                // Same kinds as `built`, so secret values stay masked in the echoed command.
-                void runInTerminal(argv, formatForDisplay({ ...built, argv }), { commandId: whatIfId });
+                const argv = whatIfArgv(plain.argv);
+                // Same kinds as `plain`, so secret values stay masked in the echoed command.
+                void runInTerminal(argv, formatForDisplay({ ...plain, argv }), { commandId: whatIfId });
               }}
               className="rounded-ctl border border-line-strong px-3 py-1.5 text-muted hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
             >
               Preview changes <code className="ml-1 font-mono text-[12px] text-faint">what-if</code>
             </button>
           )}
+          <button
+            type="button"
+            disabled={running || !canCapture(command, values)}
+            onClick={() => useRunbook.getState().startCapture(captureFromForm(command, values, asTable))}
+            className="flex items-center gap-1.5 rounded-ctl border border-line-strong px-3 py-1.5 text-muted hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <ListPlus size={14} weight="regular" aria-hidden />
+            Add to runbook
+          </button>
           {!running && error ? (
             <span role="alert" className="min-w-0 truncate text-[12px] text-danger" title={error}>
               {error}

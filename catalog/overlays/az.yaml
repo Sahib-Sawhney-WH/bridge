@@ -11,3 +11,6 @@ commands:
     risk: high
   "az ad sp credential reset":
     risk: high
+  "az ad group member list":
+    resultFields:
+      - { name: userPrincipalName, label: User principal name }

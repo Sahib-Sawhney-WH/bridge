@@ -1,0 +1,28 @@
+{
+  "cli": "pac",
+  "version": "fixture",
+  "generatedAt": 1792300000000,
+  "skipped": [],
+  "commands": [
+    {
+      "id": "pac admin create", "cli": "pac", "path": ["admin", "create"],
+      "summary": "Create a new environment.", "examples": [], "risk": "medium", "status": "ga", "supportsJsonOutput": true,
+      "params": [
+        { "name": "--name", "aliases": ["-n"], "type": "string", "required": false, "help": "Name of the environment." },
+        { "name": "--type", "aliases": ["-t"], "type": "string", "required": false, "help": "Type of the environment." },
+        { "name": "--json", "aliases": [], "type": "bool", "required": false, "help": "Print the result as JSON." }
+      ],
+      "source": { "generatedFrom": "help", "cliVersion": "fixture" }
+    },
+    {
+      "id": "pac admin assign-user", "cli": "pac", "path": ["admin", "assign-user"],
+      "summary": "Assign a user to a target environment.", "examples": [], "risk": "medium", "status": "ga", "supportsJsonOutput": false,
+      "params": [
+        { "name": "--environment", "aliases": ["-env"], "type": "string", "required": false, "help": "Environment ID or URL." },
+        { "name": "--user", "aliases": ["-u"], "type": "string", "required": true, "help": "Object ID or user principal name." },
+        { "name": "--role", "aliases": ["-r"], "type": "string", "required": true, "help": "Security role name or ID." }
+      ],
+      "source": { "generatedFrom": "help", "cliVersion": "fixture" }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fixture from "../../../tests/fixtures/catalog/keyvault-secret-set.json";
+import type { BuiltCommand } from "../../lib/argv";
 import type { CommandSchema, Context, Gate } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { CommandForm } from "../form/CommandForm";
@@ -157,4 +158,15 @@ test("a backend refusal after the dialog shows inline in the form and starts not
   // Editing a value clears it.
   act(() => useBridge.getState().setValue("--vault-name", "kv2"));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("the PROD dialog previews the confirm's own argv, not the form's", () => {
+  const built: BuiltCommand = { argv: ["az", "group", "delete", "--name", "rg-x"], kinds: ["program", "path", "path", "flag", "value"] };
+  useBridge.setState({
+    confirm: { kind: "typeName", argv: built.argv, display: "az group delete --name rg-x", built, commandId: "az group delete", expected: "rg-x", hint: "--name" },
+  });
+  render(<ConfirmDialog />);
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("az group delete --name rg-x");
+  expect(dialog).not.toHaveTextContent("keyvault");
 });

@@ -1,8 +1,9 @@
 import fixture from "../../tests/fixtures/catalog/keyvault-secret-set.json";
+import pacFixture from "../../tests/fixtures/catalog/pac-env-list.json";
 import type { CommandSchema } from "./schema";
 import {
-  argvToValues, buildCommand, displayTokens, exampleToValues, formatForDisplay,
-  quotePowerShell, SECRET_MASK, tokenize,
+  argvToValues, buildCommand, canShowTable, displayTokens, exampleToValues, formatForDisplay,
+  quotePowerShell, requestsJson, SECRET_MASK, tableArgs, tokenize,
 } from "./argv";
 
 const schema = fixture as CommandSchema;
@@ -106,5 +107,78 @@ describe("parsing back", () => {
       "--vault-name": "Contoso", "--name": "SecretName", "--value": "hVFkk965BuUv",
     });
     expect(exampleToValues(schema, "az group list")).toBeNull();
+  });
+});
+
+const groupList: CommandSchema = {
+  id: "az group list", cli: "az", path: ["group", "list"], summary: "List resource groups.", examples: [], risk: "low",
+  supportsJsonOutput: true,
+  params: [{ name: "--tag", aliases: [], type: "string", required: false, help: "" }],
+  source: { generatedFrom: "knack", cliVersion: "fixture" },
+};
+
+test("asTable appends -o json as two visible argv elements", () => {
+  const built = buildCommand(groupList, { "--tag": "env=prod" }, { asTable: true });
+  expect(built.argv).toEqual(["az", "group", "list", "--tag", "env=prod", "-o", "json"]);
+  expect(built.kinds.slice(-2)).toEqual(["flag", "value"]);
+  expect(formatForDisplay(built)).toBe("az group list --tag env=prod -o json");
+});
+
+test("without asTable nothing is added", () => {
+  expect(buildCommand(groupList, {}).argv).toEqual(["az", "group", "list"]);
+  expect(buildCommand(groupList, {}, { asTable: false }).argv).toEqual(["az", "group", "list"]);
+});
+
+test("asTable is ignored when the CLI can't print JSON or the command owns -o/--output", () => {
+  expect(canShowTable(groupList)).toBe(true);
+  const noJson = { ...groupList, supportsJsonOutput: false };
+  expect(canShowTable(noJson)).toBe(false);
+  expect(buildCommand(noJson, {}, { asTable: true }).argv).toEqual(["az", "group", "list"]);
+  const ownOutput = { ...groupList, params: [{ name: "--output-file", aliases: ["-o"], type: "file" as const, required: false, help: "" }] };
+  expect(canShowTable(ownOutput)).toBe(false);
+  expect(canShowTable({ ...groupList, params: [{ name: "--output", aliases: [], type: "string" as const, required: false, help: "" }] })).toBe(false);
+});
+
+test("requestsJson finds -o json or --output json", () => {
+  expect(requestsJson(["az", "group", "list", "-o", "json"])).toBe(true);
+  expect(requestsJson(["az", "group", "list", "--output", "json"])).toBe(true);
+  expect(requestsJson(["az", "group", "list", "-o", "table"])).toBe(false);
+  expect(requestsJson(["az", "group", "list", "json"])).toBe(false);
+  expect(requestsJson([])).toBe(false);
+});
+
+test("argvToValues ignores the -o json that the switch added", () => {
+  expect(argvToValues(groupList, ["az", "group", "list", "--tag", "a=b", "-o", "json"])).toEqual({ "--tag": "a=b" });
+});
+
+describe("pac --json table switch", () => {
+  const pacEnvList = pacFixture as CommandSchema;
+  const groupList = { ...schema, id: "az group list", path: ["group", "list"], params: [] } as CommandSchema;
+
+  test("tableArgs: --json for pac commands that have it, -o json for JSON-capable az, else null", () => {
+    expect(tableArgs(pacEnvList)).toEqual(["--json"]);
+    expect(tableArgs(groupList)).toEqual(["-o", "json"]);
+    expect(tableArgs({ ...pacEnvList, params: [] })).toBeNull();
+    expect(tableArgs({ ...pacEnvList, params: [{ name: "--json", aliases: [], type: "string", required: false, help: "" }] })).toBeNull();
+    expect(canShowTable(pacEnvList)).toBe(true);
+  });
+
+  test("the switch adds --json last for pac", () => {
+    const built = buildCommand(pacEnvList, { "--filter": "contoso" }, { asTable: true });
+    expect(built.argv).toEqual(["pac", "env", "list", "--filter", "contoso", "--json"]);
+    expect(built.kinds.at(-1)).toBe("flag");
+    expect(formatForDisplay(built)).toBe("pac env list --filter contoso --json");
+  });
+
+  test("the switch and the --json box together add --json once", () => {
+    const built = buildCommand(pacEnvList, { "--json": true, "--filter": "x" }, { asTable: true });
+    expect(built.argv.filter((x) => x === "--json")).toHaveLength(1);
+    expect(built.argv.at(-1)).toBe("--json");
+    expect(buildCommand(pacEnvList, { "--json": true }).argv).toEqual(["pac", "env", "list", "--json"]);
+  });
+
+  test("requestsJson sees pac's --json", () => {
+    expect(requestsJson(["pac", "env", "list", "--json"])).toBe(true);
+    expect(requestsJson(["az", "group", "list", "--json"])).toBe(false);
   });
 });

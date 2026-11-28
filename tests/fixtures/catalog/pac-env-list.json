@@ -1,0 +1,15 @@
+{
+  "id": "pac env list",
+  "cli": "pac",
+  "path": ["env", "list"],
+  "summary": "List environments.",
+  "examples": [],
+  "risk": "low",
+  "status": "ga",
+  "supportsJsonOutput": false,
+  "params": [
+    { "name": "--filter", "aliases": ["-f"], "type": "string", "required": false, "help": "Show only environments that match this text." },
+    { "name": "--json", "aliases": [], "type": "bool", "required": false, "help": "Print the result as JSON." }
+  ],
+  "source": { "generatedFrom": "help", "cliVersion": "fixture" }
+}

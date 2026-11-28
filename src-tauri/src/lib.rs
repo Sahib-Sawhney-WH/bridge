@@ -5,8 +5,13 @@ pub mod guardrails;
 pub mod history;
 pub mod ipc;
 pub mod paths;
+pub mod policy;
 pub mod redact;
+pub mod resolvers;
+pub mod runbooks;
 pub mod runner;
+pub mod settings;
+pub mod update;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,8 +23,15 @@ use catalog::service::CatalogService;
 use tauri::{Emitter, Manager};
 
 /// `BRIDGE_FAKE_RUNNER=1` (e2e only): fixture catalog and an echo "CLI".
+/// Compiled out of release builds, so an installed Bridge can never swap in the echo binary.
+#[cfg(any(debug_assertions, feature = "dev-bins"))]
 pub fn fake_mode() -> bool {
     std::env::var("BRIDGE_FAKE_RUNNER").is_ok_and(|v| v == "1")
+}
+
+#[cfg(not(any(debug_assertions, feature = "dev-bins")))]
+pub fn fake_mode() -> bool {
+    false
 }
 
 /// Dev builds read straight from the repo; release builds from bundled resources.
@@ -30,11 +42,12 @@ fn resource(app: &tauri::App, bundled: &str, dev: &str) -> PathBuf {
     app.path().resource_dir().map(|d| d.join(bundled)).unwrap_or_else(|_| PathBuf::from(bundled))
 }
 
-struct FakeAdapter;
+/// One per CLI, so az and pac commands both run through fake-cli in e2e.
+struct FakeAdapter(catalog::schema::Cli);
 
 impl CliAdapter for FakeAdapter {
     fn cli(&self) -> catalog::schema::Cli {
-        catalog::schema::Cli::Az
+        self.0
     }
     fn locate(&self) -> Option<Launcher> {
         // fake-cli.exe (src/bin/fake_cli.rs) sits next to bridge.exe and echoes its argv,
@@ -52,9 +65,14 @@ impl CliAdapter for FakeAdapter {
 
 pub fn run() {
     let result = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().pubkey(update::UPDATER_PUBKEY).build())
         .setup(|app| {
             let (adapters, snapshot): (Vec<Arc<dyn CliAdapter>>, PathBuf) = if fake_mode() {
-                (vec![Arc::new(FakeAdapter)], paths::fixtures_dir().join("catalog").join("snapshot"))
+                (
+                    vec![Arc::new(FakeAdapter(catalog::schema::Cli::Az)), Arc::new(FakeAdapter(catalog::schema::Cli::Pac))],
+                    paths::fixtures_dir().join("catalog").join("snapshot"),
+                )
             } else {
                 let script = resource(app, "scripts/az_dump_commands.py", "scripts/az_dump_commands.py");
                 (
@@ -64,7 +82,10 @@ pub fn run() {
             };
             let cache_dir = if fake_mode() { paths::bridge_home().join("catalog-fake") } else { paths::bridge_home().join("catalog") };
             let overlays = resource(app, "overlays", "../catalog/overlays");
-            let catalog = Arc::new(CatalogService::new(adapters, cache_dir, Some(snapshot), Some(overlays)));
+            let resolver_dir = resource(app, "resolvers", "../resolvers");
+            let catalog = Arc::new(
+                CatalogService::new(adapters, cache_dir, Some(snapshot), Some(overlays)).with_resolver_dir(Some(resolver_dir)),
+            );
             catalog.load_cached();
             let handle = app.handle().clone();
             let bg = Arc::clone(&catalog);
@@ -77,7 +98,14 @@ pub fn run() {
             let contexts = Arc::new(contexts::Contexts::new());
             let history = tauri::async_runtime::block_on(open_history(&paths::bridge_home().join("history.db")))?;
             let store = Arc::new(tauri::async_runtime::block_on(open_contexts(&paths::bridge_home()))?);
-            app.manage(ipc::AppState { catalog, runner, contexts, history, store, switching: tokio::sync::Mutex::new(()) });
+            app.manage(ipc::AppState { catalog, runner, contexts, history, store, switching: tokio::sync::Mutex::new(()), resolver_cache: Arc::new(resolvers::cache::ResolverCache::new()), resolver_epoch: std::sync::atomic::AtomicU64::new(0), runbooks: runbooks::store::RunbookStore::new(paths::bridge_home().join("runbooks")) });
+            let settings = ipc::SettingsState { store: settings::SettingsStore::open(paths::bridge_home().join("settings.json")) };
+            if let Ok(current) = settings.store.get() {
+                ipc::apply_window_theme(app.handle(), current.theme);
+            }
+            app.manage(settings);
+            app.manage(update::UpdateState::new());
+            update::spawn_loop(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -106,6 +134,19 @@ pub fn run() {
             ipc::delete_context,
             ipc::switch_context,
             ipc::environment_type,
+            ipc::resolve,
+            ipc::list_runbooks,
+            ipc::get_runbook,
+            ipc::create_runbook,
+            ipc::save_runbook,
+            ipc::export_runbook,
+            ipc::save_export,
+            ipc::import_runbook,
+            ipc::get_settings,
+            ipc::set_settings,
+            ipc::update_status,
+            ipc::check_for_updates,
+            ipc::install_update,
         ])
         .run(tauri::generate_context!());
     if let Err(err) = result {

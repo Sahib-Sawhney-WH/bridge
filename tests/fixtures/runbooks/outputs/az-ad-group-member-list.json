@@ -1,0 +1,22 @@
+[
+  {
+    "displayName": "Avery Example",
+    "id": "00000000-0000-4000-8000-0000000000a1",
+    "userPrincipalName": "avery@fabrikam.example"
+  },
+  {
+    "displayName": "Casey Example",
+    "id": "00000000-0000-4000-8000-0000000000c2",
+    "userPrincipalName": "casey@fail.example"
+  },
+  {
+    "displayName": "Rowan Example",
+    "id": "00000000-0000-4000-8000-0000000000b3",
+    "userPrincipalName": "rowan@fabrikam.example"
+  },
+  {
+    "displayName": "Bridge E2E Service Principal",
+    "id": "00000000-0000-4000-8000-0000000000e4",
+    "userPrincipalName": null
+  }
+]

@@ -14,7 +14,7 @@ test("Ctrl+K, pick, fill, Ctrl+Enter runs the exact argv", async () => {
   const name = page.getByLabel("Name", { exact: true });
   await expect(name).toBeFocused();
   await page.keyboard.type("sql-conn");
-  await page.getByLabel("Vault name").fill("kv-northwind-prod");
+  await page.getByLabel("Vault name", { exact: true }).fill("kv-northwind-prod");
   await expect(page.getByLabel("Command preview")).toHaveText(
     "az keyvault secret set --name sql-conn --vault-name kv-northwind-prod",
   );

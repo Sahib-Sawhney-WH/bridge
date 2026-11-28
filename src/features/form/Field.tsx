@@ -3,16 +3,27 @@ import { Eye, EyeSlash } from "@phosphor-icons/react";
 import type { FormValue } from "../../lib/argv";
 import { friendlyLabel } from "../../lib/labels";
 import type { ParamSchema } from "../../lib/schema";
+import { ResolverInput } from "./ResolverInput";
 
-type Props = { param: ParamSchema; value: FormValue | undefined; error?: string; onChange: (v: FormValue) => void };
+type Props = {
+  param: ParamSchema;
+  value: FormValue | undefined;
+  error?: string;
+  /** Overrides the label derived from the flag name, e.g. a runbook variable's own label. */
+  label?: string;
+  /** The form's command, or null for a field with no command (a runbook variable).
+   *  A resolver-backed field loads its list only when this is given. */
+  commandId?: string | null;
+  onChange: (v: FormValue) => void;
+};
 
 const inputClass =
   "w-full rounded-ctl border bg-raised px-2.5 py-1.5 text-fg placeholder:text-faint";
 
-export function Field({ param, value, error, onChange }: Props) {
+export function Field({ param, value, error, label: labelOverride, commandId, onChange }: Props) {
   const id = useId();
   const [reveal, setReveal] = useState(false);
-  const label = friendlyLabel(param.name);
+  const label = labelOverride ?? friendlyLabel(param.name);
   const describedBy = `${id}-help${error ? ` ${id}-error` : ""}`;
   const border = error ? "border-danger" : "border-line-strong";
   const text = typeof value === "string" ? value : "";
@@ -45,6 +56,21 @@ export function Field({ param, value, error, onChange }: Props) {
   } else if (param.type === "json") {
     control = (
       <textarea id={id} value={text} rows={4} spellCheck={false} aria-describedby={describedBy} aria-invalid={!!error} onChange={(e) => onChange(e.target.value)} className={`${inputClass} ${border} font-mono text-[12px]`} />
+    );
+  } else if (param.resolver && param.type === "string" && !param.secret && commandId !== undefined) {
+    control = (
+      <ResolverInput
+        id={id}
+        label={label}
+        value={text}
+        describedBy={describedBy}
+        invalid={!!error}
+        required={param.required}
+        className={`${inputClass} ${border}`}
+        resolverId={param.resolver}
+        commandId={commandId}
+        onChange={onChange}
+      />
     );
   } else {
     control = (

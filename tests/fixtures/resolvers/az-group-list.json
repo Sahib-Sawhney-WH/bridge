@@ -1,0 +1,26 @@
+[
+  {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-northwind-prod",
+    "location": "westeurope",
+    "name": "rg-northwind-prod",
+    "properties": { "provisioningState": "Succeeded" },
+    "tags": null,
+    "type": "Microsoft.Resources/resourceGroups"
+  },
+  {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-northwind-dev",
+    "location": "westeurope",
+    "name": "rg-northwind-dev",
+    "properties": { "provisioningState": "Succeeded" },
+    "tags": null,
+    "type": "Microsoft.Resources/resourceGroups"
+  },
+  {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-contoso-shared",
+    "location": "northeurope",
+    "name": "rg-contoso-shared",
+    "properties": { "provisioningState": "Succeeded" },
+    "tags": { "team": "platform" },
+    "type": "Microsoft.Resources/resourceGroups"
+  }
+]

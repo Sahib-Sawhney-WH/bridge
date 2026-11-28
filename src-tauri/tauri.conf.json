@@ -24,9 +24,20 @@
       "csp": null
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["msi"],
+    "publisher": "Bridge",
+    "copyright": "Copyright © 2026 Bridge contributors",
+    "shortDescription": "Find, understand and run az and pac commands.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,7 +48,12 @@
     "resources": {
       "resources/catalog/": "catalog/",
       "scripts/": "scripts/",
-      "../catalog/overlays/": "overlays/"
+      "../catalog/overlays/": "overlays/",
+      "../resolvers/": "resolvers/"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller" },
+      "wix": { "upgradeCode": "6f1d2c4e-8a3b-4f57-9c2e-1b7d5e9a0c43" }
     }
   }
 }

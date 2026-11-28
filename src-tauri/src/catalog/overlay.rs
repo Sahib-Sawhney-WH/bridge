@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::schema::{CommandSchema, ParamType, Risk};
+use super::schema::{CommandSchema, ParamType, ResultField, Risk};
 use crate::error::AppResult;
 
 #[derive(Deserialize, Default, Debug)]
@@ -17,6 +17,9 @@ pub struct CommandOverlay {
     pub summary: Option<String>,
     pub description: Option<String>,
     pub risk: Option<Risk>,
+    /// Fields of the JSON result worth keeping for later runbook steps.
+    #[serde(rename = "resultFields")]
+    pub result_fields: Option<Vec<ResultField>>,
     #[serde(default)]
     pub params: HashMap<String, ParamOverlay>,
 }
@@ -28,6 +31,8 @@ pub struct ParamOverlay {
     pub secret: Option<bool>,
     pub help: Option<String>,
     pub group: Option<String>,
+    /// A resolver id, chosen explicitly. Kept only when that resolver is loaded (see `resolvers::assign`).
+    pub resolver: Option<String>,
 }
 
 /// Every `*.yaml` in `dir`, as (file name, parsed overlay). A missing dir is not an error.
@@ -57,6 +62,9 @@ pub fn apply(commands: &mut [CommandSchema], overlays: &[(String, OverlayFile)])
             if let Some(r) = o.risk {
                 cmd.risk = r;
             }
+            if let Some(f) = &o.result_fields {
+                cmd.result_fields = f.clone();
+            }
             for p in cmd.params.iter_mut() {
                 let Some(po) = o.params.get(&p.name) else { continue };
                 if let Some(k) = po.kind {
@@ -70,6 +78,9 @@ pub fn apply(commands: &mut [CommandSchema], overlays: &[(String, OverlayFile)])
                 }
                 if let Some(g) = &po.group {
                     p.group = Some(g.clone());
+                }
+                if let Some(r) = &po.resolver {
+                    p.resolver = Some(r.clone());
                 }
             }
             cmd.source.overlay = Some(file.clone());
@@ -110,5 +121,58 @@ commands:
     fn repo_overlays_parse() {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("catalog").join("overlays");
         assert!(load_dir(&dir).unwrap().len() >= 2);
+    }
+
+    #[test]
+    fn an_overlay_can_name_a_resolver() {
+        let mut cmd: CommandSchema = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir().join("catalog").join("keyvault-secret-set.json")).unwrap(),
+        )
+        .unwrap();
+        let yaml = r#"
+commands:
+  "az keyvault secret set":
+    params:
+      "--vault-name": { resolver: keyvault-name }
+"#;
+        let overlay: OverlayFile = serde_yaml::from_str(yaml).unwrap();
+        apply(std::slice::from_mut(&mut cmd), &[("az.yaml".into(), overlay)]);
+        let p = cmd.params.iter().find(|p| p.name == "--vault-name").unwrap();
+        assert_eq!(p.resolver.as_deref(), Some("keyvault-name"));
+    }
+
+    #[test]
+    fn an_overlay_can_list_result_fields() {
+        let mut cmd: CommandSchema = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir().join("catalog").join("pac-admin-create.json")).unwrap(),
+        )
+        .unwrap();
+        cmd.result_fields.clear();
+        let yaml = r#"
+commands:
+  "pac admin create":
+    resultFields:
+      - { name: EnvironmentId, label: Environment ID }
+"#;
+        let overlay: OverlayFile = serde_yaml::from_str(yaml).unwrap();
+        apply(std::slice::from_mut(&mut cmd), &[("pac.yaml".into(), overlay)]);
+        assert_eq!(cmd.result_fields.len(), 1);
+        assert_eq!(cmd.result_fields[0].name, "EnvironmentId");
+    }
+
+    #[test]
+    fn repo_overlays_name_the_curated_fields() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("catalog").join("overlays");
+        let files = load_dir(&dir).unwrap();
+        let count = |file: &str, id: &str| {
+            files
+                .iter()
+                .find(|(n, _)| n == file)
+                .and_then(|(_, o)| o.commands.get(id))
+                .and_then(|c| c.result_fields.as_ref())
+                .map(Vec::len)
+        };
+        assert_eq!(count("pac.yaml", "pac admin create"), Some(2));
+        assert_eq!(count("az.yaml", "az ad group member list"), Some(1));
     }
 }

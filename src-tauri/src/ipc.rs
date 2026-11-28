@@ -1,8 +1,10 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::catalog::schema::{Cli, CommandSchema, IndexEntry};
 use crate::catalog::service::{CatalogService, CatalogStatus};
@@ -18,6 +20,36 @@ pub struct AppState {
     pub store: Arc<crate::contexts::store::ContextStore>,
     /// Held across a whole switch (set_active + after_switch), so two never interleave.
     pub switching: tokio::sync::Mutex<()>,
+    pub resolver_cache: Arc<crate::resolvers::cache::ResolverCache>,
+    /// Bumped at the end of every switch. A resolve that started before the bump doesn't cache.
+    pub resolver_epoch: AtomicU64,
+    pub runbooks: crate::runbooks::store::RunbookStore,
+}
+
+/// Which runbook step a run came from. Stored in history as `context.runbook`.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+pub struct RunbookTag {
+    pub name: String,
+    /// 1-based step number.
+    pub step: u32,
+    /// 1-based loop item, when the step ran once per item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+}
+
+const TAG_NAME_MAX: usize = 200;
+
+/// Adds the runbook tag (name capped at 200 characters) to the history context.
+pub fn with_runbook(mut context: serde_json::Value, tag: Option<&RunbookTag>) -> serde_json::Value {
+    if let (Some(tag), Some(obj)) = (tag, context.as_object_mut()) {
+        let name: String = tag.name.chars().take(TAG_NAME_MAX).collect();
+        let mut value = serde_json::json!({ "name": name, "step": tag.step });
+        if let (Some(item), Some(map)) = (tag.item, value.as_object_mut()) {
+            map.insert("item".into(), item.into());
+        }
+        obj.insert("runbook".into(), value);
+    }
+    context
 }
 
 #[tauri::command]
@@ -62,17 +94,24 @@ struct ShellOutput {
 pub fn run_command(
     app: AppHandle,
     state: State<'_, AppState>,
+    updates: State<'_, crate::update::UpdateState>,
     run_id: String,
     command_id: Option<String>,
     argv: Vec<String>,
     cols: u16,
     rows: u16,
     confirmation: Option<String>,
+    runbook: Option<RunbookTag>,
 ) -> AppResult<()> {
+    // Held until the runner has registered this run, so an install can't claim the runner in between.
+    // It's a std mutex: only ever hold it in sync code, never across an await.
+    let _update_gate = updates.gate()?;
+    refuse_if_installing(&updates)?;
     let cli = argv
         .first()
         .and_then(|p| Cli::from_program(p))
         .ok_or_else(|| AppError::Invalid("Only az and pac commands can run from Bridge.".into()))?;
+    check_path(&state.catalog, &argv)?;
     // A refused run is not recorded in history: nothing ran.
     check_confirmation(&gate_for(&state, command_id.as_deref(), &argv), confirmation.as_deref())?;
     let launcher = launcher_for(&state, cli)?;
@@ -84,6 +123,7 @@ pub fn run_command(
         obj.insert("contextName".into(), ctx.name.clone().into());
         obj.insert("production".into(), ctx.production.into());
     }
+    let context = with_runbook(context, runbook.as_ref());
     // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
     let base = build_entry(crate::catalog::cache::now_ms() as i64, cli, command_id, &argv, schema.as_ref(), context);
     let started = Instant::now();
@@ -119,6 +159,14 @@ pub fn run_command(
     Ok(())
 }
 
+/// Runs are refused while an update downloads and installs, because the restart would cut them off.
+pub fn refuse_if_installing(updates: &crate::update::UpdateState) -> AppResult<()> {
+    if updates.installing() {
+        return Err(AppError::Process("Bridge is installing an update.".into()));
+    }
+    Ok(())
+}
+
 /// The confirmation check `run_command` applies before spawning. `Repeat` is a UI step only:
 /// a second click proves nothing to the backend.
 pub fn check_confirmation(gate: &crate::guardrails::Gate, confirmation: Option<&str>) -> AppResult<()> {
@@ -127,6 +175,16 @@ pub fn check_confirmation(gate: &crate::guardrails::Gate, confirmation: Option<&
             Err(AppError::ConfirmationRequired(hint.clone()))
         }
         _ => Ok(()),
+    }
+}
+
+/// Refuses argv whose command path is interrupted by a flag, so the gate and history always read
+/// the path the CLI will run. A refused run is not recorded: nothing ran.
+fn check_path(catalog: &CatalogService, argv: &[String]) -> AppResult<()> {
+    if crate::guardrails::path_is_clean(argv, |id| catalog.command(id).is_some()) {
+        Ok(())
+    } else {
+        Err(AppError::Invalid("Put the command path before any flags.".into()))
     }
 }
 
@@ -348,6 +406,7 @@ pub async fn switch_context(app: AppHandle, state: State<'_, AppState>, id: Stri
 async fn after_switch(app: &AppHandle, state: &AppState) -> SwitchResult {
     let ctx = state.store.active();
     state.contexts.forget();
+    state.resolver_cache.clear();
     let pac_profile_missing = match (ctx.pac_profile.clone(), launcher_for(state, Cli::Pac)) {
         (Some(profile), Ok(l)) => {
             let name = profile.clone();
@@ -364,6 +423,10 @@ async fn after_switch(app: &AppHandle, state: &AppState) -> SwitchResult {
     // The event goes first, so the UI expects the shell exit that stop_shell causes.
     let _ = app.emit("context://switched", ctx.clone());
     let _ = state.runner.stop_shell();
+    // pac's profile is machine-wide, so a resolve that ran while it was being selected may hold the
+    // old tenant's answer. Clear again now the switch is done, and make in-flight resolves skip caching.
+    state.resolver_cache.clear();
+    state.resolver_epoch.fetch_add(1, Ordering::SeqCst);
     SwitchResult { context: ctx, pac_profile_missing }
 }
 
@@ -373,10 +436,300 @@ pub async fn environment_type(state: State<'_, AppState>, url: String) -> AppRes
     blocking(move || Ok(contexts::pac::environment_type(&l, &url))).await
 }
 
+use crate::resolvers::{self, ResolveResult, Resolver};
+
+const RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The resolver `resolver_id`, if it may run: loaded for `command_id`'s CLI (any CLI, in fixed
+/// order, when that command isn't known) and still low risk by the current catalog (overlays included).
+fn usable_resolver(catalog: &CatalogService, resolver_id: &str, command_id: Option<&str>) -> Option<Resolver> {
+    let r = match command_id.and_then(|id| catalog.command(id)) {
+        Some(c) => catalog.resolver(c.cli, resolver_id)?,
+        None => Cli::ALL.iter().find_map(|&cli| catalog.resolver(cli, resolver_id))?,
+    };
+    let risk = crate::guardrails::effective_risk(None, &r.argv, |id| catalog.command(id).map(|c| c.risk));
+    if risk != crate::catalog::schema::Risk::Low {
+        return None;
+    }
+    Some(r)
+}
+
+/// A switch selects pac's machine-wide profile partway through, so nothing resolves until it ends.
+/// Only checks the lock; holding it would block the switch.
+fn refuse_while_switching(lock: &tokio::sync::Mutex<()>) -> Option<ResolveResult> {
+    lock.try_lock().is_err().then(|| ResolveResult::failed("Switching context. Try again."))
+}
+
+/// Caches a successful `result` unless a switch finished since `started` was read from `epoch`.
+fn cache_if_current(
+    cache: &crate::resolvers::cache::ResolverCache,
+    epoch: &AtomicU64,
+    started: u64,
+    context_id: &str,
+    resolver_id: &str,
+    result: &ResolveResult,
+) {
+    if result.error.is_none() && epoch.load(Ordering::SeqCst) == started {
+        cache.put(context_id, resolver_id, result.options.clone());
+    }
+}
+
+/// Options for a resolver-backed field. The UI calls this only on focus, open, refresh or retry,
+/// never on command selection. It runs in the active context with the same env as a run, via
+/// `run_capture`, not the PTY. Output is parsed in memory, cached for five minutes per context, and
+/// never logged or written to history. Errors come back redacted in `error`, never as `Err`.
+#[tauri::command]
+pub async fn resolve(state: State<'_, AppState>, resolver_id: String, command_id: Option<String>, fresh: bool) -> AppResult<ResolveResult> {
+    if let Some(refused) = refuse_while_switching(&state.switching) {
+        return Ok(refused);
+    }
+    let started = state.resolver_epoch.load(Ordering::SeqCst);
+    let Some(r) = usable_resolver(&state.catalog, &resolver_id, command_id.as_deref()) else {
+        return Ok(ResolveResult::failed("This list isn't available."));
+    };
+    let ctx = state.store.active();
+    if !fresh {
+        if let Some(options) = state.resolver_cache.get(&ctx.id, &r.id) {
+            return Ok(ResolveResult::ok(options));
+        }
+    }
+    let Some(mut launcher) = state.catalog.launcher(r.cli) else {
+        return Ok(ResolveResult::failed(AppError::CliMissing(r.cli.program().into()).to_string()));
+    };
+    // The env of the context captured above, so a switch mid-call can't mix contexts.
+    launcher.env.extend(crate::contexts::store::env_for(&ctx));
+    let job = r.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || resolvers::run(&job, &launcher, RESOLVE_TIMEOUT))
+        .await
+        .unwrap_or_else(|_| ResolveResult::failed("The list couldn't be loaded."));
+    cache_if_current(&state.resolver_cache, &state.resolver_epoch, started, &ctx.id, &r.id, &result);
+    Ok(result)
+}
+
+// ---- Runbooks ----
+
+use crate::runbooks::export::{export, export_bytes, ExportPreview, Target};
+use crate::runbooks::store::{LoadedRunbook, RunbookList};
+
+#[tauri::command]
+pub async fn list_runbooks(state: State<'_, AppState>) -> AppResult<RunbookList> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || Ok(store.list(&|id| catalog.command(id)))).await
+}
+
+#[tauri::command]
+pub async fn get_runbook(state: State<'_, AppState>, slug: String) -> AppResult<LoadedRunbook> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || store.get(&slug, &|id| catalog.command(id))).await
+}
+
+#[tauri::command]
+pub async fn create_runbook(state: State<'_, AppState>, name: String) -> AppResult<LoadedRunbook> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || store.create(&name, &|id| catalog.command(id))).await
+}
+
+/// `text` is the whole edited YAML. It is validated, then written byte for byte.
+#[tauri::command]
+pub async fn save_runbook(state: State<'_, AppState>, slug: String, text: String, expected_modified: u64) -> AppResult<LoadedRunbook> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || store.save(&slug, &text, expected_modified, &|id| catalog.command(id))).await
+}
+
+/// Exports a runbook that already passed validation (it is loaded through the store first).
+fn export_loaded(store: &crate::runbooks::store::RunbookStore, catalog: &CatalogService, slug: &str, target: Target) -> AppResult<ExportPreview> {
+    let loaded = store.get(slug, &|id| catalog.command(id))?;
+    export(&loaded.runbook, target).map_err(AppError::Invalid)
+}
+
+#[tauri::command]
+pub async fn export_runbook(state: State<'_, AppState>, slug: String, target: Target) -> AppResult<ExportPreview> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || export_loaded(&store, &catalog, &slug, target)).await
+}
+
+fn target_label(target: Target) -> &'static str {
+    match target {
+        Target::PowerShell => "PowerShell script",
+        Target::Bash => "Shell script",
+        Target::GitHubActions | Target::AzureDevOps => "YAML file",
+    }
+}
+
+/// Saves the export through a native dialog (or straight into `<bridge_home>/exports` in fake mode).
+/// Returns the saved path, or `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn save_export(app: AppHandle, state: State<'_, AppState>, slug: String, target: Target) -> AppResult<Option<String>> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || {
+        let preview = export_loaded(&store, &catalog, &slug, target)?;
+        let ext = target.extension();
+        let file_name = format!("{slug}.{ext}");
+        let path = if crate::fake_mode() {
+            let dir = crate::paths::bridge_home().join("exports");
+            std::fs::create_dir_all(&dir)?;
+            dir.join(&file_name)
+        } else {
+            let filter_ext = ext.rsplit('.').next().unwrap_or(ext);
+            let picked = app.dialog().file().set_file_name(&file_name).add_filter(target_label(target), &[filter_ext]).blocking_save_file();
+            match picked {
+                Some(p) => p.into_path().map_err(|e| AppError::Process(e.to_string()))?,
+                None => return Ok(None),
+            }
+        };
+        std::fs::write(&path, export_bytes(target, &preview.text))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+/// Picks a YAML file with a native dialog and imports it. `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn import_runbook(app: AppHandle, state: State<'_, AppState>) -> AppResult<Option<LoadedRunbook>> {
+    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+    blocking(move || {
+        let Some(picked) = app.dialog().file().add_filter("Runbook (YAML)", &["yaml", "yml"]).blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| AppError::Process(e.to_string()))?;
+        store.import_file(&path, &|id| catalog.command(id)).map(Some)
+    })
+    .await
+}
+
+// ---- Settings ----
+
+use crate::policy::{self, Policy};
+use crate::settings::{update_config, Settings, SettingsPatch, SettingsStore, Theme};
+
+pub struct SettingsState {
+    pub store: SettingsStore,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub theme: Theme,
+    /// The effective address: the policy's when locked.
+    pub update_url: Option<String>,
+    pub update_url_locked: bool,
+    pub can_update: bool,
+    pub default_shell: Option<String>,
+}
+
+/// Never fails: an unreadable exe path only means this process can't update.
+fn view(settings: &Settings, policy: &Policy) -> SettingsView {
+    let config = update_config(settings, policy);
+    SettingsView {
+        theme: settings.theme,
+        update_url: config.url.map(String::from),
+        update_url_locked: config.locked,
+        can_update: crate::update::can_update_here(),
+        default_shell: settings.default_shell.clone(),
+    }
+}
+
+/// Sets the native title bar theme (System follows Windows). Errors are ignored: the theme is cosmetic.
+pub fn apply_window_theme(app: &AppHandle, theme: Theme) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_theme(match theme {
+            Theme::System => None,
+            Theme::Light => Some(tauri::Theme::Light),
+            Theme::Dark => Some(tauri::Theme::Dark),
+        });
+    }
+}
+
+#[tauri::command]
+pub fn get_settings(settings: State<'_, SettingsState>) -> AppResult<SettingsView> {
+    Ok(view(&settings.store.get()?, &policy::read_policy()))
+}
+
+#[tauri::command]
+pub fn set_settings(
+    app: AppHandle,
+    settings: State<'_, SettingsState>,
+    updates: State<'_, UpdateState>,
+    patch: SettingsPatch,
+) -> AppResult<SettingsView> {
+    let policy = policy::read_policy();
+    let before = update_config(&settings.store.get()?, &policy).url;
+    let updated = settings.store.update(patch, &policy)?;
+    apply_window_theme(&app, updated.theme);
+    let after = update_config(&updated, &policy).url;
+    if before != after {
+        // An update found at the old address must never be offered or installed. The settings are
+        // already saved, so a poisoned lock is logged rather than reported as a failed save.
+        match updates.clear_pending() {
+            Ok(true) => crate::update::emit_cleared(&app),
+            Ok(false) => {}
+            Err(err) => eprintln!("Could not forget the previous update: {err}"),
+        }
+    }
+    if should_check_after_save(before.as_ref(), after.as_ref()) {
+        tauri::async_runtime::spawn(async move {
+            crate::update::check_now(&app).await;
+        });
+    }
+    Ok(view(&updated, &policy))
+}
+
+/// A newly set or changed address is checked right away. Turning updates off checks nothing.
+fn should_check_after_save(before: Option<&tauri::Url>, after: Option<&tauri::Url>) -> bool {
+    after.is_some() && before != after
+}
+
+// ---- Updates ----
+
+use crate::update::{UpdateInfo, UpdateState};
+
+#[tauri::command]
+pub fn update_status(updates: State<'_, UpdateState>) -> AppResult<Option<UpdateInfo>> {
+    updates.info()
+}
+
+#[tauri::command]
+pub async fn check_for_updates(app: AppHandle) -> AppResult<Option<UpdateInfo>> {
+    Ok(crate::update::check_now(&app).await)
+}
+
+/// Refused while a run is active. The UI also disables the button during a runbook Run all.
+#[tauri::command]
+pub async fn install_update(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    let runner = Arc::clone(&state.runner);
+    crate::update::install(&app, move || runner.is_running()).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::schema::{GeneratedFrom, ParamSchema, ParamType, Risk, Source};
+
+    #[test]
+    fn run_refused_while_installing() {
+        let updates = crate::update::UpdateState::new();
+        assert!(refuse_if_installing(&updates).is_ok());
+        updates.set_installing_for_test(true);
+        assert_eq!(refuse_if_installing(&updates).unwrap_err().to_string(), "Bridge is installing an update.");
+    }
+
+    #[test]
+    fn only_a_new_address_triggers_a_check() {
+        let a: tauri::Url = "https://a.example/u.json".parse().unwrap();
+        let b: tauri::Url = "https://b.example/u.json".parse().unwrap();
+        assert!(should_check_after_save(None, Some(&a)));
+        assert!(should_check_after_save(Some(&a), Some(&b)));
+        assert!(!should_check_after_save(Some(&a), Some(&a)), "a theme change doesn't check");
+        assert!(!should_check_after_save(Some(&a), None));
+        assert!(!should_check_after_save(None, None));
+    }
+
+    #[test]
+    fn the_webview_gets_no_updater_permissions() {
+        let caps = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities/default.json")).unwrap();
+        assert!(!caps.contains("updater:"), "the frontend must not call the updater directly");
+    }
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -408,6 +761,7 @@ mod tests {
             risk: Risk::Medium,
             status: None,
             supports_json_output: false,
+            result_fields: vec![],
             params: vec![
                 param("--payloads", ParamType::List, true),
                 param("--secrets", ParamType::List, false),
@@ -481,7 +835,8 @@ mod tests {
         let file = crate::catalog::cache::CatalogFile { cli: Cli::Az, version: "1".into(), generated_at: 1, commands, skipped: vec![] };
         crate::catalog::cache::write(dir, &file).unwrap();
         let overlays = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("catalog").join("overlays");
-        let svc = CatalogService::new(vec![Arc::new(OfflineAz)], dir.to_path_buf(), None, Some(overlays));
+        let resolvers = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("resolvers");
+        let svc = CatalogService::new(vec![Arc::new(OfflineAz)], dir.to_path_buf(), None, Some(overlays)).with_resolver_dir(Some(resolvers));
         svc.load_cached();
         svc
     }
@@ -544,5 +899,135 @@ mod tests {
         let argv = v(&["az", "containerapp", "secret", "set", "--secrets", "a=1", "b=2"]);
         let entry = build_entry(1, Cli::Az, None, &argv, None, serde_json::json!({}));
         assert!(!entry.argv.iter().any(|a| a == "a=1" || a == "b=2"), "{:?}", entry.argv);
+    }
+
+    #[test]
+    fn a_flag_inside_the_command_path_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        assert!(check_path(&svc, &v(&["az", "group", "delete", "--name", "rg-x"])).is_ok());
+        let err = check_path(&svc, &v(&["az", "--only-show-errors", "group", "delete", "--name", "rg-x"])).unwrap_err();
+        assert_eq!(err.to_string(), "Put the command path before any flags.");
+        assert!(check_path(&svc, &v(&["az", "group", "--debug", "delete"])).is_err());
+        assert!(check_path(&svc, &v(&["az", "--x", "unknown"])).is_err());
+        assert!(check_path(&svc, &v(&["az", "unknown", "thing", "--x"])).is_ok());
+    }
+
+    #[test]
+    fn only_loaded_low_risk_resolvers_can_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        assert_eq!(usable_resolver(&svc, "resource-group", Some("az group delete")).map(|r| r.id), Some("resource-group".into()));
+        // An unknown command id doesn't block; no id at all is fine too (runbook variables).
+        assert!(usable_resolver(&svc, "resource-group", Some("az nope")).is_some());
+        assert!(usable_resolver(&svc, "resource-group", None).is_some());
+        // Unknown ids, and pac resolvers when no pac catalog is installed, are unavailable.
+        assert!(usable_resolver(&svc, "nope", None).is_none());
+        assert!(usable_resolver(&svc, "environment", None).is_none());
+    }
+
+    #[test]
+    fn a_resolver_is_looked_up_for_the_commands_own_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        assert_eq!(svc.resolver(Cli::Az, "resource-group").map(|r| r.cli), Some(Cli::Az));
+        assert!(svc.resolver(Cli::Pac, "resource-group").is_none(), "an az resolver is never found for pac");
+    }
+
+    #[test]
+    fn resolve_is_refused_while_a_switch_holds_the_lock() {
+        let lock = tokio::sync::Mutex::new(());
+        assert_eq!(refuse_while_switching(&lock), None);
+        let held = begin_switch(&lock).unwrap();
+        assert_eq!(refuse_while_switching(&lock), Some(ResolveResult::failed("Switching context. Try again.")));
+        drop(held);
+        assert_eq!(refuse_while_switching(&lock), None);
+        // Checking never holds the lock, so a switch can still start.
+        assert!(begin_switch(&lock).is_ok());
+    }
+
+    #[test]
+    fn a_result_is_cached_only_when_no_switch_finished_while_it_ran() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let opts = vec![crate::resolvers::ResolverOption { value: "env-a".into(), label: None }];
+        let cache = crate::resolvers::cache::ResolverCache::new();
+        let epoch = AtomicU64::new(0);
+
+        let started = epoch.load(Ordering::SeqCst);
+        cache_if_current(&cache, &epoch, started, "c1", "environment", &ResolveResult::ok(opts.clone()));
+        assert_eq!(cache.get("c1", "environment"), Some(opts.clone()));
+
+        cache.clear();
+        let started = epoch.load(Ordering::SeqCst);
+        epoch.fetch_add(1, Ordering::SeqCst); // a switch finished mid-run
+        cache_if_current(&cache, &epoch, started, "c1", "environment", &ResolveResult::ok(opts.clone()));
+        assert_eq!(cache.get("c1", "environment"), None, "an answer from before the switch is never cached");
+
+        // A failure is never cached either.
+        let started = epoch.load(Ordering::SeqCst);
+        cache_if_current(&cache, &epoch, started, "c1", "environment", &ResolveResult::failed("x"));
+        assert_eq!(cache.get("c1", "environment"), None);
+    }
+
+    #[test]
+    fn a_runbook_tag_lands_in_the_history_context() {
+        let tag = RunbookTag { name: "x".repeat(300), step: 2, item: None };
+        let out = with_runbook(serde_json::json!({"contextName": "C"}), Some(&tag));
+        assert_eq!(out["runbook"], serde_json::json!({"name": "x".repeat(200), "step": 2}));
+        assert_eq!(out["contextName"], "C");
+        let v = serde_json::json!({"contextName": "C"});
+        assert_eq!(with_runbook(v.clone(), None), v);
+    }
+
+    #[test]
+    fn the_history_tag_carries_the_item() {
+        let tag = RunbookTag { name: "Ops".into(), step: 3, item: Some(2) };
+        let out = with_runbook(serde_json::json!({}), Some(&tag));
+        assert_eq!(out, serde_json::json!({"runbook": {"name": "Ops", "step": 3, "item": 2}}));
+        let tag = RunbookTag { name: "Ops".into(), step: 3, item: None };
+        let out = with_runbook(serde_json::json!({}), Some(&tag));
+        assert!(out["runbook"].get("item").is_none());
+    }
+
+    #[test]
+    fn runbook_types_serialize_for_the_ui() {
+        use crate::runbooks::export::Target;
+        use crate::runbooks::inspect::StepInfo;
+        use crate::runbooks::store::LoadedRunbook;
+        use crate::runbooks::{RunbookFile, Step};
+        let step = |stop| Step { title: "T".into(), argv: v(&["az", "group", "delete"]), stop_on_failure: stop, keep: Default::default(), for_each: None };
+        let loaded = LoadedRunbook {
+            slug: "s".into(),
+            text: "name: R
+".into(),
+            runbook: RunbookFile { name: "R".into(), description: None, variables: Default::default(), steps: vec![step(false), step(true)] },
+            steps: vec![
+                StepInfo { command_id: Some("az group delete".into()), risk: Risk::High },
+                StepInfo { command_id: None, risk: Risk::Low },
+            ],
+            warnings: vec![],
+            modified: 5,
+        };
+        let j = serde_json::to_value(&loaded).unwrap_or_default();
+        assert_eq!((j["slug"].as_str(), j["modified"].as_u64()), (Some("s"), Some(5)));
+        assert!(j["text"].is_string());
+        let steps = &j["runbook"]["steps"];
+        assert_eq!(steps[0]["stopOnFailure"], serde_json::json!(false));
+        assert!(steps[1].get("stopOnFailure").is_none(), "a default step omits stopOnFailure");
+        assert!(j["runbook"].get("description").is_none(), "absent keys are missing, not null");
+        assert_eq!(j["steps"][0]["commandId"], "az group delete");
+        assert_eq!(j["steps"][0]["risk"], "high");
+        assert!(j["steps"][1].get("commandId").is_none());
+        assert_eq!(serde_json::to_value(Target::GitHubActions).unwrap_or_default(), "gitHubActions");
+    }
+
+    #[test]
+    fn ps1_exports_are_written_with_a_bom() {
+        use crate::runbooks::export::Target;
+        let bom = [0xEF, 0xBB, 0xBF];
+        assert_eq!(crate::runbooks::export::export_bytes(Target::PowerShell, "hi"), [&bom[..], b"hi"].concat());
+        for t in [Target::Bash, Target::GitHubActions, Target::AzureDevOps] {
+            assert_eq!(crate::runbooks::export::export_bytes(t, "hi"), b"hi".to_vec());
+        }
     }
 }

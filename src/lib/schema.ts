@@ -4,6 +4,8 @@ export type Risk = "low" | "medium" | "high";
 export type CommandStatus = "ga" | "preview" | "experimental" | "deprecated";
 export type ParamType = "string" | "int" | "bool" | "enum" | "json" | "file" | "list";
 
+export type ResultField = { name: string; label: string };
+
 export type CommandSchema = {
   id: string;
   cli: Cli;
@@ -15,6 +17,8 @@ export type CommandSchema = {
   status?: CommandStatus;
   supportsJsonOutput: boolean;
   params: ParamSchema[];
+  /** Curated JSON result fields (overlays only). Absent when none. */
+  resultFields?: ResultField[];
   source: { generatedFrom: "knack" | "help" | "openapi"; cliVersion: string; overlay?: string };
 };
 
@@ -80,3 +84,53 @@ export type ContextPatch = { name?: string; production?: boolean; pacProfile?: s
 export type SwitchResult = { context: Context; pacProfileMissing: string | null };
 export type Gate = { kind: "none" } | { kind: "repeat" } | { kind: "typeName"; expected: string; hint: string };
 export type EnvironmentType = "production" | "sandbox" | "developer" | "trial" | "default";
+// Mirror of src-tauri/src/resolvers (ResolverOption, ResolveResult).
+export type ResolverOption = { value: string; label?: string };
+/** `error` is plain, redacted text shown after "Couldn't load: ". */
+export type ResolveResult = { options: ResolverOption[]; error?: string };
+
+// Mirror of src-tauri/src/runbooks (mod.rs, inspect.rs, store.rs, export.rs) and ipc.rs (RunbookTag).
+// Optional fields are absent from the JSON when unset; Rust skips `None`.
+/** `list` is present only when true: the value is a list of items (one per line in the app). */
+export type RunbookVariable = { label?: string; default?: string; secret?: boolean; resolver?: string; list?: boolean };
+/** `stopOnFailure` is present only when it is `false`. Absent means `true`. */
+/**
+ * `keep` maps a variable to the field of this step's JSON result it takes (absent when empty).
+ * `forEach` names the list variable this step runs once for each item of.
+ */
+export type RunbookStep = {
+  title: string;
+  argv: string[];
+  stopOnFailure?: boolean;
+  keep?: Record<string, string>;
+  forEach?: string;
+};
+export type RunbookFile = {
+  name: string;
+  description?: string;
+  variables: Record<string, RunbookVariable>;
+  steps: RunbookStep[];
+};
+/** `commandId` is absent when no catalog command matches the step. Risk is computed on every load. */
+export type StepInfo = { commandId?: string; risk: Risk };
+/** `text` is the file's exact content. `modified` is its mtime in ms. */
+export type LoadedRunbook = {
+  slug: string;
+  text: string;
+  runbook: RunbookFile;
+  steps: StepInfo[];
+  warnings: string[];
+  modified: number;
+};
+export type ExportPreview = { text: string; warnings: string[] };
+export type RunbookSummary = { slug: string; name: string; description?: string; stepCount: number; hasHighRisk: boolean };
+/** `skipped` holds "file: reason" for each file that couldn't be read as a runbook. */
+export type RunbookList = { runbooks: RunbookSummary[]; skipped: string[] };
+export type ExportTarget = "powerShell" | "bash" | "gitHubActions" | "azureDevOps";
+/** Which runbook step a run came from. `step` is 1-based; the name is capped at 200 characters. */
+export type RunbookTag = { name: string; step: number; item?: number };
+
+export type Theme = "system" | "light" | "dark";
+export type Settings = { theme: Theme; updateUrl: string | null; updateUrlLocked: boolean; canUpdate: boolean; defaultShell: string | null };
+export type SettingsPatch = { theme?: Theme; updateUrl?: string };
+export type UpdateInfo = { version: string; notes: string | null };

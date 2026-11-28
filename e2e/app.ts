@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { type Browser, chromium, type Page, test } from "@playwright/test";
 
 // package.json is "type": "module", so there is no __dirname. Playwright runs from the repo root.
@@ -12,19 +12,26 @@ const PORT = 9223;
  * Launches the debug build in fake-runner mode and connects to its WebView2 over CDP.
  * Call it at the top level of a spec: it registers that spec's beforeAll/afterAll hooks
  * (hooks in a shared module would only register for the first spec that imports it).
- * Returns a getter, because the page only exists once beforeAll has run.
+ * Returns a getter, because the page only exists once beforeAll has run. The getter's `home` is
+ * the BRIDGE_HOME directory, so a spec can read the files Bridge wrote.
  */
-export function launchApp(): () => Page {
+export function launchApp(): (() => Page) & { home: string } {
+  const home = mkdtempSync(join(tmpdir(), "bridge-e2e-"));
   let app: ChildProcess | undefined;
   let browser: Browser | undefined;
   let page: Page | undefined;
 
   test.beforeAll(async () => {
+    // The default theme is System, which follows the machine. Pin dark so screenshots are the same everywhere.
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ theme: "dark" }));
     app = spawn(EXE, [], {
       env: {
         ...process.env,
         BRIDGE_FAKE_RUNNER: "1",
-        BRIDGE_HOME: mkdtempSync(join(tmpdir(), "bridge-e2e-")),
+        BRIDGE_HOME: home,
+        // Its own WebView2 profile, so another Bridge build running on this machine (with other
+        // browser arguments) can't block this one.
+        WEBVIEW2_USER_DATA_FOLDER: join(tmpdir(), `${basename(home)}-webview`),
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
       },
       stdio: "ignore",
@@ -48,8 +55,11 @@ export function launchApp(): () => Page {
     app?.kill();
   });
 
-  return () => {
-    if (!page) throw new Error("launchApp() page requested before beforeAll ran");
-    return page;
-  };
+  return Object.assign(
+    () => {
+      if (!page) throw new Error("launchApp() page requested before beforeAll ran");
+      return page;
+    },
+    { home },
+  );
 }

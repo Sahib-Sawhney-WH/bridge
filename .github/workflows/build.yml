@@ -1,0 +1,103 @@
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # Not a secret: the signing mode only chooses which steps run. Set it as a repository variable.
+      # Blank for pull requests from forks and Dependabot, which get no secrets, so those build unsigned.
+      BRIDGE_SIGN_MODE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') && vars.BRIDGE_SIGN_MODE || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.28.0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      # The runbook export tests run the bash exports through Git Bash, and those need jq.
+      - name: Make sure jq is on PATH
+        shell: pwsh
+        run: |
+          if (-not (Get-Command jq -ErrorAction SilentlyContinue)) { choco install jq -y --no-progress }
+          jq --version
+      # fake-cli's unit tests only build with dev-bins. BRIDGE_REQUIRE_JQ makes a missing jq fail the
+      # jq-dependent tests instead of skipping them.
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --features dev-bins
+        env:
+          BRIDGE_REQUIRE_JQ: "1"
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features dev-bins -- -D warnings
+      # e2e drives the app's own WebView2 over CDP, so no browser download is needed.
+      - run: pnpm e2e
+      # Signing secrets are passed only to the two steps below that need them.
+      - name: Import the signing certificate
+        if: env.BRIDGE_SIGN_MODE == 'signtool'
+        shell: pwsh
+        env:
+          CERT_PFX_BASE64: ${{ secrets.BRIDGE_CERT_PFX_BASE64 }}
+          CERT_PFX_PASSWORD: ${{ secrets.BRIDGE_CERT_PFX_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP cert.pfx
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
+            Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:CERT_PFX_PASSWORD -AsPlainText -Force) | Out-Null
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+      - name: Install artifact-signing-cli
+        if: env.BRIDGE_SIGN_MODE == 'trusted-signing'
+        run: cargo install artifact-signing-cli --version 0.11.0 --locked
+      # Known gap, accepted until the repository has a remote: these secrets reach every build script
+      # (beforeBuildCommand, npm plugins, each crate's build.rs). Later, build unsigned here and sign in a
+      # separate step that gets only the signing secrets.
+      - name: Build the installers
+        run: pnpm release
+        env:
+          BRIDGE_CERT_THUMBPRINT: ${{ secrets.BRIDGE_CERT_THUMBPRINT }}
+          BRIDGE_TS_ENDPOINT: ${{ secrets.BRIDGE_TS_ENDPOINT }}
+          BRIDGE_TS_ACCOUNT: ${{ secrets.BRIDGE_TS_ACCOUNT }}
+          BRIDGE_TS_PROFILE: ${{ secrets.BRIDGE_TS_PROFILE }}
+          BRIDGE_MSIX_PUBLISHER: ${{ secrets.BRIDGE_MSIX_PUBLISHER }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # The updater public key is not secret, so it is a repository variable.
+          BRIDGE_UPDATER_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY }}
+      # e2e uses the debug build, so this is the only place the release-only code actually starts.
+      - name: Start the release build
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-release.ps1
+      - name: Remove the signing certificate
+        if: always() && env.BRIDGE_SIGN_MODE == 'signtool'
+        shell: pwsh
+        env:
+          BRIDGE_CERT_THUMBPRINT: ${{ secrets.BRIDGE_CERT_THUMBPRINT }}
+        run: |
+          if ($env:BRIDGE_CERT_THUMBPRINT) {
+            Remove-Item "Cert:\CurrentUser\My\$env:BRIDGE_CERT_THUMBPRINT" -DeleteKey -Force -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-windows
+          retention-days: 14
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.sig
+            src-tauri/target/release/bundle/msix/*.msix
+          if-no-files-found: error

@@ -46,7 +46,8 @@ fn target(argv: &[String]) -> Option<(String, String)> {
     None
 }
 
-/// Risk when no catalog entry is known: the verb heuristic on the last path token.
+/// The verb heuristic on the last path token. `effective_risk` uses it only when the catalog knows
+/// argv's own path (so the path is trusted to end there); an unknown path reads every word instead.
 pub fn risk_for_argv(argv: &[String]) -> Risk {
     argv.iter().skip(1).take_while(|a| !a.starts_with('-')).last().map(|v| risk_for_verb(v)).unwrap_or(Risk::Low)
 }
@@ -56,15 +57,42 @@ pub fn id_from_argv(argv: &[String]) -> String {
     argv.iter().take(1).chain(argv.iter().skip(1).take_while(|a| !a.starts_with('-'))).cloned().collect::<Vec<_>>().join(" ")
 }
 
+/// True when no flag interrupts the command path. The path ends at the last token of the longest
+/// catalog id (`known`) made of argv's non-flag tokens. When no id is known, argv must be the
+/// program followed by a non-flag word. Otherwise `id_from_argv` (and so the risk) would read a
+/// shorter path than the CLI runs: `az --debug group delete` reads as `az`.
+pub fn path_is_clean(argv: &[String], known: impl Fn(&str) -> bool) -> bool {
+    let mut id = String::new();
+    let mut end = None;
+    for (n, (i, word)) in argv.iter().enumerate().filter(|(_, a)| !a.starts_with('-')).enumerate() {
+        if n > 0 {
+            id.push(' ');
+        }
+        id.push_str(word);
+        if known(&id) {
+            end = Some(i);
+        }
+    }
+    match end {
+        Some(end) => !argv[..end].iter().any(|a| a.starts_with('-')),
+        None => argv.get(1).is_some_and(|a| !a.starts_with('-')),
+    }
+}
+
 /// The risk a run is gated on: the highest of the catalog risk for `command_id`, the catalog risk
 /// for the command `argv` itself names, and the verb heuristic on `argv`. A caller can't lower it
 /// by sending a low-risk id with a high-risk argv.
 pub fn effective_risk(command_id: Option<&str>, argv: &[String], catalog_risk: impl Fn(&str) -> Option<Risk>) -> Risk {
-    [command_id.and_then(&catalog_risk), catalog_risk(&id_from_argv(argv)), Some(risk_for_argv(argv))]
-        .into_iter()
-        .flatten()
-        .max()
-        .unwrap_or(Risk::Low)
+    let argv_risk = catalog_risk(&id_from_argv(argv));
+    // An argv path the catalog doesn't know can hide its verb behind a flag, so every word counts.
+    // A known argv path keeps the last-token reading. A known command_id never vouches for an unknown argv path.
+    let verb = if argv_risk.is_some() { risk_for_argv(argv) } else { risk_for_any_word(argv) };
+    [command_id.and_then(&catalog_risk), argv_risk, Some(verb)].into_iter().flatten().max().unwrap_or(Risk::Low)
+}
+
+/// The highest verb-heuristic risk of any non-flag word after the program.
+fn risk_for_any_word(argv: &[String]) -> Risk {
+    argv.iter().skip(1).filter(|a| !a.starts_with('-')).map(|a| risk_for_verb(a)).max().unwrap_or(Risk::Low)
 }
 
 #[cfg(test)]
@@ -158,5 +186,42 @@ mod tests {
         assert_eq!(risk_for_argv(&v(&["az", "group", "delete", "-n", "x"])), Risk::High);
         assert_eq!(risk_for_argv(&v(&["az", "group", "list"])), Risk::Low);
         assert_eq!(risk_for_argv(&v(&["pac"])), Risk::Low);
+    }
+
+    #[test]
+    fn an_unknown_command_reads_every_word_for_risk() {
+        // A global flag before the path hides `delete` from the last-token reading; the catalog knows nothing here.
+        let argv = v(&["az", "group", "--only-show-errors", "delete", "-n", "x"]);
+        let risk = effective_risk(None, &argv, |_| None);
+        assert_eq!(risk, Risk::High);
+        assert_eq!(gate(risk, true, &argv, "C"), Gate::TypeName { expected: "x".into(), hint: "-n".into() });
+    }
+
+    #[test]
+    fn a_known_low_command_id_cannot_vouch_for_an_unknown_argv_path() {
+        let catalog = |id: &str| if id == "az group list" { Some(Risk::Low) } else { None };
+        let argv = v(&["az", "group", "--only-show-errors", "delete", "-n", "x"]);
+        assert_eq!(effective_risk(Some("az group list"), &argv, catalog), Risk::High);
+    }
+
+    #[test]
+    fn the_path_check_alone_accepts_a_flag_before_the_path_when_nothing_is_known() {
+        // Documents the fallback: path_is_clean does not catch this; effective_risk must.
+        assert!(path_is_clean(&v(&["az", "group", "--only-show-errors", "delete"]), |_| false));
+    }
+
+    #[test]
+    fn path_must_come_before_flags() {
+        let known = |id: &str| matches!(id, "az group delete" | "az group list" | "pac env list");
+        assert!(path_is_clean(&v(&["az", "group", "delete", "--name", "rg"]), known));
+        // Flag values are words too; the longest known id still ends at "list".
+        assert!(path_is_clean(&v(&["az", "group", "list", "--query", "[].name"]), known));
+        assert!(!path_is_clean(&v(&["az", "--debug", "group", "delete", "--name", "rg"]), known));
+        assert!(!path_is_clean(&v(&["az", "group", "--debug", "delete"]), known));
+        assert!(path_is_clean(&v(&["pac", "env", "list"]), known));
+        // Unknown commands: a word right after the program, and no flag before it.
+        assert!(path_is_clean(&v(&["az", "widget", "frob", "--x", "1"]), known));
+        assert!(!path_is_clean(&v(&["az", "--x", "widget"]), known));
+        assert!(!path_is_clean(&v(&["az"]), known));
     }
 }

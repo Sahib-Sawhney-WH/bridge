@@ -11,9 +11,11 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "isolatedModules": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "types": ["vitest/globals", "@testing-library/jest-dom"]
   },
-  "include": ["src", "e2e", "vite.config.ts", "playwright.config.ts", "tests/fixtures/**/*.json"]
+  "include": ["src", "scripts", "e2e", "vite.config.ts", "playwright.config.ts", "tests/fixtures/**/*.json"]
 }

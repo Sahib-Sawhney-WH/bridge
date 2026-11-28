@@ -1,0 +1,40 @@
+# Tricky quoting
+# Every hard case.
+# Second line.
+# Exported from Bridge. Sign in first (az login / pac auth create).
+name: 'Tricky quoting'
+on:
+  workflow_dispatch:
+    inputs:
+      rg:
+        description: 'Resource group'
+        required: false
+        default: 'rg with spaces'
+      env:
+        description: 'Environment `whoami` $HOME }'
+        required: true
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Spaces, quotes and dollars'
+        shell: bash
+        env:
+          RB_RG: ${{ inputs.rg }}
+        run: |
+          az group show --name "${RB_RG}" --query '[?name=='\''it'\'''\''s'\'']."id"' --tags '$HOME' '`whoami`' 100%
+      - name: 'Newline, smart quotes and a leading dash'
+        shell: bash
+        env:
+          RB_ENV: ${{ inputs.env }}
+        continue-on-error: true
+        run: |
+          az tag create --tag-name 'line1
+          line2' --value '‘smart’ “dq”' --x -leading --tags=env="${RB_ENV}" --empty ''
+      - name: 'Set the admin''s password'
+        shell: bash
+        env:
+          RB_PW: ${{ secrets.RB_PW }}
+        run: |
+          [ -n "${RB_PW:-}" ] || { echo 'Add a repository secret named RB_PW (Admin password). The step stopped before running its command.' >&2; exit 1; }
+          az vm user update --password "${RB_PW}"

@@ -5,8 +5,9 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { events, ipc } from "../../lib/ipc";
 import { useBridge } from "../../lib/store";
 import { createShellRestarter } from "./shellRestart";
-import { StatusStrip } from "./StatusStrip";
 import { terminalBus } from "./terminalBus";
+import { xtermTheme } from "./xtermTheme";
+import { onThemeChange } from "../../lib/theme";
 
 function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -24,21 +25,7 @@ export function TerminalPane() {
       lineHeight: 1.35,
       cursorBlink: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       scrollback: 10_000,
-      theme: {
-        background: cssVar("--bg-sunken"),
-        foreground: cssVar("--text"),
-        cursor: cssVar("--accent"),
-        cursorAccent: cssVar("--bg-sunken"),
-        selectionBackground: cssVar("--selection"),
-        black: cssVar("--ansi-black"), brightBlack: cssVar("--ansi-bright-black"),
-        red: cssVar("--ansi-red"), brightRed: cssVar("--ansi-bright-red"),
-        green: cssVar("--ansi-green"), brightGreen: cssVar("--ansi-bright-green"),
-        yellow: cssVar("--ansi-yellow"), brightYellow: cssVar("--ansi-bright-yellow"),
-        blue: cssVar("--ansi-blue"), brightBlue: cssVar("--ansi-bright-blue"),
-        magenta: cssVar("--ansi-magenta"), brightMagenta: cssVar("--ansi-bright-magenta"),
-        cyan: cssVar("--ansi-cyan"), brightCyan: cssVar("--ansi-bright-cyan"),
-        white: cssVar("--ansi-white"), brightWhite: cssVar("--ansi-bright-white"),
-      },
+      theme: xtermTheme(cssVar),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -57,8 +44,8 @@ export function TerminalPane() {
         void navigator.clipboard.readText().then((t) => terminalBus.input(t));
         return false;
       }
-      // App-level shortcuts (Ctrl+K, Ctrl+Enter, Ctrl+backtick) are handled in App.
-      if (e.ctrlKey && !e.shiftKey && ["k", "Enter", "`"].includes(e.key)) return false;
+      // App-level shortcuts (Ctrl+K, Ctrl+Enter, Ctrl+backtick, Ctrl+,) are handled in App.
+      if (e.ctrlKey && !e.shiftKey && ["k", "Enter", "`", ","].includes(e.key)) return false;
       return true;
     });
     const startShell = () => void ipc.shellStart(term.cols, term.rows).catch((err) => term.write(`\r\n${String(err)}\r\n`));
@@ -85,6 +72,8 @@ export function TerminalPane() {
         term.write(`\r\n\x1b[2mSwitched to ${c.name}. Restarting PowerShell…\x1b[0m\r\n`);
         restarter.expectExit();
       }),
+      // Recolour from the tokens when the theme flips (the new data-theme is already applied).
+      Promise.resolve(onThemeChange(() => { term.options.theme = xtermTheme(cssVar); })),
     ];
     startShell();
 
@@ -99,7 +88,6 @@ export function TerminalPane() {
 
   return (
     <section aria-label="Terminal" className="flex h-full flex-col bg-sunken">
-      <StatusStrip />
       <div ref={host} className="min-h-0 flex-1 px-3 py-2" />
     </section>
   );

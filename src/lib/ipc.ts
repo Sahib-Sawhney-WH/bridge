@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, Gate, HistoryEntry, IndexEntry,
-  PacProfile, Subscription, SwitchResult,
+  AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
+  HistoryEntry, IndexEntry, LoadedRunbook, PacProfile, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -12,8 +12,8 @@ export const ipc = {
   getCommand: (id: string) => invoke<CommandSchema>("get_command", { id }),
   catalogStatus: () => invoke<CatalogStatus[]>("catalog_status"),
 
-  runCommand: (runId: string, commandId: string | null, argv: string[], cols: number, rows: number, confirmation: string | null = null) =>
-    invoke<void>("run_command", { runId, commandId, argv, cols, rows, confirmation }),
+  runCommand: (runId: string, commandId: string | null, argv: string[], cols: number, rows: number, confirmation: string | null = null, runbook: RunbookTag | null = null) =>
+    invoke<void>("run_command", { runId, commandId, argv, cols, rows, confirmation, runbook }),
   runGate: (commandId: string | null, argv: string[]) => invoke<Gate>("run_gate", { commandId, argv }),
   runWrite: (runId: string, data: string) => invoke<void>("run_write", { runId, data }),
   runResize: (runId: string, cols: number, rows: number) => invoke<void>("run_resize", { runId, cols, rows }),
@@ -40,6 +40,30 @@ export const ipc = {
   deleteContext: (id: string) => invoke<SwitchResult | null>("delete_context", { id }),
   switchContext: (id: string) => invoke<SwitchResult>("switch_context", { id }),
   environmentType: (url: string) => invoke<EnvironmentType | null>("environment_type", { url }),
+  /** Options for a resolver-backed field. `fresh` skips the 5-minute cache (refresh and retry). */
+  resolve: (resolverId: string, commandId: string | null, fresh = false) =>
+    invoke<ResolveResult>("resolve", { resolverId, commandId, fresh }),
+  listRunbooks: () => invoke<RunbookList>("list_runbooks"),
+  getRunbook: (slug: string) => invoke<LoadedRunbook>("get_runbook", { slug }),
+  createRunbook: (name: string) => invoke<LoadedRunbook>("create_runbook", { name }),
+  /** Writes the whole edited YAML text. Refused when the file changed since `expectedModified`. */
+  saveRunbook: (slug: string, text: string, expectedModified: number) =>
+    invoke<LoadedRunbook>("save_runbook", { slug, text, expectedModified }),
+  exportRunbook: (slug: string, target: ExportTarget) => invoke<ExportPreview>("export_runbook", { slug, target }),
+  /** Opens a native save dialog. Resolves to the saved path, or null if the user cancelled. */
+  saveExport: (slug: string, target: ExportTarget) => invoke<string | null>("save_export", { slug, target }),
+  /** Opens a native file picker. Resolves to the imported runbook, or null if the user cancelled. */
+  importRunbook: () => invoke<LoadedRunbook | null>("import_runbook"),
+
+  getSettings: () => invoke<Settings>("get_settings"),
+  setSettings: (patch: SettingsPatch) => invoke<Settings>("set_settings", { patch }),
+
+  /** The update the last check found, or null. Never makes a network call. */
+  updateStatus: () => invoke<UpdateInfo | null>("update_status"),
+  /** Checks the configured address now. Null when there's no update, no address, or the check failed. */
+  checkForUpdates: () => invoke<UpdateInfo | null>("check_for_updates"),
+  /** Downloads, verifies and installs the found update, then restarts. Refused while a run is active. */
+  installUpdate: () => invoke<void>("install_update"),
 };
 
 export type RunOutput = { runId: string; data: string };
@@ -54,4 +78,7 @@ export const events = {
   onCatalogUpdated: (cb: (s: CatalogStatus[]) => void): Promise<Unlisten> =>
     listen<CatalogStatus[]>("catalog://updated", (e) => cb(e.payload)),
   onContextSwitched: (cb: (c: Context) => void): Promise<Unlisten> => listen<Context>("context://switched", (e) => cb(e.payload)),
+  onUpdateAvailable: (cb: (u: UpdateInfo) => void): Promise<Unlisten> => listen<UpdateInfo>("update://available", (e) => cb(e.payload)),
+  /** The update shown earlier no longer applies (nothing found, updates turned off, or the address changed). */
+  onUpdateCleared: (cb: () => void): Promise<Unlisten> => listen("update://cleared", () => cb()),
 };

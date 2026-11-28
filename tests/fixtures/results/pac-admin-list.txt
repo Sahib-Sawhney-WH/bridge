@@ -1,0 +1,9 @@
+Connected as ines.okafor@contoso.com
+
+Listing all environments from your tenant...
+
+Listing environment groups from your tenant...
+Active Environment               Group     Environment ID                       Environment Url                          Type       Organization ID
+       Contoso (default)                   00000000-0000-0000-0000-000000000021 https://contoso.crm.dynamics.com/        Default    00000000-0000-0000-0000-0000000000b1
+*      Contoso Sales             Sales     00000000-0000-0000-0000-000000000022 https://contoso-sales.crm.dynamics.com/  Production 00000000-0000-0000-0000-0000000000b2
+       Northwind Dev             Dev Team  00000000-0000-0000-0000-000000000023 https://northwind-dev.crm.dynamics.com/  Sandbox    00000000-0000-0000-0000-0000000000b3

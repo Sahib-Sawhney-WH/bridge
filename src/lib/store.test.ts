@@ -81,3 +81,30 @@ test("clearing the command clears a pending confirmation", () => {
   useBridge.getState().clearCommand();
   expect(useBridge.getState().confirm).toBeNull();
 });
+
+test("the table switch starts off and resets on every command selection", () => {
+  const s = useBridge.getState();
+  expect(s.asTable).toBe(false);
+  s.selectCommand(schema);
+  useBridge.getState().setAsTable(true);
+  expect(useBridge.getState().asTable).toBe(true);
+  useBridge.getState().selectCommand(schema);
+  expect(useBridge.getState().asTable).toBe(false);
+  useBridge.getState().selectCommand(schema, undefined, { asTable: true });
+  expect(useBridge.getState().asTable).toBe(true);
+  useBridge.getState().clearCommand();
+  expect(useBridge.getState().asTable).toBe(false);
+});
+
+test("openSettings opens Settings and closes the palette, but never over another dialog or a confirmation", () => {
+  useBridge.setState({ settingsOpen: false, paletteOpen: true, modalOpen: false, confirm: null });
+  useBridge.getState().openSettings();
+  expect(useBridge.getState()).toMatchObject({ settingsOpen: true, paletteOpen: false });
+  useBridge.setState({ settingsOpen: false, modalOpen: true });
+  useBridge.getState().openSettings();
+  expect(useBridge.getState().settingsOpen).toBe(false);
+  useBridge.setState({ modalOpen: false, confirm: { kind: "repeat", argv: ["az"], until: Date.now() + 1000 } });
+  useBridge.getState().openSettings();
+  expect(useBridge.getState().settingsOpen).toBe(false);
+  useBridge.setState({ confirm: null });
+});

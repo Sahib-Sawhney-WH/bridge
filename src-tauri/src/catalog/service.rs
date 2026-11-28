@@ -8,6 +8,7 @@ use super::adapter::{CliAdapter, Launcher};
 use super::cache::{self, CatalogFile};
 use super::overlay;
 use super::schema::{Cli, CommandSchema, IndexEntry};
+use crate::resolvers::{self, Resolver};
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +36,7 @@ struct Entry {
     status: CatalogStatus,
     commands: Arc<Vec<CommandSchema>>,
     launcher: Option<Launcher>,
+    resolvers: Arc<Vec<Resolver>>,
 }
 
 pub struct CatalogService {
@@ -42,6 +44,7 @@ pub struct CatalogService {
     cache_dir: PathBuf,
     snapshot_dir: Option<PathBuf>,
     overlay_dir: Option<PathBuf>,
+    resolver_dir: Option<PathBuf>,
     entries: RwLock<HashMap<Cli, Entry>>,
 }
 
@@ -59,10 +62,10 @@ impl CatalogService {
                     skipped: vec![],
                     message: None,
                 };
-                (a.cli(), Entry { status, commands: Arc::new(vec![]), launcher: None })
+                (a.cli(), Entry { status, commands: Arc::new(vec![]), launcher: None, resolvers: Arc::new(vec![]) })
             })
             .collect();
-        CatalogService { adapters, cache_dir, snapshot_dir, overlay_dir, entries: RwLock::new(entries) }
+        CatalogService { adapters, cache_dir, snapshot_dir, overlay_dir, resolver_dir: None, entries: RwLock::new(entries) }
     }
 
     fn dirs(&self) -> Vec<PathBuf> {
@@ -82,10 +85,29 @@ impl CatalogService {
         self.overlay_dir.as_deref().map(overlay::load_dir).transpose().unwrap_or_default().unwrap_or_default()
     }
 
+    /// Where `resolvers/*.yaml` live. Without it no field gets a dropdown.
+    pub fn with_resolver_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.resolver_dir = dir;
+        self
+    }
+
+    /// `cli`'s resolvers, vetted against `commands` (this catalog, overlays applied). Each skipped
+    /// one is logged by file, id and reason; never its argv or any output.
+    fn load_resolvers(&self, cli: Cli, commands: &[CommandSchema]) -> Vec<Resolver> {
+        let Some(dir) = self.resolver_dir.as_deref() else { return vec![] };
+        let loaded = resolvers::load_dir(dir, cli, |id| commands.iter().find(|c| c.id == id).map(|c| c.risk));
+        for reason in &loaded.skipped {
+            eprintln!("Resolver skipped: {reason}");
+        }
+        loaded.resolvers
+    }
+
     /// Every path that fills `entries` (cache, bundled snapshot, rebuild) comes through here,
-    /// so overlays always apply. Applying them twice is harmless: they only assign fields.
+    /// so overlays and resolvers always apply. Applying them twice is harmless.
     fn install(&self, mut file: CatalogFile, state: CatalogState) {
         overlay::apply(&mut file.commands, &self.load_overlays());
+        let loaded = self.load_resolvers(file.cli, &file.commands);
+        resolvers::assign(&mut file.commands, &loaded);
         self.set(file.cli, |e| {
             e.status.state = state;
             e.status.version = Some(file.version.clone());
@@ -94,7 +116,14 @@ impl CatalogService {
             e.status.skipped = file.skipped.clone();
             e.status.message = None;
             e.commands = Arc::new(file.commands);
+            e.resolvers = Arc::new(loaded);
         });
+    }
+
+    /// `cli`'s loaded resolver `id`. Ids are unique across CLIs (enforced at load).
+    pub fn resolver(&self, cli: Cli, id: &str) -> Option<Resolver> {
+        let entries = self.entries.read().ok()?;
+        entries.get(&cli)?.resolvers.iter().find(|r| r.id == id).cloned()
     }
 
     /// Fast startup path: newest cache or bundled snapshot per CLI, no process launches.
@@ -117,6 +146,7 @@ impl CatalogService {
                     e.status.message = Some(format!("{} not found", cli.program()));
                     e.status.commands = 0;
                     e.commands = Arc::new(vec![]);
+                    e.resolvers = Arc::new(vec![]);
                     e.launcher = None;
                 });
                 on_change(self.statuses());
@@ -212,6 +242,7 @@ mod tests {
             risk: Risk::Low,
             status: None,
             supports_json_output: true,
+            result_fields: vec![],
             params: vec![],
             source: Source { generated_from: GeneratedFrom::Knack, cli_version: "1".into(), overlay: None },
         }
@@ -308,5 +339,62 @@ mod tests {
         assert_eq!(c.summary, "Shows a secret value.");
         assert_eq!(c.source.overlay.as_deref(), Some("x.yaml"));
         assert!(svc.index().iter().any(|e| e.id == "az demo show" && e.risk == Risk::High));
+    }
+
+    fn string_param(name: &str, aliases: &[&str]) -> ParamSchema {
+        ParamSchema {
+            name: name.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            kind: ParamType::String,
+            required: true,
+            default: None,
+            choices: None,
+            help: String::new(),
+            secret: None,
+            resolver: None,
+            group: None,
+        }
+    }
+
+    #[test]
+    fn resolvers_are_assigned_on_load_and_risky_ones_refused() {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let resolver_dir = tempfile::tempdir().unwrap();
+        let mut del = cmd("az group delete");
+        del.risk = Risk::High;
+        del.params = vec![string_param("--resource-group", &["-g"])];
+        let file = CatalogFile { cli: Cli::Az, version: "1".into(), generated_at: 1, commands: vec![cmd("az group list"), del], skipped: vec![] };
+        cache::write(cache_dir.path(), &file).unwrap();
+        std::fs::write(
+            resolver_dir.path().join("az.yaml"),
+            r#"resolvers:
+  resource-group: { params: ["--resource-group", "-g"], cli: az, argv: ["az", "group", "list", "-o", "json"], parse: json, value: name }
+  wipe: { params: ["--name"], cli: az, argv: ["az", "group", "delete", "--yes"], parse: json, value: name }
+"#,
+        )
+        .unwrap();
+        let fake = Arc::new(Fake { version: "1", present: true, dumps: AtomicUsize::new(0) });
+        let svc = CatalogService::new(vec![fake], cache_dir.path().to_path_buf(), None, None)
+            .with_resolver_dir(Some(resolver_dir.path().to_path_buf()));
+        svc.load_cached();
+        let c = svc.command("az group delete").unwrap();
+        assert_eq!(c.params[0].resolver.as_deref(), Some("resource-group"));
+        assert_eq!(svc.resolver(Cli::Az, "resource-group").map(|r| r.argv), Some(vec!["az".into(), "group".into(), "list".into(), "-o".into(), "json".into()]));
+        assert!(svc.resolver(Cli::Pac, "resource-group").is_none(), "looked up for one CLI only");
+        assert!(svc.resolver(Cli::Az, "wipe").is_none(), "a delete can never be a resolver");
+        assert!(svc.resolver(Cli::Az, "nope").is_none());
+    }
+
+    #[test]
+    fn without_a_resolver_dir_nothing_is_assigned() {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let mut del = cmd("az group delete");
+        del.params = vec![string_param("--resource-group", &["-g"])];
+        let file = CatalogFile { cli: Cli::Az, version: "1".into(), generated_at: 1, commands: vec![del], skipped: vec![] };
+        cache::write(cache_dir.path(), &file).unwrap();
+        let fake = Arc::new(Fake { version: "1", present: true, dumps: AtomicUsize::new(0) });
+        let svc = service(fake, cache_dir.path());
+        svc.load_cached();
+        assert_eq!(svc.command("az group delete").unwrap().params[0].resolver, None);
     }
 }

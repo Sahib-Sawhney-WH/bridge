@@ -1,0 +1,6 @@
+Connected as ines.okafor@contoso.com
+Active Display Name                                                Environment ID                       Environment URL                                            Unique Name
+       Contoso (default)                                           00000000-0000-0000-0000-000000000011 https://contoso.crm.dynamics.com/                          unq0000011
+*      Contoso Sales                                               00000000-0000-0000-0000-000000000012 https://contoso-sales.crm.dynamics.com/                    unq0000012
+       Northwind Dev                                               00000000-0000-0000-0000-000000000013 https://northwind-dev.crm.dynamics.com/                    unq0000013
+       Northwind Trading Europe                                    00000000-0000-0000-0000-000000000014 https://northwind-eu.crm4.dynamics.com/                    unq0000014

@@ -11,9 +11,10 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
-    "pree2e": "tauri build --debug --no-bundle && cargo build --manifest-path src-tauri/Cargo.toml --bin fake-cli",
+    "pree2e": "tauri build --debug --no-bundle && cargo build --manifest-path src-tauri/Cargo.toml --features dev-bins --bin fake-cli",
     "e2e": "playwright test",
-    "catalog:build": "cargo run --manifest-path src-tauri/Cargo.toml --release --bin catalog-build"
+    "release": "node scripts/build-release.ts",
+    "catalog:build": "cargo run --manifest-path src-tauri/Cargo.toml --release --features dev-bins --bin catalog-build"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
@@ -32,6 +33,7 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-resizable-panels": "^2.1.9",
+    "yaml": "2.9.1",
     "zustand": "^5.0.15"
   },
   "devDependencies": {

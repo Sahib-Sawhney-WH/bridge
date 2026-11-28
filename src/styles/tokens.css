@@ -1,4 +1,4 @@
-/* Graphite (dark). A light theme later only redefines these variables under [data-theme="light"]. */
+/* Graphite. Dark is the default; [data-theme="light"] on <html> switches every token. */
 :root {
   color-scheme: dark;
   --bg: #16171a;
@@ -38,6 +38,45 @@
   --ansi-bright-cyan: #98d8e3;
   --ansi-white: #c9cbd0;
   --ansi-bright-white: var(--text);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7f8;
+  --bg-sunken: #ffffff;
+  --bg-raised: #ffffff;
+  --chrome: #eeeff1;
+  --border: #e3e5e8;
+  --border-strong: #c9ccd2;
+  --text: #1b1d21;
+  --text-muted: #4f545d;
+  --text-faint: #5f646d;
+  --accent: #0e7563;
+  --accent-text: #0b6b5a;
+  --on-accent: #ffffff;
+  --danger-bg: #fdeceb;
+  --danger: #b3261e;
+  --on-danger: #ffffff;
+  --warn: #8a5300;
+  --elevation-pop: 0 18px 48px rgb(27 29 33 / 0.16);
+  --scrim: rgb(27 29 33 / 0.32);
+  --selection: rgb(14 117 99 / 0.22);
+  --ansi-black: #1b1d21;
+  --ansi-bright-black: #5f646d;
+  --ansi-red: #b3261e;
+  --ansi-bright-red: #9a1d17;
+  --ansi-green: #0b6b5a;
+  --ansi-bright-green: #08594b;
+  --ansi-yellow: #8a5300;
+  --ansi-bright-yellow: #704300;
+  --ansi-blue: #2457b8;
+  --ansi-bright-blue: #1c4796;
+  --ansi-magenta: #8a3fb0;
+  --ansi-bright-magenta: #73338f;
+  --ansi-cyan: #0d6e80;
+  --ansi-bright-cyan: #0a5a69;
+  --ansi-white: #4f545d;
+  --ansi-bright-white: #1b1d21;
 }
 
 @theme inline {
