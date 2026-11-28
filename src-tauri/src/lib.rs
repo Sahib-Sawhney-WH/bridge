@@ -132,11 +132,39 @@ pub fn run() {
             let settings = ipc::SettingsState {
                 store: Arc::new(settings::SettingsStore::open(paths::bridge_home().join("settings.json"))),
             };
-            if let Ok(current) = settings.store.get() {
-                ipc::apply_window_theme(app.handle(), current.theme);
-            }
+            let theme = settings.store.get().ok().map(|s| s.theme);
             app.manage(settings);
             app.manage(update::UpdateState::new());
+            // Create the main window after state + history.db are ready, and in debug/fake-runner
+            // mode pass WebView2 CDP args + data_directory via API (WebView2 150+ ignores env vars
+            // when running elevated, e.g. on GitHub Actions windows-latest).
+            if let Some(mut win_cfg) = app.config().app.windows.first().cloned() {
+                win_cfg.create = true;
+                #[cfg(all(windows, any(debug_assertions, feature = "dev-bins")))]
+                if fake_mode() {
+                    if let Ok(args) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+                        let trimmed = args.trim();
+                        if !trimmed.is_empty() {
+                            win_cfg.additional_browser_args = Some(trimmed.to_string());
+                        }
+                    }
+                }
+                #[allow(unused_mut)]
+                let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?;
+                #[cfg(all(windows, any(debug_assertions, feature = "dev-bins")))]
+                if fake_mode() {
+                    if let Ok(dir) = std::env::var("WEBVIEW2_USER_DATA_FOLDER") {
+                        let trimmed = dir.trim();
+                        if !trimmed.is_empty() {
+                            builder = builder.data_directory(PathBuf::from(trimmed));
+                        }
+                    }
+                }
+                builder.build()?;
+            }
+            if let Some(t) = theme {
+                ipc::apply_window_theme(app.handle(), t);
+            }
             update::spawn_loop(app.handle().clone());
             Ok(())
         })

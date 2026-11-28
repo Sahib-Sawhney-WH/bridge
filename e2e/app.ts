@@ -24,6 +24,8 @@ export function launchApp(extraEnv: Record<string, string> = {}): (() => Page) &
   test.beforeAll(async () => {
     // The default theme is System, which follows the machine. Pin dark so screenshots are the same everywhere.
     writeFileSync(join(home, "settings.json"), JSON.stringify({ theme: "dark" }));
+    let stderr = "";
+    let exited: string | null = null;
     app = spawn(EXE, [], {
       env: {
         ...process.env,
@@ -35,16 +37,27 @@ export function launchApp(extraEnv: Record<string, string> = {}): (() => Page) &
         WEBVIEW2_USER_DATA_FOLDER: join(tmpdir(), `${basename(home)}-webview`),
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
       },
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    app.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 4096) stderr += chunk.toString("utf8");
+    });
+    app.once("exit", (code, signal) => {
+      exited = `code=${code ?? "null"} signal=${signal ?? "null"}`;
     });
     for (let i = 0; i < 60 && !browser; i++) {
+      if (exited) {
+        throw new Error(`bridge.exe exited before CDP was ready (${exited})${stderr ? `: ${stderr.trim()}` : ""}`);
+      }
       try {
         browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
       } catch {
         await new Promise((r) => setTimeout(r, 500));
       }
     }
-    if (!browser) throw new Error(`Could not connect to WebView2 over CDP on port ${PORT}`);
+    if (!browser) {
+      throw new Error(`Could not connect to WebView2 over CDP on port ${PORT}${stderr ? ` (stderr: ${stderr.trim()})` : ""}`);
+    }
     const context = browser.contexts()[0];
     if (!context) throw new Error("WebView2 exposed no browser context");
     page = context.pages()[0] ?? (await context.waitForEvent("page"));
