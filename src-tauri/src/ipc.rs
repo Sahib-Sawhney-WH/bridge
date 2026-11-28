@@ -1,6 +1,5 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -8,7 +7,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::catalog::schema::{Cli, CommandSchema, IndexEntry};
 use crate::catalog::service::{CatalogService, CatalogStatus};
-use crate::error::{AppError, AppResult};
+use crate::error::{poisoned, AppError, AppResult};
 use crate::history::{History, NewEntry};
 use crate::runner::Runner;
 
@@ -20,10 +19,21 @@ pub struct AppState {
     pub store: Arc<crate::contexts::store::ContextStore>,
     /// Held across a whole switch (set_active + after_switch), so two never interleave.
     pub switching: tokio::sync::Mutex<()>,
+    /// Serializes run_command start with switch_context's is_running() check. Never held across `.await`.
+    pub run_gate: std::sync::Mutex<()>,
+    /// True while a context switch is in progress (set under `run_gate`, cleared on Drop).
+    pub switch_in_progress: AtomicBool,
     pub resolver_cache: Arc<crate::resolvers::cache::ResolverCache>,
-    /// Bumped at the end of every switch. A resolve that started before the bump doesn't cache.
+    /// Bumped at the start and end of every switch. In-flight resolves and get_context checks skip caching on mismatch.
     pub resolver_epoch: AtomicU64,
     pub runbooks: crate::runbooks::store::RunbookStore,
+}
+
+struct SwitchFlag<'a>(&'a AtomicBool);
+impl Drop for SwitchFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Which runbook step a run came from. Stored in history as `context.runbook`.
@@ -108,20 +118,29 @@ pub fn run_command(
     confirmation: Option<String>,
     runbook: Option<RunbookTag>,
 ) -> AppResult<()> {
-    // Held until the runner has registered this run, so an install can't claim the runner in between.
-    // It's a std mutex: only ever hold it in sync code, never across an await.
+    // Held until the runner has registered this run, so an install or context switch can't slip in between.
+    // Both are std mutexes: only ever held in sync code, never across an await.
     let _update_gate = updates.gate()?;
     refuse_if_installing(&updates)?;
+    let _run_gate = state.run_gate.lock().map_err(poisoned)?;
+    if state.switch_in_progress.load(Ordering::SeqCst) {
+        return Err(AppError::Invalid("Switching context. Try again.".into()));
+    }
     let cli = argv
         .first()
         .and_then(|p| Cli::from_program(p))
         .ok_or_else(|| AppError::Invalid("Only az, pac, azd, func and kubectl commands can run from Bridge.".into()))?;
     check_path(&state.catalog, &argv)?;
-    // A refused run is not recorded in history: nothing ran.
-    check_confirmation(&gate_for(&state, command_id.as_deref(), &argv), confirmation.as_deref())?;
-    let launcher = launcher_for(&state, cli)?;
-    let schema = command_id.as_deref().and_then(|id| state.catalog.command(id));
+    // Snapshot the active context once so the confirmation gate, launcher env, and history row agree.
     let ctx = state.store.active();
+    // A refused run is not recorded in history: nothing ran.
+    check_confirmation(&gate_with(&state.catalog, &ctx, command_id.as_deref(), &argv), confirmation.as_deref())?;
+    let launcher = launcher_for_ctx(&state, cli, &ctx)?;
+    let matched_id = crate::guardrails::match_catalog_id(&argv, |id| state.catalog.command(id).is_some());
+    let schema = command_id
+        .as_deref()
+        .and_then(|id| state.catalog.command(id))
+        .or_else(|| matched_id.as_deref().and_then(|id| state.catalog.command(id)));
     let mut context = state.contexts.snapshot();
     if let Some(obj) = context.as_object_mut() {
         obj.insert("contextId".into(), ctx.id.clone().into());
@@ -131,7 +150,6 @@ pub fn run_command(
     let context = with_runbook(context, runbook.as_ref());
     // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
     let base = build_entry(crate::catalog::cache::now_ms() as i64, cli, command_id, &argv, schema.as_ref(), context);
-    let started = Instant::now();
     let (out_app, out_id) = (app.clone(), run_id.clone());
     let (exit_app, exit_id) = (app, run_id.clone());
     let history = state.history.clone();
@@ -145,8 +163,7 @@ pub fn run_command(
         move |data| {
             let _ = out_app.emit("runner://output", OutputEvent { run_id: out_id.clone(), data });
         },
-        move |code| {
-            let duration_ms = started.elapsed().as_millis() as u64;
+        move |code, duration_ms| {
             // The frontend refetches history on exit, so the row must exist before the event.
             tauri::async_runtime::spawn(async move {
                 record_run(&history, on_exit_entry, code, duration_ms).await;
@@ -242,8 +259,9 @@ pub async fn list_history(state: State<'_, AppState>, query: Option<String>, lim
 }
 
 #[tauri::command]
-pub fn run_write(state: State<'_, AppState>, run_id: String, data: String) -> AppResult<()> {
-    state.runner.write(&run_id, &data)
+pub async fn run_write(state: State<'_, AppState>, run_id: String, data: String) -> AppResult<()> {
+    let runner = Arc::clone(&state.runner);
+    blocking(move || runner.write(&run_id, &data)).await
 }
 
 #[tauri::command]
@@ -284,8 +302,9 @@ pub fn shell_start(
 }
 
 #[tauri::command]
-pub fn shell_write(state: State<'_, AppState>, data: String) -> AppResult<()> {
-    state.runner.shell_write(&data)
+pub async fn shell_write(state: State<'_, AppState>, data: String) -> AppResult<()> {
+    let runner = Arc::clone(&state.runner);
+    blocking(move || runner.shell_write(&data)).await
 }
 
 #[tauri::command]
@@ -297,12 +316,15 @@ use crate::contexts::{self, AppContext, KubeContext, PacProfile, Subscription};
 
 /// Every CLI launcher Bridge uses carries the active context's isolated environment
 /// (`AZURE_CONFIG_DIR`, `KUBECONFIG`, `AZD_CONFIG_DIR`).
-fn launcher_for(state: &AppState, cli: Cli) -> AppResult<crate::catalog::adapter::Launcher> {
+fn launcher_for_ctx(state: &AppState, cli: Cli, ctx: &Context) -> AppResult<crate::catalog::adapter::Launcher> {
     let mut l = state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))?;
-    let ctx = state.store.active();
-    crate::contexts::store::ensure_context_dirs(&ctx);
-    l.env.extend(crate::contexts::store::env_for(&ctx));
+    crate::contexts::store::ensure_context_dirs(ctx);
+    l.env.extend(crate::contexts::store::env_for(ctx));
     Ok(l)
+}
+
+fn launcher_for(state: &AppState, cli: Cli) -> AppResult<crate::catalog::adapter::Launcher> {
+    launcher_for_ctx(state, cli, &state.store.active())
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
@@ -311,6 +333,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + '
 
 #[tauri::command]
 pub async fn get_context(state: State<'_, AppState>) -> AppResult<AppContext> {
+    let started = state.resolver_epoch.load(Ordering::SeqCst);
     let ctx = state.store.active();
     crate::contexts::store::ensure_context_dirs(&ctx);
     let env = crate::contexts::store::env_for(&ctx);
@@ -326,13 +349,16 @@ pub async fn get_context(state: State<'_, AppState>) -> AppResult<AppContext> {
     let az_task = tauri::async_runtime::spawn_blocking(move || contexts::az::state(az.as_ref()));
     let pac_task = tauri::async_runtime::spawn_blocking(move || contexts::pac::state(pac.as_ref()));
     let kube_task = tauri::async_runtime::spawn_blocking(move || contexts::kube::state(kube.as_ref()));
-    let ctx = AppContext {
+    let result = AppContext {
         az: az_task.await.map_err(|e| AppError::Process(e.to_string()))?,
         pac: pac_task.await.map_err(|e| AppError::Process(e.to_string()))?,
         kube: kube_task.await.map_err(|e| AppError::Process(e.to_string()))?,
     };
-    state.contexts.remember(&ctx);
-    Ok(ctx)
+    // Never overwrite the remembered context if a switch began or finished while probing the old one.
+    if state.resolver_epoch.load(Ordering::SeqCst) == started && !state.switch_in_progress.load(Ordering::SeqCst) {
+        state.contexts.remember(&result);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -396,7 +422,22 @@ pub async fn create_context(state: State<'_, AppState>, name: String, production
 
 #[tauri::command]
 pub async fn update_context(state: State<'_, AppState>, id: String, patch: ContextPatch) -> AppResult<Context> {
-    state.store.update(&id, patch).await
+    let before = state.store.active();
+    let updated = state.store.update(&id, patch).await?;
+    if before.id == updated.id && before.pac_profile != updated.pac_profile {
+        state.contexts.forget();
+        state.resolver_cache.clear();
+        state.resolver_epoch.fetch_add(1, Ordering::SeqCst);
+        if let (Some(profile), Ok(l)) = (updated.pac_profile.clone(), launcher_for_ctx(&state, Cli::Pac, &updated)) {
+            let _ = blocking(move || {
+                let index = contexts::pac::profile_index(&contexts::pac::profiles(&l)?, &profile)
+                    .ok_or(AppError::NotFound(profile))?;
+                contexts::pac::select_profile(&l, index)
+            })
+            .await;
+        }
+    }
+    Ok(updated)
 }
 
 /// What a switch did. `pac_profile_missing` names the context's pac profile when Bridge couldn't
@@ -412,14 +453,21 @@ fn begin_switch(lock: &tokio::sync::Mutex<()>) -> AppResult<tokio::sync::MutexGu
     lock.try_lock().map_err(|_| AppError::Invalid("A switch is already in progress.".into()))
 }
 
+fn claim_switch<'a>(state: &'a AppState) -> AppResult<SwitchFlag<'a>> {
+    let _gate = state.run_gate.lock().map_err(poisoned)?;
+    if state.runner.is_running() {
+        return Err(AppError::Invalid("Wait for the current run to finish.".into()));
+    }
+    state.switch_in_progress.store(true, Ordering::SeqCst);
+    Ok(SwitchFlag(&state.switch_in_progress))
+}
+
 /// Returns the switch result when deleting the active context fell back to Default.
 #[tauri::command]
 pub async fn delete_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<Option<SwitchResult>> {
     let _switching = begin_switch(&state.switching)?;
     let was_active = state.store.active().id == id;
-    if was_active && state.runner.is_running() {
-        return Err(AppError::Invalid("Wait for the current run to finish.".into()));
-    }
+    let _flag = if was_active { Some(claim_switch(&state)?) } else { None };
     state.store.delete(&id).await?;
     if !was_active {
         return Ok(None);
@@ -430,9 +478,7 @@ pub async fn delete_context(app: AppHandle, state: State<'_, AppState>, id: Stri
 #[tauri::command]
 pub async fn switch_context(app: AppHandle, state: State<'_, AppState>, id: String) -> AppResult<SwitchResult> {
     let _switching = begin_switch(&state.switching)?;
-    if state.runner.is_running() {
-        return Err(AppError::Invalid("Wait for the current run to finish.".into()));
-    }
+    let _flag = claim_switch(&state)?;
     state.store.set_active(&id).await?;
     Ok(after_switch(&app, &state).await)
 }
@@ -440,10 +486,13 @@ pub async fn switch_context(app: AppHandle, state: State<'_, AppState>, id: Stri
 /// Points pac at the context's profile, restarts the shell so it inherits the new env, and tells
 /// the UI. The switch succeeds even when the profile can't be selected; the result says so.
 async fn after_switch(app: &AppHandle, state: &AppState) -> SwitchResult {
+    // Bump epoch at start AND end so in-flight get_context/resolve calls started before or during
+    // the switch never write stale data into caches.
+    state.resolver_epoch.fetch_add(1, Ordering::SeqCst);
     let ctx = state.store.active();
     state.contexts.forget();
     state.resolver_cache.clear();
-    let pac_profile_missing = match (ctx.pac_profile.clone(), launcher_for(state, Cli::Pac)) {
+    let pac_profile_missing = match (ctx.pac_profile.clone(), launcher_for_ctx(state, Cli::Pac, &ctx)) {
         (Some(profile), Ok(l)) => {
             let name = profile.clone();
             let selected = blocking(move || {
@@ -524,6 +573,9 @@ pub async fn resolve(state: State<'_, AppState>, resolver_id: String, command_id
         return Ok(ResolveResult::failed("This list isn't available."));
     };
     let ctx = state.store.active();
+    if state.switch_in_progress.load(Ordering::SeqCst) || state.resolver_epoch.load(Ordering::SeqCst) != started {
+        return Ok(ResolveResult::failed("Switching context. Try again."));
+    }
     if !fresh {
         if let Some(options) = state.resolver_cache.get(&ctx.id, &r.id) {
             return Ok(ResolveResult::ok(options));
@@ -533,11 +585,15 @@ pub async fn resolve(state: State<'_, AppState>, resolver_id: String, command_id
         return Ok(ResolveResult::failed(AppError::CliMissing(r.cli.program().into()).to_string()));
     };
     // The env of the context captured above, so a switch mid-call can't mix contexts.
+    crate::contexts::store::ensure_context_dirs(&ctx);
     launcher.env.extend(crate::contexts::store::env_for(&ctx));
     let job = r.clone();
     let result = tauri::async_runtime::spawn_blocking(move || resolvers::run(&job, &launcher, RESOLVE_TIMEOUT))
         .await
         .unwrap_or_else(|_| ResolveResult::failed("The list couldn't be loaded."));
+    if state.switch_in_progress.load(Ordering::SeqCst) || state.resolver_epoch.load(Ordering::SeqCst) != started {
+        return Ok(ResolveResult::failed("Switching context. Try again."));
+    }
     cache_if_current(&state.resolver_cache, &state.resolver_epoch, started, &ctx.id, &r.id, &result);
     Ok(result)
 }

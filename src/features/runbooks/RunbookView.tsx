@@ -32,6 +32,7 @@ export function RunbookView() {
   const [runAllOpen, setRunAllOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const runAllState = useRunbook((s) => s.runAllState);
+  const loopBusy = useRunbook((s) => s.loopBusy);
   const running = useBridge((s) => s.run?.status === "running");
   const repeatUntil = useBridge((s) => (s.confirm?.kind === "repeat" ? s.confirm.until : null));
   const listRef = useRef<HTMLOListElement>(null);
@@ -176,7 +177,7 @@ export function RunbookView() {
               {highRisk && <span className="text-[12px] text-muted">{HIGH_RISK_TEXT}</span>}
               <button
                 type="button"
-                disabled={highRisk || rb.steps.length === 0 || running || moving}
+                disabled={highRisk || rb.steps.length === 0 || running || moving || loopBusy}
                 title={highRisk ? HIGH_RISK_TEXT : undefined}
                 onClick={() => setRunAllOpen(true)}
                 className="flex items-center gap-1.5 rounded-ctl border border-line-strong px-3 py-1 text-[12px] text-fg hover:bg-raised disabled:cursor-not-allowed disabled:opacity-45"
@@ -202,8 +203,8 @@ export function RunbookView() {
                 step={step}
                 loaded={open}
                 values={values}
-                locked={moving}
-                runDisabled={moving || running || runAllActive}
+                locked={moving || running || runAllActive || loopBusy}
+                runDisabled={moving || running || runAllActive || loopBusy}
                 onMake={(element) => setTarget({ step: i, element })}
                 onMove={(to) => void structural((t) => moveStep(t, i, to), { step: to, control: to < i ? "up" : "down" })}
                 onDelete={() =>
@@ -378,11 +379,11 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
       )}
 
       <div className="flex flex-wrap items-center gap-1">
-        <button type="button" data-control="up" disabled={index === 0} onClick={() => onMove(index - 1)} className={iconButton}>
+        <button type="button" data-control="up" disabled={locked || index === 0} onClick={() => onMove(index - 1)} className={iconButton}>
           <ArrowUp size={14} weight="regular" aria-hidden />
           Move up
         </button>
-        <button type="button" data-control="down" disabled={index === count - 1} onClick={() => onMove(index + 1)} className={iconButton}>
+        <button type="button" data-control="down" disabled={locked || index === count - 1} onClick={() => onMove(index + 1)} className={iconButton}>
           <ArrowDown size={14} weight="regular" aria-hidden />
           Move down
         </button>
@@ -420,7 +421,7 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
             {loopStop ? "Stopping after this item" : "Stop after this item"}
           </button>
         )}
-        <button type="button" onClick={onDelete} className={`${iconButton} hover:text-danger`}>
+        <button type="button" disabled={locked} onClick={onDelete} className={`${iconButton} hover:text-danger`}>
           <Trash size={14} weight="regular" aria-hidden />
           Delete step
         </button>
@@ -467,6 +468,8 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
 /** A loop's last run: the counts, the failed items to copy, and (expanded) each item's command as it ran. */
 function LoopResult({ loop, running }: { loop: LoopState; running: boolean }) {
   const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
   const total = loop.items.length;
   const failed = loop.items.filter((_, k) => loop.results[k] === "failed");
   const done = loop.results.filter((r) => r === "done").length;
@@ -481,7 +484,8 @@ function LoopResult({ loop, running }: { loop: LoopState; running: boolean }) {
     try {
       await navigator.clipboard.writeText(failed.join("\n"));
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setCopied(false), 1400);
     } catch {
       // The clipboard can be blocked; the items stay on screen to select.
     }

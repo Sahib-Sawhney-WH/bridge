@@ -18,7 +18,7 @@
   <Applications>
     <Application Id="Bridge" Executable="bridge.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements DisplayName="Bridge"
-                          Description="Find, understand and run az and pac commands."
+                          Description="Find, understand and run az, pac, azd, func and kubectl commands."
                           BackgroundColor="transparent"
                           Square150x150Logo="Assets\Square150x150Logo.png"
                           Square44x44Logo="Assets\Square44x44Logo.png" />

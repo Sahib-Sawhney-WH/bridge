@@ -64,6 +64,12 @@ pub fn inspect(
         let id = command_id(&step.argv, &known);
         let schema = id.as_deref().and_then(command);
         let parsed: Vec<Vec<Part>> = step.argv.iter().map(|a| parts(a).map_err(|e| at(&e))).collect::<Result<_, _>>()?;
+        if let Some(ref matched) = id {
+            let path_words = matched.split_whitespace().count();
+            if parsed.iter().take(path_words).any(|p| p.iter().any(|x| matches!(x, Part::Var(_)))) {
+                return Err(at("a variable can't be part of the command path."));
+            }
+        }
         check_secrets(rb, &at, step, &parsed, schema.as_ref())?;
         // A secret variable must sit on a flag the redactor masks, or it would reach history in clear.
         let masked = crate::redact::redact(&step.argv, schema.as_ref());
@@ -78,7 +84,7 @@ pub fn inspect(
                 )));
             }
         }
-        let risk = effective_risk(None, &step.argv, |id| command(id).map(|c| c.risk));
+        let risk = effective_risk(id.as_deref(), &step.argv, |id| command(id).map(|c| c.risk));
         match &schema {
             Some(s) => {
                 for flag in unknown_flags(step, s) {

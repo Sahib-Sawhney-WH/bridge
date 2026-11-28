@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 /// `~/.bridge`, overridable with `BRIDGE_HOME` (tests and e2e use a temp dir).
 pub fn bridge_home() -> PathBuf {
-    if let Some(dir) = std::env::var_os("BRIDGE_HOME") {
+    if let Some(dir) = std::env::var_os("BRIDGE_HOME").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".bridge")
@@ -29,7 +29,7 @@ pub fn is_executable(path: &Path) -> bool {
 /// still find Homebrew, user-local, and dotnet tool installs.
 pub fn find_on_path_or(names: &[&str], extra_dirs: &[PathBuf]) -> Option<PathBuf> {
     let from_path: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect())
+        .map(|path| std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty()).collect())
         .unwrap_or_default();
     from_path
         .into_iter()

@@ -83,14 +83,20 @@ impl SettingsStore {
     }
 
     fn save(&self, settings: &Settings) -> AppResult<()> {
-        if let Some(parent) = self.path.parent() {
+        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let mut tmp = self.path.clone().into_os_string();
-        tmp.push(".tmp");
+        tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
-        std::fs::rename(&tmp, &self.path)?;
+        if let Err(err) = std::fs::write(&tmp, serde_json::to_vec_pretty(settings)?) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        if let Err(err) = std::fs::rename(&tmp, &self.path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 }

@@ -21,11 +21,28 @@ pub fn is_secret_field(field: &str) -> bool {
 /// Flag-name heuristic, used when the schema doesn't say (or isn't known).
 pub fn is_secret_flag(flag: &str, path: &[String]) -> bool {
     let f = flag.to_ascii_lowercase();
+    let norm: String = f.trim_start_matches('-').chars().filter(|c| *c != '-' && *c != '_').collect();
     if SECRET_FLAGS.contains(&f.as_str())
         || f.ends_with("-key")
         || f.ends_with("-password")
         || f.ends_with("-token")
         || f.ends_with("-secret")
+        || (f.starts_with("--")
+            && (norm.ends_with("password")
+                || norm.ends_with("passwd")
+                || norm.ends_with("secret")
+                || norm.ends_with("secrets")
+                || norm.ends_with("token")
+                || norm.ends_with("apikey")
+                || norm.ends_with("clientkey")
+                || norm.ends_with("privatekey")
+                || norm.ends_with("accesskey")
+                || norm.ends_with("accountkey")
+                || norm.ends_with("primarykey")
+                || norm.ends_with("secondarykey")
+                || norm.ends_with("signingkey")
+                || norm.ends_with("masterkey")
+                || norm.ends_with("encryptionkey")))
     {
         return true;
     }
@@ -41,38 +58,116 @@ pub fn is_secret_flag(flag: &str, path: &[String]) -> bool {
     f == "--from-literal" && path.iter().any(|p| p == "create") && path.iter().any(|p| p == "secret")
 }
 
+/// Extracts subcommand words from `argv[1..]`, skipping common global value-taking flags
+/// (e.g., `kubectl create -n prod secret ...` or `azd env -e prod set ...`) so flag placement
+/// between subcommands cannot defeat subcommand-aware secret redaction.
+fn subcommand_words(argv: &[String]) -> Vec<String> {
+    const GLOBAL_VALUE_FLAGS: [&str; 9] = [
+        "-n", "--namespace", "-e", "--environment", "--subscription", "--context", "-C", "--cwd", "--output",
+    ];
+    let mut words = Vec::new();
+    let mut skip_next = false;
+    for arg in argv.iter().skip(1) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            break;
+        }
+        if arg.starts_with('-') {
+            if !arg.contains('=') && (GLOBAL_VALUE_FLAGS.contains(&arg.as_str()) || arg == "-o") {
+                skip_next = true;
+            }
+            continue;
+        }
+        words.push(arg.clone());
+        if words.len() >= 4 {
+            break;
+        }
+    }
+    words
+}
+
 /// `azd env set <KEY> <VALUE>` (or `azd env set <KEY>=<VALUE>`) takes its value positionally;
 /// treat every value as secret so it never reaches history, logs, or saved runbooks.
 fn mask_azd_env_set(argv: &[String], out: &mut [String]) {
     if argv.first().map(String::as_str) != Some("azd") {
         return;
     }
-    let path: Vec<&str> = argv.iter().skip(1).take_while(|a| !a.starts_with('-')).map(String::as_str).collect();
-    if path.len() < 2 || path[0] != "env" || path[1] != "set" {
-        return;
-    }
-    // Flags after `azd env set` that take a following argument (not positional key/value).
-    const VALUE_FLAGS: [&str; 5] = ["-e", "--environment", "-C", "--cwd", "--output"];
+    const VALUE_FLAGS: [&str; 6] = ["-e", "--environment", "-C", "--cwd", "--output", "-o"];
+    const BOOL_FLAGS: [&str; 4] = ["-h", "--help", "--debug", "--no-prompt"];
+    // Locate `env` then `set` even if flags (like `-e prod`) appear between them.
     let mut skip_next = false;
-    let mut positional = 0usize;
-    for (i, arg) in argv.iter().enumerate().skip(3) {
+    let mut seen_env = false;
+    let mut set_idx = None;
+    for (i, arg) in argv.iter().enumerate().skip(1) {
         if skip_next {
             skip_next = false;
             continue;
         }
+        if arg == "--" {
+            break;
+        }
         if arg.starts_with('-') {
-            if !arg.contains('=') && (VALUE_FLAGS.contains(&arg.as_str()) || arg == "-o") {
+            if !arg.contains('=') && VALUE_FLAGS.contains(&arg.as_str()) {
                 skip_next = true;
             }
             continue;
         }
-        if let Some((key, _)) = arg.split_once('=') {
-            if !key.is_empty() {
-                out[i] = format!("{key}={REDACTED}");
-            } else {
-                out[i] = REDACTED.to_string();
+        if !seen_env {
+            if arg != "env" {
+                return;
             }
+            seen_env = true;
+        } else {
+            if arg != "set" {
+                return;
+            }
+            set_idx = Some(i);
+            break;
+        }
+    }
+    let Some(start) = set_idx.map(|i| i + 1) else {
+        return;
+    };
+    let mut skip_next = false;
+    let mut after_double_dash = false;
+    let mut positional = 0usize;
+    for (i, arg) in argv.iter().enumerate().skip(start) {
+        if skip_next {
+            skip_next = false;
             continue;
+        }
+        if !after_double_dash {
+            if arg == "--" {
+                after_double_dash = true;
+                continue;
+            }
+            let is_known_flag = VALUE_FLAGS.contains(&arg.as_str())
+                || BOOL_FLAGS.contains(&arg.as_str())
+                || VALUE_FLAGS.iter().any(|f| arg.strip_prefix(f).is_some_and(|r| r.starts_with('=')));
+            if is_known_flag {
+                if !arg.contains('=') && VALUE_FLAGS.contains(&arg.as_str()) {
+                    skip_next = true;
+                }
+                continue;
+            }
+            // Before we have a KEY, skip any unrecognized flags; once KEY is seen, a `-`-prefixed
+            // token that isn't a known azd flag is treated as the secret VALUE (e.g. `-mysecret`).
+            if positional == 0 && arg.starts_with('-') {
+                continue;
+            }
+        }
+        if positional == 0 {
+            if let Some((key, _)) = arg.split_once('=') {
+                if !key.is_empty() {
+                    out[i] = format!("{key}={REDACTED}");
+                } else {
+                    out[i] = REDACTED.to_string();
+                }
+                continue;
+            }
         }
         positional += 1;
         if positional >= 2 {
@@ -86,7 +181,7 @@ fn mask_azd_env_set(argv: &[String], out: &mut [String]) {
 /// secret param takes a value, its first value is masked even if it starts with `-`. Without a schema
 /// entry, the first value is masked unless it starts with `--`, so `--password -Xy` stays hidden.
 pub fn redact(argv: &[String], schema: Option<&CommandSchema>) -> Vec<String> {
-    let path: Vec<String> = argv.iter().skip(1).take_while(|a| !a.starts_with('-')).cloned().collect();
+    let path = subcommand_words(argv);
     let param = |flag: &str| {
         schema.and_then(|s| s.params.iter().find(|p| p.name == flag || p.aliases.iter().any(|a| a == flag)))
     };
@@ -116,6 +211,11 @@ pub fn redact(argv: &[String], schema: Option<&CommandSchema>) -> Vec<String> {
                 masking = true;
                 continue;
             }
+        }
+        // Python argparse accepts attached short values like `az login -phunter2`.
+        if arg.len() > 2 && arg.starts_with("-p") && !arg.starts_with("--") && secret("-p") {
+            out.push(format!("-p{REDACTED}"));
+            continue;
         }
         if arg.starts_with('-') && secret(arg) {
             masking = true;
@@ -425,5 +525,29 @@ mod tests {
     fn free_text_keeps_ordinary_messages() {
         assert_eq!(redact_text("ERROR: Please run 'az login' to setup account."), "ERROR: Please run 'az login' to setup account.");
         assert_eq!(redact_text("  two   spaces\there "), "two spaces here");
+    }
+
+    #[test]
+    fn masks_interleaved_flags_dash_prefixed_azd_values_and_camelcase_flags() {
+        assert_eq!(
+            redact(&v(&["kubectl", "create", "-n", "prod", "secret", "generic", "db", "--from-literal=pw=hunter2"]), None),
+            v(&["kubectl", "create", "-n", "prod", "secret", "generic", "db", "--from-literal=***"])
+        );
+        assert_eq!(
+            redact(&v(&["azd", "env", "-e", "prod", "set", "API_KEY", "s3cr3t"]), None),
+            v(&["azd", "env", "-e", "prod", "set", "API_KEY", "***"])
+        );
+        assert_eq!(
+            redact(&v(&["azd", "env", "set", "API_KEY", "-mysecret"]), None),
+            v(&["azd", "env", "set", "API_KEY", "***"])
+        );
+        assert_eq!(
+            redact(&v(&["azd", "env", "set", "--", "API_KEY", "-mysecret"]), None),
+            v(&["azd", "env", "set", "--", "API_KEY", "***"])
+        );
+        for flag in ["--apiKey", "--accessToken", "--adminPassword", "--appSecret"] {
+            assert_eq!(redact(&v(&["pac", "auth", "create", flag, "val"]), None).last().unwrap(), "***", "{flag}");
+        }
+        assert_eq!(redact(&v(&["az", "login", "-phunter2"]), None), v(&["az", "login", "-p***"]));
     }
 }

@@ -18,7 +18,6 @@ type Props = { slug: string; name: string; modified: number; open: boolean; onCl
 
 /** Picks a script target, previews what Rust builds, and saves it. The text is never built in TS. */
 export function ExportDialog({ slug, name, modified, open, onClose }: Props) {
-  const setModalOpen = useBridge((s) => s.setModalOpen);
   const [target, setTarget] = useState<ExportTarget>("powerShell");
   const [saved, setSaved] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -28,9 +27,8 @@ export function ExportDialog({ slug, name, modified, open, onClose }: Props) {
     if (!open) return;
     setSaved(null);
     setSaveError(null);
-    setModalOpen(true);
-    return () => setModalOpen(false);
-  }, [open, setModalOpen]);
+    return useBridge.getState().acquireModal();
+  }, [open]);
 
   // A new target clears the old "Saved to" line.
   useEffect(() => {
@@ -84,7 +82,7 @@ export function ExportDialog({ slug, name, modified, open, onClose }: Props) {
                     target === t.id ? "border-accent" : "border-line-strong"
                   }`}
                 >
-                  <input type="radio" name="export-target" checked={target === t.id} onChange={() => setTarget(t.id)} className="accent-accent" />
+                  <input type="radio" name="export-target" disabled={saving} checked={target === t.id} onChange={() => setTarget(t.id)} className="accent-accent" />
                   {t.label}
                 </label>
               ))}

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { ipc } from "../../lib/ipc";
 import type { LoadedRunbook } from "../../lib/schema";
+import { useBridge } from "../../lib/store";
 import { forgetParsed } from "../results/capture";
 import type { Capture } from "./capture";
 
@@ -52,6 +53,11 @@ type RunbookState = {
   /** "Stop after this item": the running loop checks it once the current item exits. */
   loopStop: boolean;
   stopLoop: () => void;
+  /** True while a loop is gating or running items, so buttons stay locked between items. */
+  loopBusy: boolean;
+  setLoopBusy: (busy: boolean) => void;
+  /** Incremented on every open/close/showLoaded so stale exits from an earlier session never write into a reopened runbook. */
+  session: number;
   /** Null when run all has not run since the runbook opened. */
   runAllState: RunAllState | null;
   setRunAllState: (state: RunAllState | null) => void;
@@ -82,6 +88,13 @@ type RunbookState = {
 let chain: Promise<void> = Promise.resolve();
 /** Bumped when a failure drops the queue, so edits queued before it are skipped. */
 let epoch = 0;
+/** Monotonic token for `openRunbook` so out-of-order loads can never overwrite a newer open/close. */
+let openSeq = 0;
+
+function clearRunbookConfirm(): void {
+  const c = useBridge.getState().confirm;
+  if (c?.kind === "loop" || c?.runbook) useBridge.getState().setConfirm(null);
+}
 
 /** Plain text for an error that may be a string, an Error or a Tauri error object. */
 export function errorText(e: unknown, fallback: string): string {
@@ -134,6 +147,9 @@ export const useRunbook = create<RunbookState>((set, get) => ({
     }),
   loopStop: false,
   stopLoop: () => set({ loopStop: true }),
+  loopBusy: false,
+  setLoopBusy: (loopBusy) => set({ loopBusy }),
+  session: 0,
   runAllState: null,
   setRunAllState: (runAllState) => set({ runAllState }),
   saveError: null,
@@ -169,19 +185,52 @@ export const useRunbook = create<RunbookState>((set, get) => ({
   setOnSaved: (fn) => set({ onSaved: fn }),
 
   openRunbook: async (slug) => {
-    get().showLoaded(await ipc.getRunbook(slug));
+    const mine = ++openSeq;
+    const loaded = await ipc.getRunbook(slug);
+    if (mine !== openSeq) return;
+    get().showLoaded(loaded);
   },
   showLoaded: (loaded) => {
+    openSeq++;
+    // Switching directly between runbooks drops the previous runbook's parsed rows and pending confirms (which may hold secrets).
+    forgetParsed();
+    clearRunbookConfirm();
     const values: Record<string, string> = {};
     for (const [name, def] of Object.entries(loaded.runbook.variables)) {
       if (!def.secret && def.default !== undefined) values[name] = def.default;
     }
-    set({ open: loaded, values, stepStatus: {}, stepNote: {}, keepRequest: null, loops: {}, loopStop: false, runAllState: null, saveError: null, notice: null });
+    set((s) => ({
+      open: loaded,
+      session: s.session + 1,
+      values,
+      stepStatus: {},
+      stepNote: {},
+      keepRequest: null,
+      loops: {},
+      loopStop: false,
+      runAllState: null,
+      saveError: null,
+      notice: null,
+    }));
   },
   closeRunbook: () => {
-    // The last run's rows may hold a kept secret: they go with the runbook.
+    openSeq++;
+    // The last run's rows and any runbook-owned confirmation may hold a secret: they go with the runbook.
     forgetParsed();
-    set({ open: null, values: {}, stepStatus: {}, stepNote: {}, keepRequest: null, loops: {}, loopStop: false, runAllState: null, saveError: null, notice: null });
+    clearRunbookConfirm();
+    set((s) => ({
+      open: null,
+      session: s.session + 1,
+      values: {},
+      stepStatus: {},
+      stepNote: {},
+      keepRequest: null,
+      loops: {},
+      loopStop: false,
+      runAllState: null,
+      saveError: null,
+      notice: null,
+    }));
   },
 
   applyEdit: (change, opts) => {

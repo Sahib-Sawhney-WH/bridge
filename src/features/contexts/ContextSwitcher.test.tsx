@@ -211,7 +211,7 @@ test("delete asks for confirmation inside the dialog first", async () => {
   renderSwitcher();
   await openEdit(user);
   await user.click(screen.getByRole("button", { name: "Delete context" }));
-  expect(screen.getByText("Delete 'Contoso' and its Azure sign-in folder?")).toBeInTheDocument();
+  expect(screen.getByText("Delete 'Contoso' and its sign-in folders?")).toBeInTheDocument();
   expect(deleteContext).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Delete" }));
   expect(deleteContext).toHaveBeenCalledWith("c1");

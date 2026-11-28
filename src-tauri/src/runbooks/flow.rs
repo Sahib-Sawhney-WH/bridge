@@ -11,10 +11,12 @@ pub fn valid_field(path: &str) -> bool {
             .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '@' | '-')))
 }
 
-/// True when the template asks for JSON: `--json` on pac, or `-o json` / `--output json`. Mirrored by `requestsJson`.
+/// True when the template asks for JSON: `--json` on pac, or `-o json` / `--output json` / `-o=json` / `--output=json`. Mirrored by `requestsJson`.
 pub fn requests_json(argv: &[String]) -> bool {
     let flag = argv.first().is_some_and(|p| p == "pac") && argv.iter().any(|a| a == "--json");
-    flag || argv.windows(2).any(|w| (w[0] == "-o" || w[0] == "--output") && w[1] == "json")
+    let pair = argv.windows(2).any(|w| (w[0] == "-o" || w[0] == "--output") && w[1] == "json");
+    let equals = argv.iter().any(|a| a == "-o=json" || a == "--output=json");
+    flag || pair || equals
 }
 
 /// The 0-based step that keeps `var`, if any.

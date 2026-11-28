@@ -38,6 +38,7 @@ test("capture two steps, run them one at a time, export to all four targets, and
   await page.keyboard.press("Enter");
   await page.getByLabel("Name", { exact: true }).fill("n");
   await page.getByLabel("Vault name").first().fill("kv");
+  await page.getByRole("button", { name: /More options/ }).click();
   await page.getByLabel("Value", { exact: true }).fill("hunter2");
   await page.getByRole("button", { name: "Add to runbook" }).click();
   await add.getByRole("button", { name: "E2E steps" }).click();

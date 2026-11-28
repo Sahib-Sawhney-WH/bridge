@@ -95,11 +95,11 @@ impl RunbookStore {
         slug
     }
 
-    /// Writes `<slug>.yaml.tmp`, then renames it over the target (which replaces an existing file).
+    /// Writes a unique temp file, then renames it over the target (which replaces an existing file).
     fn write_atomic(&self, slug: &str, bytes: &[u8]) -> AppResult<()> {
         std::fs::create_dir_all(&self.dir)?;
         let target = self.dir.join(format!("{slug}.yaml"));
-        let tmp = self.dir.join(format!("{slug}.yaml.tmp"));
+        let tmp = self.dir.join(format!("{slug}.{}.yaml.tmp", uuid::Uuid::new_v4()));
         let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &target));
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -124,7 +124,7 @@ impl RunbookStore {
             .collect();
         files.sort();
         for file in files {
-            let slug = file.trim_end_matches(".yaml");
+            let slug = file.strip_suffix(".yaml").unwrap_or(&file);
             match self.get(slug, command) {
                 Ok(l) => runbooks.push(RunbookSummary {
                     slug: l.slug,
@@ -142,6 +142,14 @@ impl RunbookStore {
 
     pub fn get(&self, slug: &str, command: Command) -> AppResult<LoadedRunbook> {
         let path = self.path(slug)?;
+        let meta = match std::fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound(slug.to_string())),
+            Err(e) => return Err(e.into()),
+        };
+        if usize::try_from(meta.len()).map_or(true, |n| n > MAX_BYTES) {
+            return Err(invalid(TOO_BIG));
+        }
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound(slug.to_string())),
@@ -154,10 +162,13 @@ impl RunbookStore {
     pub fn create(&self, name: &str, command: Command) -> AppResult<LoadedRunbook> {
         let probe = RunbookFile { name: name.to_string(), description: None, variables: Default::default(), steps: vec![] };
         validate(&probe).map_err(invalid)?;
-        let slug = self.free_slug(name);
         let text = format!("name: {}\nsteps: []\n", yaml_str(name));
+        // Validate the serialized YAML before touching disk so create() never leaves an unreadable file behind.
+        let (runbook, steps, warnings) = check(&text, command)?;
+        let slug = self.free_slug(name);
         self.write_atomic(&slug, text.as_bytes())?;
-        self.loaded(&slug, text, command)
+        let modified = modified_ms(&self.dir.join(format!("{slug}.yaml")))?;
+        Ok(LoadedRunbook { slug, text, runbook, steps, warnings, modified })
     }
 
     pub fn save(&self, slug: &str, text: &str, expected_modified: u64, command: Command) -> AppResult<LoadedRunbook> {

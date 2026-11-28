@@ -74,8 +74,8 @@ export function CommandForm() {
   const selectCommand = useBridge((s) => s.selectCommand);
   const clearCommand = useBridge((s) => s.clearCommand);
   const running = useBridge((s) => s.run?.status === "running");
-  const repeatUntil = useBridge((s) => (s.confirm?.kind === "repeat" ? s.confirm.until : null));
-  const arming = repeatUntil !== null;
+  const repeatConfirm = useBridge((s) => (s.confirm?.kind === "repeat" ? s.confirm : null));
+  const repeatUntil = repeatConfirm?.until ?? null;
   const failedRun = useBridge((s) => (s.run?.status === "failed" ? s.run : null));
   const gateError = useFormStatus((s) => s.gateError);
   const dismissedRunId = useFormStatus((s) => s.dismissedRunId);
@@ -126,6 +126,10 @@ export function CommandForm() {
   const errors = useMemo(() => (command ? validate(command, values) : {}), [command, values]);
   if (!command || !built || !plain) return null;
 
+  const arming =
+    repeatConfirm !== null &&
+    repeatConfirm.argv.length === built.argv.length &&
+    repeatConfirm.argv.every((x, i) => x === built.argv[i]);
   const required = command.params.filter((p) => p.required);
   const optional = command.params.filter((p) => !p.required);
   const optionalSet = optional.filter((p) => values[p.name] !== undefined && values[p.name] !== "" && values[p.name] !== false).length;
@@ -160,6 +164,7 @@ export function CommandForm() {
             <p className="mt-1 font-mono text-[12px] text-faint">
               {command.id}
               {command.status === "preview" && <span className="ml-2 font-sans text-warn">Preview</span>}
+              {command.status === "experimental" && <span className="ml-2 font-sans text-warn">Experimental</span>}
               {command.status === "deprecated" && <span className="ml-2 font-sans text-warn">Deprecated</span>}
               <span className="ml-2">
                 <RiskTag risk={command.risk} />
@@ -270,6 +275,8 @@ export function CommandForm() {
               type="button"
               disabled={!!blocked || running}
               onClick={() => {
+                dismissErrors();
+                if (useBridge.getState().confirm?.kind === "repeat") useBridge.getState().setConfirm(null);
                 const argv = whatIfArgv(plain.argv);
                 // Same kinds as `plain`, so secret values stay masked in the echoed command.
                 void runInTerminal(argv, formatForDisplay({ ...plain, argv }), { commandId: whatIfId });

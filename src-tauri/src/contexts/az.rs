@@ -54,15 +54,19 @@ pub fn state(launcher: Option<&Launcher>) -> AzState {
 pub fn list(launcher: &Launcher) -> AppResult<Vec<Subscription>> {
     let (code, out, err) = az(launcher, &["account", "list", "-o", "json", "--only-show-errors"])?;
     if code != 0 {
-        return Err(AppError::Process(err.trim().to_string()));
+        return Err(AppError::Process(crate::redact::redact_text(err.trim())));
     }
     parse_subscriptions(&out)
 }
 
 pub fn set(launcher: &Launcher, id: &str) -> AppResult<()> {
+    let id = id.trim();
+    if id.is_empty() || id.starts_with('-') {
+        return Err(AppError::Invalid("Choose a subscription.".into()));
+    }
     let (code, _, err) = az(launcher, &["account", "set", "--subscription", id, "--only-show-errors"])?;
     if code != 0 {
-        return Err(AppError::Process(err.trim().to_string()));
+        return Err(AppError::Process(crate::redact::redact_text(err.trim())));
     }
     Ok(())
 }

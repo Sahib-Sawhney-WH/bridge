@@ -71,13 +71,13 @@ test("az commands are not pre-filled", () => {
 });
 
 test("selecting another command clears a pending confirmation", () => {
-  useBridge.getState().setConfirm({ kind: "repeat", argv: ["az"], until: Date.now() + 5000 });
+  useBridge.getState().setConfirm({ kind: "repeat", argv: ["az"], until: Date.now() + 5000, contextId: null });
   useBridge.getState().selectCommand(azCommandWith("--name"));
   expect(useBridge.getState().confirm).toBeNull();
 });
 
 test("clearing the command clears a pending confirmation", () => {
-  useBridge.getState().setConfirm({ kind: "repeat", argv: ["az"], until: Date.now() + 5000 });
+  useBridge.getState().setConfirm({ kind: "repeat", argv: ["az"], until: Date.now() + 5000, contextId: null });
   useBridge.getState().clearCommand();
   expect(useBridge.getState().confirm).toBeNull();
 });
@@ -103,7 +103,7 @@ test("openSettings opens Settings and closes the palette, but never over another
   useBridge.setState({ settingsOpen: false, modalOpen: true });
   useBridge.getState().openSettings();
   expect(useBridge.getState().settingsOpen).toBe(false);
-  useBridge.setState({ modalOpen: false, confirm: { kind: "repeat", argv: ["az"], until: Date.now() + 1000 } });
+  useBridge.setState({ modalOpen: false, confirm: { kind: "repeat", argv: ["az"], until: Date.now() + 1000, contextId: null } });
   useBridge.getState().openSettings();
   expect(useBridge.getState().settingsOpen).toBe(false);
   useBridge.setState({ confirm: null });

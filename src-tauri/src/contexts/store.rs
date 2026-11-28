@@ -49,16 +49,32 @@ pub fn env_for(ctx: &Context) -> Vec<(String, String)> {
     env
 }
 
+#[cfg(unix)]
+fn set_private_dir_perms(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn set_private_dir_perms(_path: &Path) {}
+
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    set_private_dir_perms(path);
+    Ok(())
+}
+
 /// Ensures the per-context `az`, `kube`, and `azd` directories exist (also upgrades contexts created
 /// before Part F). Best-effort; Default has no isolated directories.
 pub fn ensure_context_dirs(ctx: &Context) {
     let Some(az_dir) = ctx.az_config_dir.as_ref() else {
         return;
     };
-    let _ = std::fs::create_dir_all(az_dir);
+    let _ = create_private_dir(az_dir);
     if let Some(base) = az_dir.parent() {
-        let _ = std::fs::create_dir_all(base.join("kube"));
-        let _ = std::fs::create_dir_all(base.join("azd"));
+        set_private_dir_perms(base);
+        let _ = create_private_dir(&base.join("kube"));
+        let _ = create_private_dir(&base.join("azd"));
     }
 }
 
@@ -91,7 +107,7 @@ pub struct ContextStore {
 
 impl ContextStore {
     pub async fn open(path: &Path, root: PathBuf) -> AppResult<Self> {
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
         let opts = SqliteConnectOptions::new().filename(path).create_if_missing(true);
@@ -118,6 +134,9 @@ impl ContextStore {
         )
         .execute(&pool)
         .await?;
+        let _ = sqlx::query("CREATE UNIQUE INDEX IF NOT EXISTS contexts_name_nocase ON contexts (name COLLATE NOCASE)")
+            .execute(&pool)
+            .await;
         sqlx::query("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)").execute(&pool).await?;
         sqlx::query("INSERT OR IGNORE INTO contexts (id, name, production, created_at) VALUES (?, 'Default', 0, 0)")
             .bind(DEFAULT_ID)
@@ -176,18 +195,24 @@ impl ContextStore {
         let id = uuid::Uuid::new_v4().to_string();
         let base = self.root.join(&id);
         let dir = base.join("az");
-        std::fs::create_dir_all(&dir)?;
-        std::fs::create_dir_all(base.join("kube"))?;
-        std::fs::create_dir_all(base.join("azd"))?;
+        create_private_dir(&self.root)?;
+        create_private_dir(&base)?;
+        create_private_dir(&dir)?;
+        create_private_dir(&base.join("kube"))?;
+        create_private_dir(&base.join("azd"))?;
         let now = crate::catalog::cache::now_ms() as i64;
-        sqlx::query("INSERT INTO contexts (id, name, production, az_config_dir, created_at) VALUES (?, ?, ?, ?, ?)")
+        let inserted = sqlx::query("INSERT INTO contexts (id, name, production, az_config_dir, created_at) VALUES (?, ?, ?, ?, ?)")
             .bind(&id)
             .bind(&name)
             .bind(production as i64)
             .bind(dir.to_string_lossy().into_owned())
             .bind(now)
             .execute(&self.pool)
-            .await?;
+            .await;
+        if let Err(err) = inserted {
+            let _ = std::fs::remove_dir_all(&base);
+            return Err(err.into());
+        }
         self.get(&id).await?.ok_or(AppError::NotFound(id))
     }
 

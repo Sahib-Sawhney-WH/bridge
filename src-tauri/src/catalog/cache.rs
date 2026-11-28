@@ -26,13 +26,21 @@ fn file_name(cli: Cli, version: &str) -> String {
     format!("{}-{safe}.json", cli.program())
 }
 
-/// Write atomically (temp file, then rename) so a crash never leaves half a catalog.
+/// Write atomically (unique temp file, then rename) so concurrent writes or crashes never leave half a catalog.
 pub fn write(dir: &Path, file: &CatalogFile) -> AppResult<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(file_name(file.cli, &file.version));
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(file)?)?;
-    std::fs::rename(&tmp, &path)?;
+    let mut tmp = path.clone().into_os_string();
+    tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let tmp = PathBuf::from(tmp);
+    if let Err(err) = std::fs::write(&tmp, serde_json::to_vec(file)?) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(path)
 }
 
@@ -40,21 +48,35 @@ pub fn read(path: &Path) -> AppResult<CatalogFile> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
 
-/// The cache file for `cli` at `version`, or (with `None`) the newest file for `cli`, across `dirs` in order.
-pub fn find(dirs: &[PathBuf], cli: Cli, version: Option<&str>) -> Option<PathBuf> {
+/// Candidate files for `cli` (at `version`, or newest-first when `None`), across `dirs` in order.
+fn candidates(dirs: &[PathBuf], cli: Cli, version: Option<&str>) -> Vec<PathBuf> {
     if let Some(v) = version {
-        return dirs.iter().map(|d| d.join(file_name(cli, v))).find(|p| p.is_file());
+        return dirs.iter().map(|d| d.join(file_name(cli, v))).filter(|p| p.is_file()).collect();
     }
     let prefix = format!("{}-", cli.program());
-    dirs.iter()
+    let mut found: Vec<(Option<SystemTime>, PathBuf)> = dirs
+        .iter()
         .filter_map(|d| std::fs::read_dir(d).ok())
         .flat_map(|entries| entries.flatten())
         .filter(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             name.starts_with(&prefix) && name.ends_with(".json")
         })
-        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
-        .map(|e| e.path())
+        .map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path()))
+        .collect();
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+/// The cache file for `cli` at `version`, or (with `None`) the newest file for `cli`, across `dirs` in order.
+pub fn find(dirs: &[PathBuf], cli: Cli, version: Option<&str>) -> Option<PathBuf> {
+    candidates(dirs, cli, version).into_iter().next()
+}
+
+/// Reads the first valid catalog file for `cli` across `dirs`, falling back to the next candidate
+/// (e.g. a bundled snapshot) if a cache file is corrupt or unreadable.
+pub fn read_first(dirs: &[PathBuf], cli: Cli, version: Option<&str>) -> Option<CatalogFile> {
+    candidates(dirs, cli, version).into_iter().find_map(|p| read(&p).ok())
 }
 
 #[cfg(test)]

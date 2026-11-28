@@ -32,10 +32,8 @@ export function ContextSwitcher() {
   }, [active.data]);
 
   // While the menu or the dialog is open, Ctrl+Enter must not run the form behind it.
-  useEffect(() => {
-    useBridge.getState().setModalOpen(open || dialog !== null);
-  }, [open, dialog]);
-  useEffect(() => () => useBridge.getState().setModalOpen(false), []);
+  const modalActive = open || dialog !== null;
+  useEffect(() => (modalActive ? useBridge.getState().acquireModal() : undefined), [modalActive]);
 
   if (active.isLoading) return <div className="mx-2 h-3.5 w-24 rounded-ctl bg-raised" aria-label="Loading contexts" />;
   if (!active.data) return <span className="px-2 text-[12px] text-danger">Couldn't read contexts: {String(active.error)}</span>;

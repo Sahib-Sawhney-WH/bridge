@@ -97,20 +97,22 @@ pub fn load_dir(dir: &Path, cli: Cli, catalog_risk: impl Fn(&str) -> Option<Risk
                     out.skipped.push(format!("{file}: {id}: another resolver already uses this id"));
                 }
                 Ok(Some(r)) => out.resolvers.push(r),
-                Err(reason) => out.skipped.push(format!("{file}: {id}: {reason}")),
+                Err(reason) => {
+                    // Only report errors for resolvers targeting `cli` or with an unknown/missing cli.
+                    if declared.as_deref().and_then(Cli::from_program).is_none_or(|c| c == cli) {
+                        out.skipped.push(format!("{file}: {id}: {reason}"));
+                    }
+                }
             }
         }
     }
     out
 }
 
-/// `Ok(None)` when the resolver belongs to another CLI.
+/// `Ok(None)` when a structurally valid resolver belongs to another CLI.
 fn check(id: &str, value: serde_yaml::Value, wanted: Cli, catalog_risk: &dyn Fn(&str) -> Option<Risk>) -> Result<Option<Resolver>, String> {
     let raw: RawResolver = serde_yaml::from_value(value).map_err(|e| format!("malformed ({e})"))?;
     let cli = Cli::from_program(&raw.cli).ok_or_else(|| format!("unknown cli \"{}\"", raw.cli))?;
-    if cli != wanted {
-        return Ok(None);
-    }
     let parse = ParseMode::from_name(&raw.parse).ok_or_else(|| format!("unknown parse \"{}\"", raw.parse))?;
     if raw.argv.len() < 2 || raw.argv[0] != cli.program() {
         return Err(format!("argv must start with \"{}\" and a command", cli.program()));
@@ -118,12 +120,21 @@ fn check(id: &str, value: serde_yaml::Value, wanted: Cli, catalog_risk: &dyn Fn(
     if raw.params.is_empty() || raw.params.iter().any(|p| !p.starts_with('-')) {
         return Err("params must be flags such as \"--name\"".into());
     }
-    let value = raw.value.filter(|v| !v.trim().is_empty());
+    let value = raw.value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     if parse != ParseMode::Lines && value.is_none() {
         return Err("missing value".into());
     }
     if let Some(s) = raw.scope.iter().find(|s| s.split_whitespace().next() != Some(cli.program())) {
         return Err(format!("scope \"{s}\" must start with \"{}\"", cli.program()));
+    }
+    if cli != wanted {
+        // Still reject obviously risky or dirty-path resolvers of other CLIs so they never claim an id.
+        if !crate::guardrails::path_is_clean(&raw.argv, |_| false)
+            || crate::guardrails::effective_risk(None, &raw.argv, |_| None) != Risk::Low
+        {
+            return Err("not a low-risk command; resolvers can only list".into());
+        }
+        return Ok(None);
     }
     if !crate::guardrails::path_is_clean(&raw.argv, |id| catalog_risk(id).is_some()) {
         return Err("put the command path before any flags".into());
@@ -138,7 +149,7 @@ fn check(id: &str, value: serde_yaml::Value, wanted: Cli, catalog_risk: &dyn Fn(
         argv: raw.argv,
         parse,
         value,
-        label: raw.label.filter(|l| !l.trim().is_empty()),
+        label: raw.label.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()),
         scope: raw.scope,
     }))
 }
@@ -249,13 +260,30 @@ fn strip_ansi(s: &str) -> String {
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\u{1b}' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for n in chars.by_ref() {
-                    if n.is_ascii_alphabetic() {
-                        break;
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    // ECMA-48 CSI final byte is 0x40..=0x7E (`@`..=`~`).
+                    for n in chars.by_ref() {
+                        if ('@'..='~').contains(&n) {
+                            break;
+                        }
                     }
                 }
+                Some(']') => {
+                    chars.next();
+                    // OSC sequence terminates at BEL (`\x07`) or ST (`ESC \`).
+                    while let Some(n) = chars.next() {
+                        if n == '\u{07}' {
+                            break;
+                        }
+                        if n == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
             }
             continue;
         }

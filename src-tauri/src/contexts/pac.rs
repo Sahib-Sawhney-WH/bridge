@@ -4,8 +4,28 @@ use crate::error::{AppError, AppResult};
 
 const COLUMNS: [&str; 9] = ["Index", "Active", "Kind", "Name", "User", "Cloud", "Type", "Environment", "Environment Url"];
 
-/// `pac auth list` prints a fixed-width table. Columns are sliced by header offsets,
-/// because empty cells make whitespace splitting unreliable.
+/// Slices `line` by character offsets `[start..end)` (clamped to length) so multi-byte UTF-8
+/// characters in earlier columns never shift or break subsequent column slices.
+fn char_slice(line: &str, start: usize, end: usize) -> &str {
+    if start >= end {
+        return "";
+    }
+    let mut b_start = line.len();
+    let mut b_end = line.len();
+    for (ci, (bi, _)) in line.char_indices().enumerate() {
+        if ci == start {
+            b_start = bi;
+        }
+        if ci == end {
+            b_end = bi;
+            break;
+        }
+    }
+    &line[b_start..b_end]
+}
+
+/// `pac auth list` prints a fixed-width table. Columns are sliced by header character offsets,
+/// because empty cells make whitespace splitting unreliable and non-ASCII names shift byte offsets.
 pub fn parse_auth_list(text: &str) -> Vec<PacProfile> {
     let mut lines = text.lines().skip_while(|l| !l.trim_start().starts_with("Index"));
     let Some(header) = lines.next() else { return vec![] };
@@ -15,7 +35,8 @@ pub fn parse_auth_list(text: &str) -> Vec<PacProfile> {
         // "Environment" also prefixes "Environment Url", so search after the previous column.
         match header[from..].find(col) {
             Some(pos) => {
-                starts.push((from + pos, col));
+                let char_start = header[..from + pos].chars().count();
+                starts.push((char_start, col));
                 from += pos + col.len();
             }
             None => return vec![],
@@ -23,8 +44,9 @@ pub fn parse_auth_list(text: &str) -> Vec<PacProfile> {
     }
     let cell = |line: &str, i: usize| -> Option<String> {
         let start = starts[i].0;
-        let end = starts.get(i + 1).map(|s| s.0).unwrap_or(line.len());
-        line.get(start.min(line.len())..end.min(line.len())).map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+        let end = starts.get(i + 1).map(|s| s.0).unwrap_or(usize::MAX);
+        let trimmed = char_slice(line, start, end).trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
     };
     lines
         .filter(|l| l.trim_start().starts_with('['))
@@ -54,8 +76,9 @@ pub fn parse_env_who(text: &str) -> (Option<String>, Option<String>) {
 }
 
 fn pac(launcher: &Launcher, args: &[&str]) -> AppResult<(i32, String, String)> {
-    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    run_capture(&launcher.program, &args, &launcher.env)
+    let mut full = launcher.prefix_args.clone();
+    full.extend(args.iter().map(|s| s.to_string()));
+    run_capture(&launcher.program, &full, &launcher.env)
 }
 
 pub fn profiles(launcher: &Launcher) -> AppResult<Vec<PacProfile>> {
@@ -88,15 +111,21 @@ pub fn select_profile(launcher: &Launcher, index: u32) -> AppResult<()> {
     let idx = index.to_string();
     let (code, out, err) = pac(launcher, &["auth", "select", "--index", &idx])?;
     if code != 0 {
-        return Err(AppError::Process(if err.trim().is_empty() { out } else { err }.trim().to_string()));
+        let msg = if err.trim().is_empty() { out } else { err };
+        return Err(AppError::Process(crate::redact::redact_text(msg.trim())));
     }
     Ok(())
 }
 
 pub fn select_environment(launcher: &Launcher, environment: &str) -> AppResult<()> {
+    let environment = environment.trim();
+    if environment.is_empty() || environment.starts_with('-') {
+        return Err(AppError::Invalid("Choose an environment.".into()));
+    }
     let (code, out, err) = pac(launcher, &["env", "select", "--environment", environment])?;
     if code != 0 {
-        return Err(AppError::Process(if err.trim().is_empty() { out } else { err }.trim().to_string()));
+        let msg = if err.trim().is_empty() { out } else { err };
+        return Err(AppError::Process(crate::redact::redact_text(msg.trim())));
     }
     Ok(())
 }
@@ -106,13 +135,17 @@ pub fn select_environment(launcher: &Launcher, environment: &str) -> AppResult<(
 pub fn parse_admin_types(text: &str) -> Vec<(String, String)> {
     let mut lines = text.lines().skip_while(|l| !l.contains("Environment Url"));
     let Some(header) = lines.next() else { return vec![] };
-    let (Some(url_at), Some(type_at)) = (header.find("Environment Url"), header.find("Type")) else { return vec![] };
+    let (Some(url_byte), Some(type_byte)) = (header.find("Environment Url"), header.find("Type")) else { return vec![] };
     let next_col = |from: usize| {
         // Start of the next header word after `from`'s column name.
-        header[from..].find("  ").and_then(|gap| header[from + gap..].find(|c: char| c != ' ').map(|w| from + gap + w)).unwrap_or(usize::MAX)
+        header[from..]
+            .find("  ")
+            .and_then(|gap| header[from + gap..].find(|c: char| c != ' ').map(|w| header[..from + gap + w].chars().count()))
+            .unwrap_or(usize::MAX)
     };
-    let (url_end, type_end) = (next_col(url_at), next_col(type_at));
-    let cell = |l: &str, a: usize, b: usize| l.get(a.min(l.len())..b.min(l.len())).map(str::trim).unwrap_or("").to_string();
+    let (url_at, type_at) = (header[..url_byte].chars().count(), header[..type_byte].chars().count());
+    let (url_end, type_end) = (next_col(url_byte), next_col(type_byte));
+    let cell = |l: &str, a: usize, b: usize| char_slice(l, a, b).trim().to_string();
     lines
         .map(|l| (cell(l, url_at, url_end), cell(l, type_at, type_end)))
         .filter(|(u, t)| u.starts_with("https://") && !t.is_empty())
@@ -185,5 +218,17 @@ mod tests {
     #[test]
     fn urls_match_ignoring_case_and_trailing_slash() {
         assert!(same_url("https://A.crm.dynamics.com/", "https://a.crm.dynamics.com"));
+    }
+
+    #[test]
+    fn parses_non_ascii_admin_types_without_byte_drift() {
+        let row = |a: &str, b: &str, c: &str| format!("{a:<20}{b:<42}{c}");
+        let table = [
+            row("Environment", "Environment Url", "Type"),
+            row("München – Prod", "https://munich.crm.dynamics.com/", "Production"),
+        ]
+        .join("\n");
+        let parsed = parse_admin_types(&table);
+        assert_eq!(parsed, vec![("https://munich.crm.dynamics.com/".into(), "Production".into())]);
     }
 }

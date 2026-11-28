@@ -75,19 +75,20 @@ pub fn state(launcher: Option<&Launcher>) -> KubeState {
 pub fn list(launcher: &Launcher) -> AppResult<Vec<KubeContext>> {
     let (code, out, err) = kubectl(launcher, &["config", "view", "-o", "json"])?;
     if code != 0 {
-        return Err(AppError::Process(err.trim().to_string()));
+        return Err(AppError::Process(crate::redact::redact_text(err.trim())));
     }
     Ok(parse_kubeconfig_json(&out).1)
 }
 
 pub fn use_context(launcher: &Launcher, name: &str) -> AppResult<()> {
     let name = name.trim();
-    if name.is_empty() {
+    if name.is_empty() || name.starts_with('-') {
         return Err(AppError::Invalid("Choose a Kubernetes context.".into()));
     }
-    let (code, out, err) = kubectl(launcher, &["config", "use-context", name])?;
+    let (code, out, err) = kubectl(launcher, &["config", "use-context", "--", name])?;
     if code != 0 {
-        return Err(AppError::Process(if err.trim().is_empty() { out } else { err }.trim().to_string()));
+        let msg = if err.trim().is_empty() { out } else { err };
+        return Err(AppError::Process(crate::redact::redact_text(msg.trim())));
     }
     Ok(())
 }

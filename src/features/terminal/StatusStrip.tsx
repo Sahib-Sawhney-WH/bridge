@@ -44,7 +44,7 @@ export function StatusStrip() {
         <Elapsed since={run.startedAt} />
         <button
           type="button"
-          onClick={() => void ipc.cancelRun(run.runId)}
+          onClick={() => void ipc.cancelRun(run.runId).catch(() => {})}
           className="ml-auto flex items-center gap-1.5 rounded-ctl border border-line-strong px-2 py-0.5 text-[12px] text-muted hover:border-danger hover:text-danger"
         >
           <Stop size={12} weight="regular" />

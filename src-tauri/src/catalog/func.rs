@@ -63,7 +63,20 @@ impl CliAdapter for FuncAdapter {
 
     fn locate(&self) -> Option<Launcher> {
         let names: &[&str] = if cfg!(windows) { &["func.exe", "func.cmd"] } else { &["func"] };
-        crate::paths::find_on_path_or(names, &extra_dirs()).map(|program| Launcher { program, prefix_args: vec![], env: vec![] })
+        crate::paths::find_on_path_or(names, &extra_dirs()).map(|program| {
+            // Unwrap npm's func.cmd shim to the underlying func.exe when present so we never route
+            // user argv through cmd.exe.
+            let resolved = if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) {
+                program
+                    .parent()
+                    .map(|dir| dir.join("node_modules").join("azure-functions-core-tools").join("bin").join("func.exe"))
+                    .filter(|p| p.is_file())
+                    .unwrap_or(program)
+            } else {
+                program
+            };
+            Launcher { program: resolved, prefix_args: vec![], env: vec![] }
+        })
     }
 
     fn version(&self, launcher: &Launcher) -> AppResult<String> {
@@ -78,7 +91,10 @@ impl CliAdapter for FuncAdapter {
         let run = |path: &[String]| -> AppResult<String> {
             let mut args: Vec<String> = path.to_vec();
             args.push("--help".into());
-            let (_, out, err) = run_capture(&launcher.program, &args, &launcher.env)?;
+            let (code, out, err) = run_capture(&launcher.program, &args, &launcher.env)?;
+            if code != 0 && out.trim().is_empty() {
+                return Err(AppError::Process(err.trim().to_string()));
+            }
             Ok(if out.trim().is_empty() { err } else { out })
         };
         Ok(walk(&SPEC, &run, version))

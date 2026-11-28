@@ -39,16 +39,14 @@ type Props = {
 /** Ruling 15: turn a literal value into a variable, in this step or in every step with the same value. */
 export function MakeVariableDialog({ target, onClose }: Props) {
   const runbook = useRunbook((s) => s.open);
-  const setModalOpen = useBridge((s) => s.setModalOpen);
   const open = target !== null && runbook !== null;
   const [created, setCreated] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setCreated(false);
-    setModalOpen(true);
-    return () => setModalOpen(false);
-  }, [open, setModalOpen]);
+    return useBridge.getState().acquireModal();
+  }, [open]);
 
   return (
     <Dialog.Root open={open} onOpenChange={(o) => !o && onClose(false)}>
@@ -93,7 +91,6 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
   const [asList, setAsList] = useState(false);
   // Empty means a new variable; otherwise the name of the existing one this value becomes.
   const [existing, setExisting] = useState("");
-  const others = Object.entries(rb.variables);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,7 +101,10 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
     staleTime: Infinity,
     enabled: commandId !== undefined,
   });
-  const resolver = command.data?.params.find((p) => p.name === flag || p.aliases.includes(flag))?.resolver;
+  const param = command.data?.params.find((p) => p.name === flag || p.aliases.includes(flag));
+  const resolver = param?.resolver;
+  // Secret variables can only sit on secret flags; hide them for non-secret flags so the save never fails.
+  const others = Object.entries(rb.variables).filter(([, def]) => !def.secret || param?.secret === true);
 
   const reuse = existing !== "";
   const problem = reuse ? null : nameProblem(name, rb);
@@ -113,7 +113,7 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (disabled) return;
-    const def = { name, label: label.trim() || name, everywhere, ...(asList ? { list: true } : {}), ...(resolver ? { resolver } : {}) };
+    const def = { name, label: label.trim() || name, everywhere, ...(asList ? { list: true } : {}), ...(!asList && resolver ? { resolver } : {}) };
     const change = (text: string) => (reuse ? swapInVariable(text, target.step, target.element, existing) : makeVariable(text, target.step, target.element, def));
     // Checked here first, so a refusal shows in the dialog instead of dropping the edit queue.
     try {
@@ -131,6 +131,7 @@ function Body({ loaded, target, onCancel, onCreated }: BodyProps) {
     setBusy(false);
     if (after.saveError) {
       setError(after.saveError);
+      after.clearSaveError();
       return;
     }
     // Success only when the same runbook is still open and the step now uses the variable.

@@ -78,7 +78,10 @@ pub fn parse_help(text: &str) -> PacHelp {
         } else if let (Some(c), Some(last)) = (continuation.captures(line), flags.last_mut()) {
             let extra = c[1].trim();
             if let Some(values) = extra.strip_prefix("Values:") {
-                last.choices = Some(values.split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect());
+                let choices: Vec<String> = values.split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect();
+                if !choices.is_empty() {
+                    last.choices = Some(choices);
+                }
             } else {
                 last.help = format!("{} {extra}", last.help);
             }

@@ -35,18 +35,43 @@ pub struct ParamOverlay {
     pub resolver: Option<String>,
 }
 
-/// Every `*.yaml` in `dir`, as (file name, parsed overlay). A missing dir is not an error.
+/// Every `*.yaml` in `dir`, sorted by name, as (file name, parsed overlay). Fails on any malformed file.
 pub fn load_dir(dir: &Path) -> AppResult<Vec<(String, OverlayFile)>> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Ok(vec![]) };
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("yaml"))
+        .collect();
+    paths.sort();
     let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("yaml") {
-            let parsed: OverlayFile = serde_yaml::from_str(&std::fs::read_to_string(&path)?)?;
-            out.push((entry.file_name().to_string_lossy().into_owned(), parsed));
-        }
+    for path in paths {
+        let parsed: OverlayFile = serde_yaml::from_str(&std::fs::read_to_string(&path)?)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push((name, parsed));
     }
     Ok(out)
+}
+
+/// Runtime loader: sorted by name, skips and logs individual malformed overlay files instead of
+/// dropping all overlays across all CLIs.
+pub fn load_dir_lenient(dir: &Path) -> Vec<(String, OverlayFile)> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("yaml"))
+        .collect();
+    paths.sort();
+    let mut out = Vec::new();
+    for path in paths {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_yaml::from_str::<OverlayFile>(&s).map_err(|e| e.to_string())) {
+            Ok(parsed) => out.push((name, parsed)),
+            Err(err) => eprintln!("Overlay skipped ({name}): {err}"),
+        }
+    }
+    out
 }
 
 pub fn apply(commands: &mut [CommandSchema], overlays: &[(String, OverlayFile)]) {

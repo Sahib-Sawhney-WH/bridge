@@ -65,6 +65,11 @@ vi.mock("./lib/ipc", () => ({
   },
 }));
 
+beforeEach(() => {
+  useBridge.setState(useBridge.getInitialState());
+  useResults.setState(useResults.getInitialState());
+});
+
 function renderApp(client = new QueryClient()) {
   return render(
     <QueryClientProvider client={client}>
@@ -145,7 +150,7 @@ test("Ctrl+, does nothing while another dialog or a confirmation is open", () =>
   act(() => useBridge.setState({ modalOpen: true }));
   fireEvent.keyDown(window, { key: ",", ctrlKey: true });
   expect(useBridge.getState().settingsOpen).toBe(false);
-  act(() => useBridge.setState({ modalOpen: false, confirm: { kind: "repeat", argv: ["az"], until: Date.now() + 1000 } }));
+  act(() => useBridge.setState({ modalOpen: false, confirm: { kind: "repeat", argv: ["az"], until: Date.now() + 1000, contextId: null } }));
   fireEvent.keyDown(window, { key: ",", ctrlKey: true });
   expect(useBridge.getState().settingsOpen).toBe(false);
   act(() => useBridge.setState({ confirm: null }));

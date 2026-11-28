@@ -29,18 +29,24 @@ pub fn gate(risk: Risk, production: bool, argv: &[String], context_name: &str) -
     }
 }
 
-/// The first TARGET_FLAGS value present in argv, as (flag, value). Handles `--flag value` and
-/// `--flag=value`; an empty `--flag=` counts as missing.
+/// The last TARGET_FLAGS value present in argv for the highest-priority flag, as (flag, value).
+/// Handles `--flag value` and `--flag=value`; an empty `--flag=` counts as missing.
+/// Taking the last occurrence matches argparse/pflag last-wins semantics so a decoy flag cannot
+/// spoof the production confirmation target.
 fn target(argv: &[String]) -> Option<(String, String)> {
     for flag in TARGET_FLAGS {
+        let mut found: Option<(String, String)> = None;
         for (i, arg) in argv.iter().enumerate() {
             if arg == flag {
                 if let Some(v) = argv.get(i + 1).filter(|v| !v.is_empty() && (!v.starts_with('-') || v.len() == 1)) {
-                    return Some((flag.to_string(), v.clone()));
+                    found = Some((flag.to_string(), v.clone()));
                 }
             } else if let Some(v) = arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).filter(|v| !v.is_empty()) {
-                return Some((flag.to_string(), v.to_string()));
+                found = Some((flag.to_string(), v.to_string()));
             }
+        }
+        if found.is_some() {
+            return found;
         }
     }
     None
@@ -57,26 +63,85 @@ pub fn id_from_argv(argv: &[String]) -> String {
     argv.iter().take(1).chain(argv.iter().skip(1).take_while(|a| !a.starts_with('-'))).cloned().collect::<Vec<_>>().join(" ")
 }
 
-/// True when no flag interrupts the command path. The path ends at the last token of the longest
-/// catalog id (`known`) made of argv's non-flag tokens. When no id is known, argv must be the
-/// program followed by a non-flag word. Otherwise `id_from_argv` (and so the risk) would read a
-/// shorter path than the CLI runs: `az --debug group delete` reads as `az`.
-pub fn path_is_clean(argv: &[String], known: impl Fn(&str) -> bool) -> bool {
+/// Longest catalog id formed by leading non-flag tokens of `argv` (ignoring trailing positional args).
+pub fn match_catalog_id(argv: &[String], known: impl Fn(&str) -> bool) -> Option<String> {
     let mut id = String::new();
-    let mut end = None;
-    for (n, (i, word)) in argv.iter().enumerate().filter(|(_, a)| !a.starts_with('-')).enumerate() {
-        if n > 0 {
+    let mut matched = None;
+    for (i, word) in argv.iter().enumerate() {
+        if i > 0 && word.starts_with('-') {
+            break;
+        }
+        if i > 0 {
             id.push(' ');
         }
         id.push_str(word);
         if known(&id) {
-            end = Some(i);
+            matched = Some(id.clone());
         }
     }
-    match end {
-        Some(end) => !argv[..end].iter().any(|a| a.starts_with('-')),
-        None => argv.get(1).is_some_and(|a| !a.starts_with('-')),
+    matched
+}
+
+/// True when no flag interrupts the command path. Checks both boolean flags and value-taking flags
+/// interleaved between subcommand words (e.g. `az keyvault --subscription s1 secret show`). When no
+/// id is known, argv must be the program followed by a non-flag word.
+pub fn path_is_clean(argv: &[String], known: impl Fn(&str) -> bool) -> bool {
+    let Some(first) = argv.first() else {
+        return false;
+    };
+    let first_flag = argv.iter().position(|a| a.starts_with('-'));
+    // Fast path: no flags at all — just need program + at least one word.
+    let Some(flag_pos) = first_flag else {
+        return argv.len() >= 2;
+    };
+    if flag_pos <= 1 {
+        return false;
     }
+
+    // Explore subsequences that skip flags (and optionally 1 following non-flag value token for
+    // flags without `=`) to detect if any known catalog command extends past `flag_pos`.
+    let mut states: Vec<(usize, String, usize, u8)> = vec![(1, first.clone(), 0, 0)];
+    let mut any_known = false;
+    let mut budget = 64usize;
+    while let Some((idx, id, words, branches)) = states.pop() {
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        if idx >= argv.len() || words >= 6 {
+            continue;
+        }
+        let tok = &argv[idx];
+        if tok.starts_with('-') {
+            // Treat flag as boolean (skip 1 token).
+            states.push((idx + 1, id.clone(), words, branches));
+            // Also treat flag as value-taking (skip 2 tokens) when it has no `=`, bounded to avoid blowup.
+            if !tok.contains('=') && branches < 4 && argv.get(idx + 1).is_some_and(|n| !n.starts_with('-')) {
+                states.push((idx + 2, id, words, branches + 1));
+            }
+            continue;
+        }
+        let next_id = format!("{id} {tok}");
+        if known(&next_id) {
+            any_known = true;
+            if idx > flag_pos {
+                return false;
+            }
+        }
+        states.push((idx + 1, next_id, words + 1, branches));
+    }
+    let _ = any_known;
+    true
+}
+
+fn is_truthy_force_flag(arg: &str) -> bool {
+    if arg == "--force" {
+        return true;
+    }
+    let Some(val) = arg.strip_prefix("--force=") else {
+        return false;
+    };
+    !matches!(val.to_ascii_lowercase().as_str(), "false" | "0" | "f")
 }
 
 /// Flag- or CLI-specific risk elevations that depend on the full argv (e.g. `kubectl replace --force`, `azd down`).
@@ -84,24 +149,26 @@ fn argv_risk_override(argv: &[String]) -> Option<Risk> {
     let program = argv.first().map(String::as_str)?;
     let path: Vec<&str> = argv.iter().skip(1).take_while(|a| !a.starts_with('-')).map(String::as_str).collect();
     match (program, path.as_slice()) {
-        ("kubectl", ["replace", ..])
-            if argv.iter().any(|a| a == "--force" || a.eq_ignore_ascii_case("--force=true")) =>
-        {
-            Some(Risk::High)
-        }
+        ("kubectl", ["replace", ..]) if argv.iter().any(|a| is_truthy_force_flag(a)) => Some(Risk::High),
+        ("kubectl", ["rollout", sub, ..]) if !matches!(*sub, "status" | "history") => Some(Risk::Medium),
         ("azd", ["down", ..]) => Some(Risk::High),
+        ("azd", ["up", ..]) => Some(Risk::Medium),
         _ => None,
     }
 }
 
 /// The risk a run is gated on: the highest of the catalog risk for `command_id`, the catalog risk
-/// for the command `argv` itself names, argv-specific elevations, and the verb heuristic on `argv`.
+/// for the longest known command prefix in `argv`, argv-specific elevations, and the verb heuristic.
 /// A caller can't lower it by sending a low-risk id with a high-risk argv.
 pub fn effective_risk(command_id: Option<&str>, argv: &[String], catalog_risk: impl Fn(&str) -> Option<Risk>) -> Risk {
-    let argv_risk = catalog_risk(&id_from_argv(argv));
+    let matched_id = match_catalog_id(argv, |id| catalog_risk(id).is_some());
+    let argv_risk = matched_id.as_deref().and_then(&catalog_risk);
     // An argv path the catalog doesn't know can hide its verb behind a flag, so every word counts.
-    // A known argv path keeps the last-token reading. A known command_id never vouches for an unknown argv path.
-    let verb = if argv_risk.is_some() { risk_for_argv(argv) } else { risk_for_any_word(argv) };
+    // A known argv path uses its matched command path's verb (not trailing positional resource names).
+    let verb = match &matched_id {
+        Some(id) => id.split_whitespace().skip(1).last().map(risk_for_verb).unwrap_or(Risk::Low),
+        None => risk_for_any_word(argv),
+    };
     [command_id.and_then(&catalog_risk), argv_risk, argv_risk_override(argv), Some(verb)]
         .into_iter()
         .flatten()
@@ -258,5 +325,37 @@ mod tests {
         assert!(path_is_clean(&v(&["az", "widget", "frob", "--x", "1"]), known));
         assert!(!path_is_clean(&v(&["az", "--x", "widget"]), known));
         assert!(!path_is_clean(&v(&["az"]), known));
+    }
+
+    #[test]
+    fn value_taking_flags_between_subcommands_are_rejected_and_positional_args_preserve_catalog_risk() {
+        let known = |id: &str| {
+            matches!(
+                id,
+                "az keyvault secret show" | "kubectl create secret" | "kubectl get" | "kubectl replace" | "azd env set"
+            )
+        };
+        assert!(!path_is_clean(&v(&["az", "keyvault", "--subscription", "s1", "secret", "show"]), known));
+        assert!(!path_is_clean(&v(&["az", "keyvault", "--debug", "--subscription", "s1", "secret", "show"]), known));
+        assert!(!path_is_clean(&v(&["kubectl", "create", "-n", "prod", "secret", "generic", "db"]), known));
+        assert!(!path_is_clean(&v(&["azd", "env", "-e", "prod", "set", "API_KEY", "s3cr3t"]), known));
+        assert!(path_is_clean(&v(&["kubectl", "get", "-n", "prod", "pods"]), known));
+
+        let catalog = |id: &str| match id {
+            "kubectl get" => Some(Risk::Low),
+            "kubectl replace" => Some(Risk::Medium),
+            _ => None,
+        };
+        // Positional resource name containing "delete" must not elevate `kubectl get` to High.
+        assert_eq!(effective_risk(None, &v(&["kubectl", "get", "pod", "delete-job-1"]), catalog), Risk::Low);
+        // pflag truthy forms for --force elevate `kubectl replace` to High.
+        assert_eq!(effective_risk(None, &v(&["kubectl", "replace", "--force=1", "-f", "pod.yaml"]), catalog), Risk::High);
+        assert_eq!(effective_risk(None, &v(&["kubectl", "replace", "--force=t", "-f", "pod.yaml"]), catalog), Risk::High);
+        assert_eq!(effective_risk(None, &v(&["kubectl", "replace", "--force=false", "-f", "pod.yaml"]), catalog), Risk::Medium);
+        // Duplicate target flags use last-wins so a decoy cannot spoof the confirmation target.
+        assert_eq!(
+            gate(Risk::High, true, &v(&["az", "group", "delete", "--name", "decoy", "--name", "prod-rg"]), "C"),
+            Gate::TypeName { expected: "prod-rg".into(), hint: "--name".into() }
+        );
     }
 }

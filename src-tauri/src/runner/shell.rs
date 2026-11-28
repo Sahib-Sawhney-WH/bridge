@@ -150,10 +150,10 @@ fn candidates_for(
         }
         HostOs::MacOs => {
             if let Some(p) = first_existing(&["/bin/zsh", "/usr/bin/zsh"], exists) {
-                out.push(Candidate { id: "zsh".into(), label: "zsh".into(), program: p, args: vec![] });
+                out.push(Candidate { id: "zsh".into(), label: "zsh".into(), program: p, args: vec!["-l".into()] });
             }
             if let Some(p) = first_existing(&["/bin/bash", "/usr/bin/bash"], exists) {
-                out.push(Candidate { id: "bash".into(), label: "bash".into(), program: p, args: vec![] });
+                out.push(Candidate { id: "bash".into(), label: "bash".into(), program: p, args: vec!["-l".into()] });
             }
             if let Some(pwsh) = find_unix_pwsh(os, exists, find_cmd) {
                 out.push(Candidate {
@@ -214,7 +214,13 @@ fn default_for(
                 .or_else(|| first_existing(fallbacks, exists))
                 .unwrap_or_else(|| PathBuf::from("/bin/sh"));
             let name = program_name(&program);
-            let args = if is_pwsh_path(&program) { vec!["-NoLogo".into()] } else { vec![] };
+            let args = if is_pwsh_path(&program) {
+                vec!["-NoLogo".into()]
+            } else if os == HostOs::MacOs {
+                vec!["-l".into()]
+            } else {
+                vec![]
+            };
             let label = if is_pwsh_path(&program) { "PowerShell 7 (pwsh)".into() } else { name.clone() };
             Candidate { id: name.to_ascii_lowercase(), label, program, args }
         }
@@ -245,7 +251,7 @@ fn real_env(name: &str) -> Option<String> {
 }
 
 fn real_exists(path: &Path) -> bool {
-    path.is_file()
+    crate::paths::is_executable(path)
 }
 
 /// Installed shell choices for the current OS (shown in Settings).

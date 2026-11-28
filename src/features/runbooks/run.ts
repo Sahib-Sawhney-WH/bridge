@@ -95,10 +95,18 @@ function clearKept(open: LoadedRunbook, i: number, keep: Record<string, string>)
 export const CHANGED_DURING_RUN = "The runbook changed while this step ran. Run it again to keep its values.";
 export const CONTEXT_CHANGED_DURING_RUN = "The context changed while this step ran. Run it again to keep its values.";
 
-/** Records a step's exit and fills in its kept values, but only on the runbook it ran from. */
-function onExit(slug: string, i: number, code: number | null, kept: KeepResult | null) {
+/** Records a step's exit and fills in its kept values, only for the same runbook session (or reporting a file change). */
+function onExit(slug: string, startedSession: number, startedModified: number, i: number, code: number | null, kept: KeepResult | null) {
   const s = useRunbook.getState();
   if (s.open?.slug !== slug) return;
+  if (s.session !== startedSession) {
+    // If the file itself was modified and reloaded while a keeping step ran, still report that its kept values weren't applied.
+    if (s.open.modified !== startedModified && kept && "error" in kept) {
+      s.setStepNote(i, kept.error);
+      s.setStepStatus(i, "attention");
+    }
+    return;
+  }
   if (code !== 0) return s.setStepStatus(i, "failed");
   if (kept && "error" in kept) {
     s.setStepNote(i, kept.error);
@@ -119,13 +127,14 @@ async function start(open: LoadedRunbook, i: number, p: Prepared, armConfirm: bo
   const exit = new Promise<Exit>((r) => (resolveExit = r));
   const keep = open.runbook.steps[i]?.keep ?? {};
   const keeps = Object.keys(keep).length > 0;
-  // A result from the old context must never become a value for the new one (final I5).
+  // A result from the old context or an earlier open session must never become a value for a new one (final I5).
   const epoch = useRunbook.getState().contextEpoch;
+  const startedSession = useRunbook.getState().session;
   const outcome = await gateAndRun({
     built: p.built,
     commandId: p.commandId,
     runbook: { name: open.runbook.name, step: i + 1 },
-    isCurrent: () => p.isCurrent() && (extraCheck?.() ?? true),
+    isCurrent: () => useRunbook.getState().session === startedSession && p.isCurrent() && (extraCheck?.() ?? true),
     armConfirm,
     source: p.source,
     onStart: () => clearKept(open, i, keep),
@@ -133,15 +142,16 @@ async function start(open: LoadedRunbook, i: number, p: Prepared, armConfirm: bo
       exited = true;
       // First, before any await: the parsed rows last only until the next run starts.
       let kept = keeps && code === 0 ? keepValues(open.runbook, keep, runId) : null;
-      // Kept values go only to the version of the file the step ran from: an edit, or a close and reopen, may change the keep map.
-      if (kept && useRunbook.getState().open?.modified !== open.modified) kept = { error: CHANGED_DURING_RUN };
-      else if (kept && useRunbook.getState().contextEpoch !== epoch) kept = { error: CONTEXT_CHANGED_DURING_RUN };
-      onExit(open.slug, i, code, kept);
+      // Kept values go only to the exact session and version of the file the step ran from.
+      const now = useRunbook.getState();
+      if (kept && (now.session !== startedSession || now.open?.modified !== open.modified)) kept = { error: CHANGED_DURING_RUN };
+      else if (kept && now.contextEpoch !== epoch) kept = { error: CONTEXT_CHANGED_DURING_RUN };
+      onExit(open.slug, startedSession, open.modified, i, code, kept);
       resolveExit({ code, stop: kept && "error" in kept ? noteInSentence(kept.error, kept.field) : null });
     },
   });
   // The exit event can arrive before run_command resolves; never overwrite its status.
-  if (outcome === "started" && useRunbook.getState().open?.slug === open.slug) {
+  if (outcome === "started" && useRunbook.getState().open?.slug === open.slug && useRunbook.getState().session === startedSession) {
     // Something ran: the context-switch message has done its job. A refused run keeps it.
     useRunbook.getState().setNotice(null);
     if (!exited) useRunbook.getState().setStepStatus(i, "running");
@@ -173,6 +183,7 @@ export async function runStep(i: number): Promise<GateOutcome | "confirmLoop" | 
 let loopActive = false;
 /** True while a loop step's Run button is checking its items' gates, before runLoop takes over (no double run). */
 let loopGating = false;
+const syncLoopBusy = () => useRunbook.getState().setLoopBusy(loopActive || loopGating);
 export const LOOP_RUNNING = "A loop is running. Wait for it to finish, or stop it.";
 
 const items = (k: number) => `${k} ${k === 1 ? "item" : "items"}`;
@@ -237,10 +248,12 @@ async function loopReady(open: LoadedRunbook, i: number, forEach: string): Promi
 /** A "for each" step's Run button: one gate for the whole loop, and one confirmation when it is high risk. */
 async function runLoopStep(open: LoadedRunbook, i: number, forEach: string): Promise<GateOutcome | "confirmLoop" | { error: string }> {
   loopGating = true;
+  syncLoopBusy();
   try {
     return await gateLoopStep(open, i, forEach);
   } finally {
     loopGating = false;
+    syncLoopBusy();
   }
 }
 
@@ -294,10 +307,12 @@ async function runLoop(open: LoadedRunbook, i: number, ready: LoopReady, opts: {
   // A second Run pressed during the gate or the confirm, once this one is already going.
   if (loopActive) return { total, failed: [], stoppedAfter: null, interrupted: { before: 1, reason: LOOP_RUNNING } };
   loopActive = true;
+  syncLoopBusy();
   try {
     return await loopItems(open, i, ready, opts);
   } finally {
     loopActive = false;
+    syncLoopBusy();
   }
 }
 
@@ -305,7 +320,21 @@ async function loopItems(open: LoadedRunbook, i: number, ready: LoopReady, opts:
   const { items: list, prepared } = ready;
   const total = list.length;
   const contextId = opts.covered.contextId;
-  const mine = () => useRunbook.getState().open?.slug === open.slug;
+  const startedSession = useRunbook.getState().session;
+  const mine = () => useRunbook.getState().open?.slug === open.slug && useRunbook.getState().session === startedSession;
+  // Check before mutating store state so a context switch or close while the confirm dialog was open
+  // doesn't wipe notices or previous loop results when no item can run.
+  const preBlocked = blockedReason(open, contextId);
+  if (!mine() || preBlocked) {
+    const reason = preBlocked ?? "the runbook changed";
+    if (mine()) {
+      const s = useRunbook.getState();
+      const note = `Stopped before item 1: ${sentence(reason)}`;
+      s.setStepNote(i, note);
+      s.setStepStatus(i, "attention");
+    }
+    return { total, failed: [], stoppedAfter: null, interrupted: { before: 1, reason } };
+  }
   const rb = useRunbook.getState();
   rb.setLoop(i, { items: list, displays: ready.displays, results: list.map(() => "waiting"), note: null });
   useRunbook.setState({ loopStop: false });
@@ -417,6 +446,7 @@ export async function runAll(): Promise<void> {
     if (forEach) {
       const ready = await loopReady(open, i, forEach);
       if (!live()) return;
+      if (useRunbook.getState().runAllState?.stopping) return update({ message: `Run all stopped before step ${n}.` });
       if ("error" in ready) return update({ message: before(n, ready.error === flagItem(forEach) ? lowerFirst(ready.error) : ready.error) });
       // Run all never asks: a loop that needs confirmation runs only on its own.
       if (ready.gate.kind !== "none") return update({ message: before(n, "this step needs confirmation. Run it on its own.") });

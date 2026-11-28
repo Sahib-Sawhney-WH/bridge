@@ -37,9 +37,9 @@ pub fn fake_mode() -> bool {
     false
 }
 
-/// Dev builds read straight from the repo; release builds from bundled resources.
+/// Dev builds (and fake-mode release e2e runs) read straight from the repo; release builds from bundled resources.
 fn resource(app: &tauri::App, bundled: &str, dev: &str) -> PathBuf {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || fake_mode() {
         return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dev);
     }
     app.path().resource_dir().map(|d| d.join(bundled)).unwrap_or_else(|_| PathBuf::from(bundled))
@@ -114,7 +114,19 @@ pub fn run() {
             let contexts = Arc::new(contexts::Contexts::new());
             let history = tauri::async_runtime::block_on(open_history(&paths::bridge_home().join("history.db")))?;
             let store = Arc::new(tauri::async_runtime::block_on(open_contexts(&paths::bridge_home()))?);
-            app.manage(ipc::AppState { catalog, runner, contexts, history, store, switching: tokio::sync::Mutex::new(()), resolver_cache: Arc::new(resolvers::cache::ResolverCache::new()), resolver_epoch: std::sync::atomic::AtomicU64::new(0), runbooks: runbooks::store::RunbookStore::new(paths::bridge_home().join("runbooks")) });
+            app.manage(ipc::AppState {
+                catalog,
+                runner,
+                contexts,
+                history,
+                store,
+                switching: tokio::sync::Mutex::new(()),
+                run_gate: std::sync::Mutex::new(()),
+                switch_in_progress: std::sync::atomic::AtomicBool::new(false),
+                resolver_cache: Arc::new(resolvers::cache::ResolverCache::new()),
+                resolver_epoch: std::sync::atomic::AtomicU64::new(0),
+                runbooks: runbooks::store::RunbookStore::new(paths::bridge_home().join("runbooks")),
+            });
             let settings = ipc::SettingsState { store: settings::SettingsStore::open(paths::bridge_home().join("settings.json")) };
             if let Ok(current) = settings.store.get() {
                 ipc::apply_window_theme(app.handle(), current.theme);

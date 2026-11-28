@@ -46,14 +46,9 @@ export function KeepDialog() {
   const runbook = useRunbook((s) => s.open);
   const target = useRunbook((s) => s.keepRequest);
   const requestKeep = useRunbook((s) => s.requestKeep);
-  const setModalOpen = useBridge((s) => s.setModalOpen);
   const open = target !== null && runbook !== null && runbook.runbook.steps[target.step] !== undefined;
 
-  useEffect(() => {
-    if (!open) return;
-    setModalOpen(true);
-    return () => setModalOpen(false);
-  }, [open, setModalOpen]);
+  useEffect(() => (open ? useBridge.getState().acquireModal() : undefined), [open]);
 
   return (
     <Dialog.Root open={open} onOpenChange={(o) => !o && requestKeep(null)}>
@@ -98,7 +93,7 @@ function Body({ loaded, target, onClose }: BodyProps) {
   });
   const schema = command.data;
   // Curated fields only when the command can be asked for JSON; an older CLI gets a plain sentence instead.
-  const canAsk = schema ? tableArgs(schema) !== null : true;
+  const canAsk = commandId !== undefined && (!schema || tableArgs(schema) !== null);
   const curated = schema && canAsk ? (schema.resultFields ?? []) : [];
 
   const usePicker = target.field === undefined && curated.length > 0;
@@ -172,6 +167,7 @@ function Body({ loaded, target, onClose }: BodyProps) {
     const after = useRunbook.getState();
     if (after.saveError) {
       setError(after.saveError);
+      after.clearSaveError();
       return;
     }
     // Keep compares against the argv this edit wrote, now that it is saved.
@@ -233,6 +229,7 @@ function Body({ loaded, target, onClose }: BodyProps) {
     setBusy(false);
     if (after.saveError) {
       setError(after.saveError);
+      after.clearSaveError();
       return;
     }
     if (after.open?.slug !== loaded.slug || after.open.runbook.steps[target.step]?.keep?.[name] !== field) {
@@ -395,7 +392,7 @@ function Body({ loaded, target, onClose }: BodyProps) {
                 type="checkbox"
                 checked={secret}
                 disabled={autoSecret || list}
-                aria-describedby={`${ids}-secret-help`}
+                aria-describedby={autoSecret || list ? `${ids}-secret-help ${ids}-secret-lock` : `${ids}-secret-help`}
                 onChange={(e) => setSecretChoice(e.target.checked)}
                 className="accent-accent"
               />
@@ -403,7 +400,7 @@ function Body({ loaded, target, onClose }: BodyProps) {
             </label>
             <p id={`${ids}-secret-help`} className="text-[12px] text-muted">Bridge keeps it in memory only and masks it.</p>
             {(autoSecret || list) && (
-              <p className="text-[12px] text-muted">{autoSecret ? "This field looks like a secret, so it is always kept as one." : "A list can't be secret."}</p>
+              <p id={`${ids}-secret-lock`} className="text-[12px] text-muted">{autoSecret ? "This field looks like a secret, so it is always kept as one." : "A list can't be secret."}</p>
             )}
           </div>
         )}

@@ -8,6 +8,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $tauri = Join-Path $root 'src-tauri'
 $conf = Get-Content (Join-Path $tauri 'tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($conf.version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "MSIX packaging requires a three-part numeric version (major.minor.patch), got '$($conf.version)'."
+}
 $version = "$($conf.version).0"
 
 $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
@@ -47,8 +50,17 @@ foreach ($icon in 'StoreLogo.png', 'Square44x44Logo.png', 'Square150x150Logo.png
 }
 
 function Get-Env([string]$name) { $v = [Environment]::GetEnvironmentVariable($name); if ($null -eq $v) { '' } else { $v.Trim() } }
+function Require-Env([string]$name) {
+    $v = Get-Env $name
+    if ([string]::IsNullOrWhiteSpace($v)) { throw "Missing required environment variable $name for SignMode '$SignMode'." }
+    $v
+}
 $publisher = Get-Env 'BRIDGE_MSIX_PUBLISHER'
-if ([string]::IsNullOrWhiteSpace($publisher)) { $publisher = 'CN=Bridge Dev' }
+if ($SignMode -ne 'none') {
+    $publisher = Require-Env 'BRIDGE_MSIX_PUBLISHER'
+} elseif ([string]::IsNullOrWhiteSpace($publisher)) {
+    $publisher = 'CN=Bridge Dev'
+}
 $manifest = Get-Content (Join-Path $root 'packaging\msix\AppxManifest.xml') -Raw -Encoding UTF8
 $manifest = $manifest.Replace('{{VERSION}}', [Security.SecurityElement]::Escape($version)).Replace('{{PUBLISHER}}', [Security.SecurityElement]::Escape($publisher))
 [IO.File]::WriteAllText((Join-Path $layout 'AppxManifest.xml'), $manifest, (New-Object Text.UTF8Encoding($false)))
@@ -61,14 +73,18 @@ if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed with exit code $LASTEXITCODE."
 
 switch ($SignMode) {
     'signtool' {
+        $thumbprint = Require-Env 'BRIDGE_CERT_THUMBPRINT'
         $ts = Get-Env 'BRIDGE_TIMESTAMP_URL'
         if ([string]::IsNullOrWhiteSpace($ts)) { $ts = 'http://timestamp.digicert.com' }
-        & $signtool sign /fd sha256 /sha1 (Get-Env 'BRIDGE_CERT_THUMBPRINT') /tr $ts /td sha256 $msix
+        & $signtool sign /fd sha256 /sha1 $thumbprint /tr $ts /td sha256 $msix
         if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE." }
     }
     'trusted-signing' {
+        $endpoint = Require-Env 'BRIDGE_TS_ENDPOINT'
+        $account = Require-Env 'BRIDGE_TS_ACCOUNT'
+        $profile = Require-Env 'BRIDGE_TS_PROFILE'
         # artifact-signing-cli reads AZURE_CLIENT_ID/SECRET/TENANT_ID itself.
-        & artifact-signing-cli -e (Get-Env 'BRIDGE_TS_ENDPOINT') -a (Get-Env 'BRIDGE_TS_ACCOUNT') -c (Get-Env 'BRIDGE_TS_PROFILE') -d Bridge $msix
+        & artifact-signing-cli -e $endpoint -a $account -c $profile -d Bridge $msix
         if ($LASTEXITCODE -ne 0) { throw "artifact-signing-cli failed with exit code $LASTEXITCODE." }
     }
 }

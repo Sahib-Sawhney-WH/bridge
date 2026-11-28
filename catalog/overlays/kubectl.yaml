@@ -27,6 +27,12 @@ commands:
   "kubectl rollout undo":
     summary: Roll back a workload to a previous revision.
     risk: medium
+  "kubectl rollout pause":
+    summary: Pause a workload rollout before further changes apply.
+    risk: medium
+  "kubectl rollout resume":
+    summary: Resume a paused workload rollout.
+    risk: medium
   "kubectl get":
     summary: List or inspect Kubernetes resources in the active cluster.
     risk: low

@@ -72,24 +72,27 @@ test("an open palette makes the request stale", async () => {
 });
 
 test("a matching repeat confirm runs without asking the gate again", async () => {
-  useBridge.setState({ confirm: { kind: "repeat", argv: built.argv, until: Date.now() + 5000 } });
+  useBridge.setState({ confirm: { kind: "repeat", argv: built.argv, until: Date.now() + 5000, contextId: null } });
   expect(await gateAndRun(req)).toBe("started");
   expect(runGate).not.toHaveBeenCalled();
   expect(useBridge.getState().confirm).toBeNull();
   expect(runInTerminal).toHaveBeenCalledTimes(1);
 });
 
-test("an expired or different repeat confirm is not used", async () => {
-  useBridge.setState({ confirm: { kind: "repeat", argv: ["az", "other"], until: Date.now() + 5000 } });
+test("an expired, different, or other-context repeat confirm is not used", async () => {
+  useBridge.setState({ confirm: { kind: "repeat", argv: ["az", "other"], until: Date.now() + 5000, contextId: null } });
   await gateAndRun(req);
   expect(runGate).toHaveBeenCalledTimes(1);
-  useBridge.setState({ confirm: { kind: "repeat", argv: built.argv, until: Date.now() - 1 } });
+  useBridge.setState({ confirm: { kind: "repeat", argv: built.argv, until: Date.now() - 1, contextId: null } });
   await gateAndRun(req);
   expect(runGate).toHaveBeenCalledTimes(2);
+  useBridge.setState({ activeContext: ctxA, confirm: { kind: "repeat", argv: built.argv, until: Date.now() + 5000, contextId: "other" } });
+  await gateAndRun(req);
+  expect(runGate).toHaveBeenCalledTimes(3);
 });
 
 test("armConfirm: false ignores a matching live repeat: asks the gate, does not run or touch confirm", async () => {
-  const live = { kind: "repeat" as const, argv: built.argv, until: Date.now() + 5000 };
+  const live = { kind: "repeat" as const, argv: built.argv, until: Date.now() + 5000, contextId: null };
   useBridge.setState({ confirm: live });
   gate = { kind: "repeat" };
   expect(await gateAndRun({ ...req, armConfirm: false })).toBe("repeat");

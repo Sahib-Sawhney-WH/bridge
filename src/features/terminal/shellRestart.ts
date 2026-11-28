@@ -17,19 +17,30 @@ export function createShellRestarter({ start, write, now = Date.now, shellName =
   let restarts: number[] = [];
   let stopped = false;
   let expected = false;
+  let alive = true;
+
+  const launch = () => {
+    alive = true;
+    start();
+  };
 
   const restart = () => {
     restarts.push(now());
     write(`\r\n\x1b[2m${shellName()} exited. Restarting...\x1b[0m\r\n`);
-    start();
+    launch();
   };
 
   return {
+    onStartFailed() {
+      alive = false;
+      expected = false;
+    },
     onExit() {
+      alive = false;
       if (expected) {
         // Bridge stopped it on purpose (a context or shell switch): restart quietly, without counting.
         expected = false;
-        start();
+        launch();
         return;
       }
       const t = now();
@@ -43,9 +54,9 @@ export function createShellRestarter({ start, write, now = Date.now, shellName =
     },
     /** The backend is about to stop the shell for a context or setting switch. If it isn't running, start it now. */
     expectExit() {
-      if (stopped) {
+      if (stopped || !alive) {
         stopped = false;
-        start();
+        launch();
         return;
       }
       expected = true;

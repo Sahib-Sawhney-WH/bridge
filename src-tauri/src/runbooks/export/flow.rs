@@ -205,6 +205,9 @@ pub(super) fn bash_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]
             bash_quote(&path_json(field))
         ));
     }
+    if keeps_secret(rb, step) {
+        out.push("unset rb_out".to_string());
+    }
     out
 }
 
@@ -285,6 +288,9 @@ pub(super) fn ps_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]) 
         let noflag = if starts_an_element(rb, var) { " -NoFlag" } else { "" };
         out.push(format!("${var} = Get-RbField -Lines $rb_out -At {at} -Path @({}){list}{noflag}", segs.join(", ")));
     }
+    if keeps_secret(rb, step) {
+        out.push("$rb_out = $null".to_string());
+    }
     out
 }
 
@@ -292,7 +298,7 @@ pub(super) fn ps_step(rb: &RunbookFile, n: usize, step: &Step, p: &[Vec<Part>]) 
 /// the loop reads: carriage returns are removed first, then each comma becomes a line end.
 fn ci_list_conversion(var: &str) -> String {
     let x = env_name(var);
-    format!("{x}=$( printf '%s' \"${{{x}}}\" | tr -d '\\r' | tr ',' '\\n' )")
+    format!("{x}=$( printf '%s' \"${{{x}:-}}\" | tr -d '\\r' | tr ',' '\\n' )")
 }
 
 /// The script of one CI step that holds a loop in the per-step layout: its secret guards, the

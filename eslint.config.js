@@ -4,7 +4,7 @@ import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 
 export default tseslint.config(
-  { ignores: ["dist", "src-tauri/target", "node_modules"] },
+  { ignores: ["dist", "src-tauri/target", "node_modules", "test-results"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -19,6 +19,6 @@ export default tseslint.config(
       }],
     },
   },
-  { files: ["scripts/**/*.ts"], languageOptions: { globals: globals.node } },
+  { files: ["scripts/**/*.ts", "e2e/**/*.ts", "*.config.ts"], languageOptions: { globals: globals.node } },
   { files: ["src/lib/ipc.ts"], rules: { "no-restricted-imports": "off" } },
 );

@@ -49,7 +49,9 @@ function startOfDay(ms: number): number {
 function statusLine(s: CatalogStatus): string {
   switch (s.state) {
     case "ready": {
-      const base = `${s.cli} ${s.version ?? ""} · ${formatCount(s.commands)} commands`;
+      const head = s.version ? `${s.cli} ${s.version}` : s.cli;
+      const count = s.commands === 1 ? "1 command" : `${formatCount(s.commands)} commands`;
+      const base = `${head} · ${count}`;
       return s.generatedAt ? `${base} · ${relativeDate(s.generatedAt)}` : base;
     }
     case "building":
@@ -74,6 +76,7 @@ export function Palette() {
   const [active, setActive] = useState(0);
   const [footerError, setFooterError] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const index = useQuery({ queryKey: ["index"], queryFn: ipc.searchIndex, staleTime: Infinity });
   const statuses = useQuery({ queryKey: ["catalogStatus"], queryFn: ipc.catalogStatus });
@@ -95,6 +98,8 @@ export function Palette() {
     return offersSettings(query) ? [...commands, { kind: "action", id: "settings" }] : commands;
   }, [mode, query, targets, history.data, index.data, runbookList.data]);
 
+  const clampedActive = items.length ? Math.min(active, items.length - 1) : 0;
+
   useEffect(() => setActive(0), [query, mode]);
   useEffect(() => setFooterError(null), [mode, open]);
   useEffect(() => {
@@ -104,11 +109,12 @@ export function Palette() {
     }
   }, [open]);
   useEffect(() => {
-    listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+    listRef.current?.querySelector(`[data-index="${clampedActive}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [clampedActive]);
 
   const choose = async (item: Item | undefined) => {
     if (!item) return;
+    setFooterError(null);
     if (item.kind === "action") {
       useBridge.getState().openSettings();
     } else if (item.kind === "runbook") {
@@ -119,8 +125,19 @@ export function Palette() {
       } catch (e) {
         setFooterError(errorText(e, "Couldn't open that runbook."));
       }
-    } else if (item.kind === "command") await openCommand(queryClient, item.entry.id);
-    else if (item.entry.commandId) await openCommand(queryClient, item.entry.commandId, item.entry.argv);
+    } else if (item.kind === "command") {
+      try {
+        await openCommand(queryClient, item.entry.id);
+      } catch (e) {
+        setFooterError(errorText(e, "Couldn't open that command."));
+      }
+    } else if (item.entry.commandId) {
+      try {
+        await openCommand(queryClient, item.entry.commandId, item.entry.argv);
+      } catch (e) {
+        setFooterError(errorText(e, "Couldn't open that command."));
+      }
+    }
   };
 
   const importFile = async () => {
@@ -150,7 +167,7 @@ export function Palette() {
       if (mode === "runbooks") void importFile();
     } else if (e.key === "Enter" && e.altKey) {
       e.preventDefault();
-      if (mode === "history") capture(items[active]);
+      if (mode === "history") capture(items[clampedActive]);
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((a) => Math.max(0, Math.min(a + 1, items.length - 1)));
@@ -159,7 +176,7 @@ export function Palette() {
       setActive((a) => Math.max(a - 1, 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      void choose(items[active]);
+      void choose(items[clampedActive]);
     } else if (e.key === "Tab" && !e.shiftKey) {
       e.preventDefault();
       setMode(nextMode);
@@ -201,6 +218,7 @@ export function Palette() {
               <MagnifyingGlass size={16} className="text-faint" />
             )}
             <input
+              ref={inputRef}
               autoFocus
               onKeyDown={onKeyDown}
               value={query}
@@ -209,7 +227,7 @@ export function Palette() {
               aria-label={mode === "history" ? "Search history" : mode === "runbooks" ? "Search runbooks" : "Search commands"}
               aria-controls="palette-results"
               aria-keyshortcuts={mode === "history" ? "Alt+Enter" : mode === "runbooks" ? `${aria}+O` : undefined}
-              aria-activedescendant={items.length ? `palette-item-${active}` : undefined}
+              aria-activedescendant={items.length ? `palette-item-${clampedActive}` : undefined}
               className="h-12 flex-1 bg-transparent text-[14px] text-fg outline-none placeholder:text-faint"
             />
             <div role="tablist" aria-label="Search in" className="flex rounded-ctl border border-line p-0.5 text-[12px]">
@@ -219,7 +237,10 @@ export function Palette() {
                   role="tab"
                   type="button"
                   aria-selected={mode === m}
-                  onClick={() => setMode(m)}
+                  onClick={() => {
+                    setMode(m);
+                    inputRef.current?.focus();
+                  }}
                   className={`rounded-ctl px-2 py-0.5 capitalize ${mode === m ? "bg-bg text-fg" : "text-faint hover:text-muted"}`}
                 >
                   {m}
@@ -229,9 +250,9 @@ export function Palette() {
           </div>
           <div className="px-4 pt-3 pb-1 text-[12px] text-faint">{heading}</div>
           <ul id="palette-results" ref={listRef} role="listbox" aria-label={heading} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-            {items.length === 0 && <li className="px-2 py-6 text-center text-muted">{empty}</li>}
+            {items.length === 0 && <li role="presentation" className="px-2 py-6 text-center text-muted">{empty}</li>}
             {items.map((item, i) => {
-              const selected = i === active;
+              const selected = i === clampedActive;
               const key =
                 item.kind === "action"
                   ? `action-${item.id}`
@@ -276,6 +297,8 @@ export function Palette() {
                     <>
                       <span className="min-w-0 flex-1 truncate text-fg">{item.entry.summary}</span>
                       {item.entry.status === "preview" && <span className="text-[12px] text-warn">Preview</span>}
+                      {item.entry.status === "experimental" && <span className="text-[12px] text-warn">Experimental</span>}
+                      {item.entry.status === "deprecated" && <span className="text-[12px] text-warn">Deprecated</span>}
                       <RiskTag risk={item.entry.risk} />
                       <span className="shrink-0 font-mono text-[12px] text-faint">{item.entry.id}</span>
                     </>
@@ -335,7 +358,7 @@ export function Palette() {
                           return (
                             <div key={s.cli} className="flex items-center gap-2">
                               <span className="w-16 shrink-0 font-mono text-fg">{s.cli}</span>
-                              <code className="min-w-0 flex-1 rounded-ctl bg-sunken px-2 py-1 font-mono text-fg">{cmd}</code>
+                              <code className="min-w-0 flex-1 overflow-x-auto rounded-ctl bg-sunken px-2 py-1 font-mono text-fg">{cmd}</code>
                               <CopyButton text={cmd} />
                             </div>
                           );
@@ -361,12 +384,12 @@ export function Palette() {
                 {skipped.length > 0 && (
                   <span title={skipped.slice(0, 20).join("\n")}>{skipped.length === 1 ? "1 file skipped" : `${skipped.length} files skipped`}</span>
                 )}
-                {footerError && (
-                  <span role="alert" className="min-w-0 truncate text-danger">
-                    {footerError}
-                  </span>
-                )}
               </>
+            )}
+            {footerError && (
+              <span role="alert" className="min-w-0 truncate text-danger">
+                {footerError}
+              </span>
             )}
             <span className="ml-auto shrink-0">Tab switches to {nextMode(mode)}</span>
           </footer>

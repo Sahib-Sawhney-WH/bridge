@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretDown, Check, CloudSlash } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
 import type { KubeState } from "../../lib/schema";
+import { useBridge } from "../../lib/store";
 import { popoverClass, segmentClass } from "./styles";
 
 /** Top-bar Kubernetes context switcher. Shown only when kubectl is installed (`state !== "missing"`). */
@@ -17,6 +18,8 @@ export function KubeSegment({ kube }: { kube: KubeState }) {
     queryFn: ipc.listKubeContexts,
     enabled: open && kube.state !== "missing",
   });
+
+  useEffect(() => (open ? useBridge.getState().acquireModal() : undefined), [open]);
 
   if (kube.state === "missing") return null;
 
@@ -37,7 +40,13 @@ export function KubeSegment({ kube }: { kube: KubeState }) {
   };
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) setError(null);
+      }}
+    >
       <Popover.Trigger aria-label={`Kubernetes: ${label}`} className={segmentClass}>
         {kube.state === "active" ? (
           <>
@@ -59,7 +68,7 @@ export function KubeSegment({ kube }: { kube: KubeState }) {
             <p className="px-2.5 pt-2 pb-1 text-[12px] text-faint">Kubernetes contexts</p>
             {contexts.isLoading && <div className="mx-2.5 my-2 h-4 w-40 rounded-ctl bg-sunken" />}
             {contexts.isError && (
-              <p className="px-2.5 py-1.5 text-[12px] text-danger">Couldn't load Kubernetes contexts: {String(contexts.error)}</p>
+              <p role="alert" className="px-2.5 py-1.5 text-[12px] text-danger">Couldn't load Kubernetes contexts: {String(contexts.error)}</p>
             )}
             {(contexts.data ?? []).length === 0 && !contexts.isLoading && !contexts.isError && (
               <p className="px-2.5 py-1.5 text-[12px] text-muted">
@@ -81,7 +90,7 @@ export function KubeSegment({ kube }: { kube: KubeState }) {
                 )}
               </button>
             ))}
-            {error && <p className="px-2.5 py-1 text-[12px] text-danger">{error}</p>}
+            {error && <p role="alert" className="px-2.5 py-1 text-[12px] text-danger">{error}</p>}
           </div>
         </Popover.Content>
       </Popover.Portal>

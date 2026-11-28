@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::adapter::DumpResult;
-use super::risk::risk_for_verb;
+use super::risk::risk_for_path;
 use super::schema::{Cli, CommandSchema, GeneratedFrom, ParamSchema, ParamType, Source, Status};
 use crate::error::AppResult;
 use crate::redact::is_secret_flag;
@@ -54,9 +54,9 @@ static SUBCMD_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\s{2,
 // Cobra standard: `  -e, --environment string   help` or `      --debug   help`
 static COBRA_FLAG_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^\s{2,}(?:(-[A-Za-z0-9]),\s+)?(--[A-Za-z0-9][A-Za-z0-9_-]*)(?:\s+([A-Za-z0-9_<>\[\]|.-]+))?\s{2,}(.+)$").ok());
-// kubectl Options style: `    -A, --all-namespaces=false:` or `    --namespace='':`
+// kubectl Options style: `    -A, --all-namespaces=false:` or `    --address='127.0.0.1:8001':`
 static KUBECTL_OPT_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"^\s{2,}(?:(-[A-Za-z0-9]),\s+)?(--[A-Za-z0-9][A-Za-z0-9_-]*)=([^:]*):\s*$").ok());
+    LazyLock::new(|| Regex::new(r"^\s{2,}(?:(-[A-Za-z0-9]),\s+)?(--[A-Za-z0-9][A-Za-z0-9_-]*)=(.*):\s*$").ok());
 // func Options style: `  --slot [-s]                Deployment slot name`
 static FUNC_FLAG_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^\s{2,}(--[A-Za-z0-9][A-Za-z0-9_-]*)(?:\s+\[(-[A-Za-z0-9]+)\])?\s{2,}(.+)$").ok());
@@ -74,7 +74,7 @@ fn cobra_type(flag: &str, type_hint: Option<&str>) -> ParamType {
         if lower == "bool" || lower == "false" || lower == "true" {
             return ParamType::Bool;
         }
-        if matches!(lower.as_str(), "int" | "int32" | "int64" | "uint" | "uint32" | "0") {
+        if matches!(lower.as_str(), "int" | "int32" | "int64" | "uint" | "uint32" | "uint64") || lower.parse::<i64>().is_ok() {
             return ParamType::Int;
         }
         if lower.contains("array") || lower.contains("slice") || lower == "strings" || lower == "[]" {
@@ -123,6 +123,7 @@ fn parse_cobra(text: &str) -> HelpPage {
     let mut section = Section::None;
     let mut subcommands = Vec::new();
     let mut flags: Vec<HelpFlag> = Vec::new();
+    let mut skipping_flag = false;
 
     for raw_line in text.lines() {
         let line = raw_line.trim_end();
@@ -131,12 +132,13 @@ fn parse_cobra(text: &str) -> HelpPage {
         }
         if !line.starts_with(' ') && line.ends_with(':') {
             let header = line.trim_end_matches(':');
+            skipping_flag = false;
             section = if header.contains("Commands") {
                 Section::Subcommands
-            } else if header == "Flags" || header == "Options" {
-                Section::Flags(None)
-            } else if header.ends_with("Flags") {
+            } else if header == "Global Flags" {
                 Section::Flags(Some("Global".into()))
+            } else if header == "Flags" || header == "Options" || header.ends_with("Flags") {
+                Section::Flags(None)
             } else {
                 Section::None
             };
@@ -152,8 +154,10 @@ fn parse_cobra(text: &str) -> HelpPage {
                 if let Some(c) = kopt_re.captures(line) {
                     let name = c[2].to_string();
                     if name == "--help" {
+                        skipping_flag = true;
                         continue;
                     }
+                    skipping_flag = false;
                     let aliases = c.get(1).map(|m| m.as_str().to_string()).into_iter().collect();
                     let raw_def = c[3].trim();
                     let kind = cobra_type(&name, Some(raw_def));
@@ -161,20 +165,24 @@ fn parse_cobra(text: &str) -> HelpPage {
                 } else if let Some(c) = flag_re.captures(line) {
                     let name = c[2].to_string();
                     if name == "--help" {
+                        skipping_flag = true;
                         continue;
                     }
+                    skipping_flag = false;
                     let aliases = c.get(1).map(|m| m.as_str().to_string()).into_iter().collect();
                     let kind = cobra_type(&name, c.get(3).map(|m| m.as_str()));
                     let help = c[4].trim().to_string();
                     let required = help.contains("(required)") || help.contains("[Required]");
                     flags.push(HelpFlag { name, aliases, kind, required, help, group: group.clone() });
-                } else if let (Some(c), Some(last)) = (cont_re.captures(line), flags.last_mut()) {
-                    let extra = c[1].trim();
-                    if !extra.starts_with('-') {
-                        if !last.help.is_empty() {
-                            last.help.push(' ');
+                } else if !skipping_flag {
+                    if let (Some(c), Some(last)) = (cont_re.captures(line), flags.last_mut()) {
+                        let extra = c[1].trim();
+                        if !extra.starts_with('-') {
+                            if !last.help.is_empty() {
+                                last.help.push(' ');
+                            }
+                            last.help.push_str(extra);
                         }
-                        last.help.push_str(extra);
                     }
                 }
             }
@@ -196,6 +204,7 @@ fn parse_func(text: &str) -> HelpPage {
     let mut section = Section::None;
     let mut subcommands = Vec::new();
     let mut flags: Vec<HelpFlag> = Vec::new();
+    let mut skipping_flag = false;
 
     for raw_line in text.lines() {
         let line = raw_line.trim_end();
@@ -204,6 +213,7 @@ fn parse_func(text: &str) -> HelpPage {
         }
         if !line.starts_with(' ') && line.ends_with(':') {
             let header = line.trim_end_matches(':');
+            skipping_flag = false;
             section = match header {
                 "Contexts" | "Actions" => Section::Subcommands,
                 "Options" | "Arguments" => Section::Flags,
@@ -221,19 +231,23 @@ fn parse_func(text: &str) -> HelpPage {
                 if let Some(c) = flag_re.captures(line) {
                     let name = c[1].to_string();
                     if name == "--help" {
+                        skipping_flag = true;
                         continue;
                     }
+                    skipping_flag = false;
                     let aliases = c.get(2).map(|m| m.as_str().to_string()).into_iter().collect();
                     let help = c[3].trim().to_string();
                     let kind = func_type(&name, &help);
                     flags.push(HelpFlag { name, aliases, kind, required: false, help, group: None });
-                } else if let (Some(c), Some(last)) = (cont_re.captures(line), flags.last_mut()) {
-                    let extra = c[1].trim();
-                    if !extra.starts_with('-') {
-                        if !last.help.is_empty() {
-                            last.help.push(' ');
+                } else if !skipping_flag {
+                    if let (Some(c), Some(last)) = (cont_re.captures(line), flags.last_mut()) {
+                        let extra = c[1].trim();
+                        if !extra.starts_with('-') {
+                            if !last.help.is_empty() {
+                                last.help.push(' ');
+                            }
+                            last.help.push_str(extra);
                         }
-                        last.help.push_str(extra);
                     }
                 }
             }
@@ -244,7 +258,6 @@ fn parse_func(text: &str) -> HelpPage {
 }
 
 fn to_schema(spec: &HelpSpec, path: &[String], summary: &str, flags: Vec<HelpFlag>, version: &str) -> CommandSchema {
-    let verb = path.last().map(String::as_str).unwrap_or("");
     let params: Vec<ParamSchema> = flags
         .into_iter()
         .map(|f| {
@@ -273,7 +286,7 @@ fn to_schema(spec: &HelpSpec, path: &[String], summary: &str, flags: Vec<HelpFla
         summary: if summary.trim().is_empty() { path.join(" ") } else { summary.trim().to_string() },
         description: None,
         examples: vec![],
-        risk: risk_for_verb(verb),
+        risk: risk_for_path(spec.cli, path),
         status: Some(Status::Ga),
         supports_json_output,
         result_fields: vec![],
@@ -399,5 +412,29 @@ mod tests {
         assert_eq!(r.commands[0].params.len(), 1);
         assert_eq!(r.skipped.len(), 1);
         assert!(r.skipped[0].starts_with("azd broken"));
+    }
+
+    #[test]
+    fn kubectl_options_handle_colons_negative_ints_and_skip_help_continuations() {
+        let text = concat!(
+            "Options:\n",
+            "    --address='127.0.0.1:8001':\n",
+            "        The IP address on which to serve.\n",
+            "    --grace-period=-1:\n",
+            "        Period of time in seconds.\n",
+            "    -h, --help=false:\n",
+            "        Help for this command.\n",
+            "    --tail=500:\n",
+            "        Lines of recent log file to display.\n",
+        );
+        let page = parse_page(HelpDialect::Cobra, text);
+        assert_eq!(page.flags.len(), 3);
+        assert_eq!(page.flags[0].name, "--address");
+        assert_eq!(page.flags[0].kind, ParamType::String);
+        assert_eq!(page.flags[1].name, "--grace-period");
+        assert_eq!(page.flags[1].kind, ParamType::Int);
+        assert!(!page.flags[1].help.contains("Help for this command"), "{}", page.flags[1].help);
+        assert_eq!(page.flags[2].name, "--tail");
+        assert_eq!(page.flags[2].kind, ParamType::Int);
     }
 }

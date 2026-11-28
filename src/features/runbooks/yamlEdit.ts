@@ -327,6 +327,12 @@ export function addJsonOutput(text: string, step: number): string {
       seq.items.push(quoted("--json"));
       return;
     }
+    const eqAt = argv.findIndex((a) => a.startsWith("-o=") || a.startsWith("--output="));
+    if (eqAt >= 0) {
+      const prefix = argv[eqAt]!.startsWith("--output=") ? "--output=json" : "-o=json";
+      seq.items[eqAt] = quoted(prefix);
+      return;
+    }
     const at = argv.findIndex((a) => a === "-o" || a === "--output");
     if (at >= 0 && at + 1 < argv.length) seq.items[at + 1] = quoted("json");
     else if (at >= 0) seq.items.push(quoted("json"));

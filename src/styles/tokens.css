@@ -43,7 +43,7 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #f7f7f8;
-  --bg-sunken: #ffffff;
+  --bg-sunken: #f0f1f4;
   --bg-raised: #ffffff;
   --chrome: #eeeff1;
   --border: #e3e5e8;

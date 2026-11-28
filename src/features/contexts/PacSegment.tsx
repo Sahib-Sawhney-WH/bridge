@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretDown, Check, CloudSlash, Warning } from "@phosphor-icons/react";
@@ -15,8 +15,12 @@ export function PacSegment({ pac }: { pac: PacState }) {
   const [env, setEnv] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const running = useBridge((s) => s.run?.status === "running");
   const missingProfile = useBridge((s) => s.pacProfileMissing);
   const profiles = useQuery({ queryKey: ["pacProfiles"], queryFn: ipc.listPacProfiles, enabled: open && pac.state !== "missing" });
+
+  useEffect(() => (open ? useBridge.getState().acquireModal() : undefined), [open]);
+
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["context"] });
     void queryClient.invalidateQueries({ queryKey: ["pacProfiles"] });
@@ -35,6 +39,7 @@ export function PacSegment({ pac }: { pac: PacState }) {
     }
   };
   const signIn = (argv: string[]) => {
+    if (running) return;
     setOpen(false);
     void runInTerminal(argv, argv.join(" "), { afterExit: refresh });
   };
@@ -46,7 +51,13 @@ export function PacSegment({ pac }: { pac: PacState }) {
     (pac.state === "signedIn" ? pac.environmentName ?? "No environment" : pac.state === "signedOut" ? "Signed out" : "Power Platform CLI not found");
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) setError(null);
+      }}
+    >
       <Popover.Trigger aria-label={`Power Platform: ${label}`} className={segmentClass}>
         {missing ? (
           <>
@@ -83,7 +94,7 @@ export function PacSegment({ pac }: { pac: PacState }) {
                 {missing && <p className="px-2.5 pt-2 text-[12px] text-warn">{missing}. Choose another profile below.</p>}
                 <p className="px-2.5 pt-2 pb-1 text-[12px] text-faint">Profiles</p>
                 {profiles.isError && (
-                  <p className="px-2.5 py-1.5 text-[12px] text-danger">Couldn't load your profiles: {String(profiles.error)}</p>
+                  <p role="alert" className="px-2.5 py-1.5 text-[12px] text-danger">Couldn't load your profiles: {String(profiles.error)}</p>
                 )}
                 {(profiles.data ?? []).length === 0 && !profiles.isLoading && !profiles.isError && (
                   <p className="px-2.5 py-1.5 text-muted">No profiles yet. Sign in to create one.</p>
@@ -120,12 +131,24 @@ export function PacSegment({ pac }: { pac: PacState }) {
                   />
                 </label>
               )}
-              {error && <p className="px-3 pb-2 text-[12px] text-danger">{error}</p>}
+              {error && <p role="alert" className="px-3 pb-2 text-[12px] text-danger">{error}</p>}
               <div className="flex gap-2 border-t border-line p-3">
-                <button type="button" onClick={() => signIn(["pac", "auth", "create"])} className="rounded-ctl bg-accent px-2.5 py-1 font-medium text-on-accent">
+                <button
+                  type="button"
+                  disabled={running}
+                  title={running ? "Wait for the current run to finish" : undefined}
+                  onClick={() => signIn(["pac", "auth", "create"])}
+                  className="rounded-ctl bg-accent px-2.5 py-1 font-medium text-on-accent disabled:cursor-not-allowed disabled:opacity-45"
+                >
                   Sign in
                 </button>
-                <button type="button" onClick={() => signIn(["pac", "auth", "create", "--deviceCode"])} className="rounded-ctl border border-line-strong px-2.5 py-1 text-muted hover:text-fg">
+                <button
+                  type="button"
+                  disabled={running}
+                  title={running ? "Wait for the current run to finish" : undefined}
+                  onClick={() => signIn(["pac", "auth", "create", "--deviceCode"])}
+                  className="rounded-ctl border border-line-strong px-2.5 py-1 text-muted hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+                >
                   Sign in with a device code
                 </button>
               </div>

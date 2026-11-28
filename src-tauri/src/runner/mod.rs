@@ -4,14 +4,15 @@ mod utf8;
 
 use std::collections::HashMap;
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use pty::size;
 use pty::{pty_err, PtyHandle};
 
 use crate::catalog::adapter::Launcher;
-use crate::error::{poisoned, AppResult};
+use crate::error::{poisoned, AppError, AppResult};
 
 type Runs = Arc<Mutex<HashMap<String, PtyHandle>>>;
 
@@ -29,6 +30,7 @@ fn safe_pgid(pid: Option<u32>) -> Option<i32> {
 pub struct Runner {
     runs: Runs,
     shell: Arc<Mutex<Option<PtyHandle>>>,
+    next_gen: AtomicU64,
 }
 
 impl Runner {
@@ -45,20 +47,43 @@ impl Runner {
         cols: u16,
         rows: u16,
         on_data: impl FnMut(String) + Send + 'static,
-        on_exit: impl FnOnce(Option<i32>) + Send + 'static,
+        on_exit: impl FnOnce(Option<i32>, u64) + Send + 'static,
     ) -> AppResult<()> {
+        if self.runs.lock().map_err(poisoned)?.contains_key(run_id) {
+            return Err(AppError::Invalid("That run is already active.".into()));
+        }
+        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let runs = Arc::clone(&self.runs);
         let id = run_id.to_string();
+        let started = Instant::now();
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
-        let handle = pty::spawn(launcher, args, size(cols, rows), on_data, move |code| {
+        let handle = pty::spawn(gen, launcher, args, size(cols, rows), on_data, move |code, reader_handle| {
+            // Capture duration right when the child exits, before any ConPTY flush wait.
+            let duration_ms = started.elapsed().as_millis() as u64;
             // Wait until the handle is registered, so a fast exit can't leak it.
             let _ = ready_rx.recv();
+            // Clear the reaped Unix pid immediately so cancel can never signal a recycled PID.
+            #[cfg(unix)]
+            if let Ok(mut r) = runs.lock() {
+                if let Some(h) = r.get_mut(&id).filter(|h| h.gen == gen) {
+                    h.pid = None;
+                }
+            }
             // ConPTY flushes trailing output shortly after exit; dropping the handle ends the reader.
+            #[cfg(windows)]
             std::thread::sleep(Duration::from_millis(150));
             // Take the handle out under the lock, but close the terminal after releasing it.
-            let handle = runs.lock().ok().and_then(|mut r| r.remove(&id));
+            let handle = runs.lock().ok().and_then(|mut r| {
+                if r.get(&id).is_some_and(|h| h.gen == gen) {
+                    r.remove(&id)
+                } else {
+                    None
+                }
+            });
             drop(handle);
-            on_exit(code);
+            // Wait for the reader to emit any remaining buffered bytes before signaling exit.
+            let _ = reader_handle.join();
+            on_exit(code, duration_ms);
         })?;
         self.runs.lock().map_err(poisoned)?.insert(run_id.to_string(), handle);
         let _ = ready_tx.send(());
@@ -66,8 +91,9 @@ impl Runner {
     }
 
     pub fn write(&self, run_id: &str, data: &str) -> AppResult<()> {
-        if let Some(h) = self.runs.lock().map_err(poisoned)?.get_mut(run_id) {
-            h.writer.write_all(data.as_bytes())?;
+        let writer = self.runs.lock().map_err(poisoned)?.get(run_id).map(|h| Arc::clone(&h.writer));
+        if let Some(w) = writer {
+            w.lock().map_err(poisoned)?.write_all(data.as_bytes())?;
         }
         Ok(())
     }
@@ -87,12 +113,17 @@ impl Runner {
 
     /// SIGINT on Unix (Ctrl+C on Windows) first; if the process is still alive after 3 seconds, kill it.
     pub fn cancel(&self, run_id: &str) -> AppResult<()> {
+        let target_gen = self.runs.lock().map_err(poisoned)?.get(run_id).map(|h| h.gen);
+        let Some(expected_gen) = target_gen else {
+            return Ok(());
+        };
+
         #[cfg(windows)]
         self.write(run_id, "\u{3}")?;
 
         #[cfg(unix)]
         {
-            let pid = self.runs.lock().map_err(poisoned)?.get(run_id).and_then(|h| h.pid);
+            let pid = self.runs.lock().map_err(poisoned)?.get(run_id).filter(|h| h.gen == expected_gen).and_then(|h| h.pid);
             if let Some(pgid) = safe_pgid(pid) {
                 // SAFETY: `safe_pgid` guarantees `pgid > 1`, so `-pgid` only targets the child's
                 // process group (spawned as session leader in its own PTY), never 0 or -1.
@@ -111,7 +142,13 @@ impl Runner {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(3));
             if let Ok(mut r) = runs.lock() {
-                if let Some(h) = r.get_mut(&id) {
+                if let Some(h) = r.get_mut(&id).filter(|h| h.gen == expected_gen) {
+                    #[cfg(unix)]
+                    if let Some(pgid) = safe_pgid(h.pid) {
+                        unsafe {
+                            libc::kill(-pgid, libc::SIGKILL);
+                        }
+                    }
                     let _ = h.killer.kill();
                 }
             }
@@ -134,11 +171,19 @@ impl Runner {
         if guard.is_some() {
             return Ok(());
         }
+        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let shell = Arc::clone(&self.shell);
-        let handle = pty::spawn(&launcher, &[], size(cols, rows), on_data, move |_| {
+        let handle = pty::spawn(gen, &launcher, &[], size(cols, rows), on_data, move |_, reader_handle| {
             // Blocks until start_shell has stored the handle (it holds the lock while spawning).
-            let handle = shell.lock().ok().and_then(|mut s| s.take());
+            let handle = shell.lock().ok().and_then(|mut s| {
+                if s.as_ref().is_some_and(|h| h.gen == gen) {
+                    s.take()
+                } else {
+                    None
+                }
+            });
             drop(handle);
+            let _ = reader_handle.join();
             on_exit();
         })?;
         *guard = Some(handle);
@@ -157,8 +202,9 @@ impl Runner {
     }
 
     pub fn shell_write(&self, data: &str) -> AppResult<()> {
-        if let Some(h) = self.shell.lock().map_err(poisoned)?.as_mut() {
-            h.writer.write_all(data.as_bytes())?;
+        let writer = self.shell.lock().map_err(poisoned)?.as_ref().map(|h| Arc::clone(&h.writer));
+        if let Some(w) = writer {
+            w.lock().map_err(poisoned)?.write_all(data.as_bytes())?;
         }
         Ok(())
     }
@@ -268,7 +314,7 @@ mod tests {
         let (out_tx, out_rx) = channel();
         let (exit_tx, exit_rx) = channel();
         runner
-            .start_run("r1", &launcher, &args, 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); })
+            .start_run("r1", &launcher, &args, 80, 24, move |d| { let _ = out_tx.send(d); }, move |c, _| { let _ = exit_tx.send(c); })
             .unwrap();
         let reply = |s: &str| runner.write("r1", s).unwrap();
         let (all, code) = pump(&out_rx, &exit_rx, &reply, &|_| false, Duration::from_secs(10));
@@ -284,7 +330,7 @@ mod tests {
         let (out_tx, out_rx) = channel();
         let (exit_tx, exit_rx) = channel();
         runner
-            .start_run("r2", &launcher, &args, 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); })
+            .start_run("r2", &launcher, &args, 80, 24, move |d| { let _ = out_tx.send(d); }, move |c, _| { let _ = exit_tx.send(c); })
             .unwrap();
         let reply = |s: &str| runner.write("r2", s).unwrap();
         let (all, exited) = pump(&out_rx, &exit_rx, &reply, &|o| o.contains(marker), Duration::from_secs(10));
@@ -344,7 +390,7 @@ mod tests {
         let (out_tx, out_rx) = channel();
         let (exit_tx, exit_rx) = channel();
         runner
-            .start_run("r3", &launcher, &args, 80, 24, move |d| { let _ = out_tx.send(d); }, move |c| { let _ = exit_tx.send(c); })
+            .start_run("r3", &launcher, &args, 80, 24, move |d| { let _ = out_tx.send(d); }, move |c, _| { let _ = exit_tx.send(c); })
             .unwrap();
         assert!(runner.is_running());
         let reply = |s: &str| runner.write("r3", s).unwrap();

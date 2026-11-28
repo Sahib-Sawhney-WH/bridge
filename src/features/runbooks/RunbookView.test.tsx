@@ -265,7 +265,7 @@ test("a repeat confirm shows Run again to confirm on the matching step", async (
 test("the repeat label clears when its 5 seconds are up", async () => {
   await mount(COMMENTED);
   const argv = ["az", "keyvault", "secret", "list-versions", "--vault-name", "kv-contoso-prod", "--name", "app-key"];
-  act(() => useBridge.getState().setConfirm({ kind: "repeat", argv, until: Date.now() + 50 }));
+  act(() => useBridge.getState().setConfirm({ kind: "repeat", argv, until: Date.now() + 50, contextId: null }));
   expect(runButtons()[1]).toHaveTextContent("Run again to confirm");
   await waitFor(() => expect(runButtons()[1]).toHaveTextContent(/^Run$/));
   expect(useBridge.getState().confirm).toBeNull();

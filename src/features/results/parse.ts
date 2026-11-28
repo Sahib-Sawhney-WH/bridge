@@ -83,9 +83,22 @@ export function isPlainObject(v: unknown): v is JsonObject {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Rows for the table: an array of objects, or one object as a single row. Anything else gets no table. */
+/**
+ * Rows for the table: an array of objects, a Kubernetes `*List` envelope (`{ kind: "*List", items: [...] }`),
+ * or one object as a single row. Anything else gets no table.
+ */
 export function toObjects(value: unknown): JsonObject[] | null {
-  if (isPlainObject(value)) return [value];
+  if (isPlainObject(value)) {
+    if (
+      typeof value.kind === "string" &&
+      value.kind.endsWith("List") &&
+      Array.isArray(value.items) &&
+      value.items.every(isPlainObject)
+    ) {
+      return value.items;
+    }
+    return [value];
+  }
   if (Array.isArray(value) && value.every(isPlainObject)) return value;
   return null;
 }

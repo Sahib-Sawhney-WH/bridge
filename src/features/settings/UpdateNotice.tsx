@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowCircleUp } from "@phosphor-icons/react";
@@ -16,9 +16,12 @@ export function UpdateNotice() {
   const running = useBridge((s) => s.run?.status === "running");
   // Between Run all steps no single run is active, but a restart would still cut the runbook short.
   const runAllActive = useRunbook((s) => s.runAllState !== null && s.runAllState.message === null);
+  const [open, setOpen] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busy = running || runAllActive;
+
+  useEffect(() => (open ? useBridge.getState().acquireModal() : undefined), [open]);
 
   if (!update.data) return null;
   const { version, notes } = update.data;
@@ -39,7 +42,13 @@ export function UpdateNotice() {
   };
 
   return (
-    <Popover.Root onOpenChange={() => setError(null)}>
+    <Popover.Root
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        setError(null);
+      }}
+    >
       <Popover.Trigger className="flex h-7 items-center gap-1.5 rounded-ctl px-2 text-[12px] text-accent-fg hover:bg-raised data-[state=open]:bg-raised">
         <ArrowCircleUp size={14} weight="regular" aria-hidden />
         Update available: {version}

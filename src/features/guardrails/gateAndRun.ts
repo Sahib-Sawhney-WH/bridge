@@ -52,9 +52,18 @@ export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
   const display = formatForDisplay(built);
   const same = (a: string[]) => a.length === built.argv.length && a.every((x, i) => x === built.argv[i]);
   const live = useBridge.getState().confirm;
+  const activeContextId = useBridge.getState().activeContext?.id ?? null;
   const go = (confirmation?: string) => start(built.argv, display, commandId, afterExit, runbook, source, onStart, confirmation);
   // Run-all (armConfirm false) always asks the gate and never touches confirm.
-  if (armConfirm && !covered && live?.kind === "repeat" && same(live.argv) && Date.now() < live.until) {
+  // A repeat confirm is only valid in the exact context where it was armed.
+  if (
+    armConfirm &&
+    !covered &&
+    live?.kind === "repeat" &&
+    live.contextId === activeContextId &&
+    same(live.argv) &&
+    Date.now() < live.until
+  ) {
     useBridge.getState().setConfirm(null);
     return go();
   }
@@ -74,7 +83,15 @@ export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
     return go(gate.kind === "typeName" ? gate.expected : undefined);
   }
   if (gate.kind === "repeat") {
-    if (armConfirm) now.setConfirm({ kind: "repeat", argv: built.argv, until: Date.now() + REPEAT_MS, runbook });
+    if (armConfirm) {
+      now.setConfirm({
+        kind: "repeat",
+        argv: built.argv,
+        until: Date.now() + REPEAT_MS,
+        contextId: now.activeContext?.id ?? null,
+        runbook,
+      });
+    }
     return "repeat";
   }
   if (gate.kind === "typeName") {

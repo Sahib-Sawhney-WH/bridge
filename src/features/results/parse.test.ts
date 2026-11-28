@@ -72,3 +72,16 @@ test("toObjects accepts an object or an array of objects only", () => {
   expect(toObjects(null)).toBeNull();
   expect(toObjects(undefined)).toBeNull();
 });
+
+test("toObjects unwraps Kubernetes *List envelopes into their items", () => {
+  expect(
+    toObjects({
+      apiVersion: "v1",
+      kind: "PodList",
+      items: [{ metadata: { name: "web-1" } }, { metadata: { name: "web-2" } }],
+    }),
+  ).toEqual([{ metadata: { name: "web-1" } }, { metadata: { name: "web-2" } }]);
+  expect(toObjects({ kind: "PodList", items: [] })).toEqual([]);
+  // Non-List objects with an `items` array stay a single row.
+  expect(toObjects({ kind: "Order", items: [{ id: 1 }] })).toEqual([{ kind: "Order", items: [{ id: 1 }] }]);
+});

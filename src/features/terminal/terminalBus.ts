@@ -24,12 +24,12 @@ export const terminalBus = {
   /** Keystrokes go to the running command if there is one (prompts, device code), else to PowerShell. */
   input(data: string) {
     const run = useBridge.getState().run;
-    if (run?.status === "running") void ipc.runWrite(run.runId, data);
-    else void ipc.shellWrite(data);
+    if (run?.status === "running") void ipc.runWrite(run.runId, data).catch(() => {});
+    else void ipc.shellWrite(data).catch(() => {});
   },
   resized(cols: number, rows: number) {
-    void ipc.shellResize(cols, rows);
+    void ipc.shellResize(cols, rows).catch(() => {});
     const run = useBridge.getState().run;
-    if (run?.status === "running") void ipc.runResize(run.runId, cols, rows);
+    if (run?.status === "running") void ipc.runResize(run.runId, cols, rows).catch(() => {});
   },
 };

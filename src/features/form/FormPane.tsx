@@ -18,13 +18,14 @@ export function FormPane() {
   const runbookOpen = useRunbook((s) => s.open !== null);
   // An open runbook takes the pane; closing it (Esc) brings back the form as it was.
   if (runbookOpen) return <RunbookView />;
-  if (command) return <CommandForm />;
+  // Keying by command.id resets per-command UI state (secret reveal toggles, collapsible sections, Show more).
+  if (command) return <CommandForm key={command.id} />;
   const recent = recentCommands(history.data ?? [], index.data ?? [], 5);
   return (
     <section aria-label="Command form" className="flex h-full flex-col justify-center px-10">
       <h2 className="text-base font-semibold text-fg">What do you want to do?</h2>
       <p className="mt-1 max-w-[46ch] text-muted">
-        Search across Azure and Power Platform commands. Bridge builds the form and shows the exact command before it runs.
+        Search across Azure, Power Platform, Kubernetes, and developer CLI commands. Bridge builds the form and shows the exact command before it runs.
       </p>
       <button
         type="button"
@@ -43,7 +44,7 @@ export function FormPane() {
               <li key={e.id}>
                 <button
                   type="button"
-                  onClick={() => void openCommand(queryClient, e.id)}
+                  onClick={() => void openCommand(queryClient, e.id).catch(() => {})}
                   className="flex w-full items-baseline gap-3 rounded-ctl px-2 py-1.5 text-left hover:bg-raised"
                 >
                   <span className="min-w-0 flex-1 truncate text-fg">{e.summary}</span>

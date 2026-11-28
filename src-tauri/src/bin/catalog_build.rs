@@ -13,7 +13,13 @@ use bridge_lib::catalog::pac::PacAdapter;
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let out_dir = root.join("resources").join("catalog");
-    let overlays = overlay::load_dir(&root.join("..").join("catalog").join("overlays")).unwrap_or_default();
+    let overlays = match overlay::load_dir(&root.join("..").join("catalog").join("overlays")) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("Failed to load overlays: {e}");
+            std::process::exit(1);
+        }
+    };
     let adapters: Vec<Box<dyn CliAdapter>> = vec![
         Box::new(AzAdapter::new(root.join("scripts").join("az_dump_commands.py"))),
         Box::new(PacAdapter::new()),
@@ -32,18 +38,21 @@ fn main() {
         match result {
             Ok((version, mut dump)) => {
                 overlay::apply(&mut dump.commands, &overlays);
-                // Keep one snapshot per CLI in the bundle.
-                if let Ok(entries) = std::fs::read_dir(&out_dir) {
-                    for e in entries.flatten() {
-                        if e.file_name().to_string_lossy().starts_with(&format!("{name}-")) {
-                            let _ = std::fs::remove_file(e.path());
-                        }
-                    }
-                }
                 let count = dump.commands.len();
                 let file = CatalogFile { cli: a.cli(), version: version.clone(), generated_at: cache::now_ms(), commands: dump.commands, skipped: dump.skipped };
                 match cache::write(&out_dir, &file) {
-                    Ok(p) => println!("{name} {version}: {count} commands -> {}", p.display()),
+                    Ok(p) => {
+                        // Keep one snapshot per CLI in the bundle; only delete old snapshots after write succeeds.
+                        if let Ok(entries) = std::fs::read_dir(&out_dir) {
+                            for e in entries.flatten() {
+                                let ep = e.path();
+                                if ep != p && e.file_name().to_string_lossy().starts_with(&format!("{name}-")) {
+                                    let _ = std::fs::remove_file(ep);
+                                }
+                            }
+                        }
+                        println!("{name} {version}: {count} commands -> {}", p.display());
+                    }
                     Err(e) => {
                         eprintln!("{name}: write failed: {e}");
                         failed = true;

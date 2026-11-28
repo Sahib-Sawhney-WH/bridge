@@ -63,10 +63,10 @@ export function canShowTable(schema: CommandSchema): boolean {
   return tableArgs(schema) !== null;
 }
 
-/** True when argv asks the CLI for JSON output: `-o json` or `--output json`, or `--json` for pac. */
+/** True when argv asks the CLI for JSON output: `-o json` / `--output json` / `-o=json` / `--output=json`, or `--json` for pac. */
 export function requestsJson(argv: string[]): boolean {
   if (argv[0] === "pac" && argv.includes("--json")) return true;
-  return argv.some((a, i) => (a === "-o" || a === "--output") && argv[i + 1] === "json");
+  return argv.some((a, i) => ((a === "-o" || a === "--output") && argv[i + 1] === "json") || a === "-o=json" || a === "--output=json");
 }
 
 export function quotePowerShell(s: string): string {
@@ -77,14 +77,14 @@ export function quotePowerShell(s: string): string {
 export function displayTokens(built: BuiltCommand): { text: string; kind: ArgKind }[] {
   return built.argv.map((arg, i) => {
     const kind = built.kinds[i] ?? "value";
-    if (kind === "secret") return { text: SECRET_MASK, kind };
+    if (kind === "secret") return { text: arg.includes(SECRET_MASK) ? arg : SECRET_MASK, kind };
     return { text: kind === "value" ? quotePowerShell(arg) : arg, kind };
   });
 }
 
 export function formatForDisplay(built: BuiltCommand, secretText: string = SECRET_MASK): string {
   return displayTokens(built)
-    .map((t) => (t.kind === "secret" ? secretText : t.text))
+    .map((t) => (t.kind === "secret" ? t.text.replace(SECRET_MASK, secretText) : t.text))
     .join(" ");
 }
 
@@ -121,14 +121,28 @@ export function argvToValues(schema: CommandSchema, argv: string[]): FormValues 
   const values: FormValues = {};
   const rest = argv.slice(1 + schema.path.length);
   for (let i = 0; i < rest.length; i++) {
-    const p = paramFor(schema, rest[i]!);
+    const token = rest[i]!;
+    const eq = token.startsWith("-") ? token.indexOf("=") : -1;
+    if (eq > 0) {
+      const flag = token.slice(0, eq);
+      const val = token.slice(eq + 1);
+      const p = paramFor(schema, flag);
+      if (!p) continue;
+      if (p.type === "bool") {
+        values[p.name] = !["false", "0", "f"].includes(val.toLowerCase());
+      } else if (val !== "" && !REDACTED.has(val)) {
+        values[p.name] = val;
+      }
+      continue;
+    }
+    const p = paramFor(schema, token);
     if (!p) continue;
     if (p.type === "bool") {
       values[p.name] = true;
       continue;
     }
     const items: string[] = [];
-    while (i + 1 < rest.length && !paramFor(schema, rest[i + 1]!)) {
+    while (i + 1 < rest.length && !paramFor(schema, rest[i + 1]!.split("=")[0]!)) {
       items.push(rest[++i]!);
       if (p.type !== "list") break;
     }

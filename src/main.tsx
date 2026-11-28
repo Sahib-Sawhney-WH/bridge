@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
+import { SETTINGS_KEY } from "./features/settings/keys";
 import { ipc } from "./lib/ipc";
 import { applyTheme } from "./lib/theme";
 import "./styles/app.css";
@@ -18,6 +19,7 @@ async function boot() {
     ipc.getSettings().catch(() => null),
     new Promise<null>((r) => setTimeout(() => r(null), 300)),
   ]);
+  if (settings) queryClient.setQueryData(SETTINGS_KEY, settings);
   applyTheme(settings?.theme ?? "system");
   ReactDOM.createRoot(root).render(
     <React.StrictMode>

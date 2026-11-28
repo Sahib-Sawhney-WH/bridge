@@ -2,7 +2,7 @@ import { buildCommand, tableArgs, type FormValues } from "../../lib/argv";
 import { friendlyLabel } from "../../lib/labels";
 import type { CommandSchema, HistoryEntry, RunbookFile, RunbookVariable } from "../../lib/schema";
 import { validate } from "../../lib/validate";
-import { escapeLiteral, parts, variableNameFor } from "./placeholders";
+import { escapeLiteral, flagBase, parts, RESERVED, variableNameFor } from "./placeholders";
 
 export type Capture = { title: string; argv: string[]; variables: Record<string, RunbookVariable> };
 
@@ -18,11 +18,21 @@ function emptyFile(variables: Record<string, RunbookVariable>): RunbookFile {
   return { name: "", variables, steps: [] };
 }
 
-/** Adds a secret variable named after `flag` and returns its placeholder. */
+/** Adds a unique secret variable named after `flag` and returns its placeholder. */
 function secretPlaceholder(flag: string, variables: Record<string, RunbookVariable>, resolver?: string): string {
   const def: RunbookVariable = { label: friendlyLabel(flag), secret: true };
   if (resolver) def.resolver = resolver;
-  const name = variableNameFor(flag, emptyFile(variables), def);
+  // Allocate a distinct variable per secret occurrence within a single step capture so repeated
+  // flags (e.g. `kubectl create secret --from-literal *** --from-literal ***`) stay independent.
+  const base = flagBase(flag);
+  let name: string;
+  for (let n = 1; ; n++) {
+    const candidate = n === 1 ? base : `${base}_${n}`;
+    if (!RESERVED.includes(candidate) && !Object.hasOwn(variables, candidate)) {
+      name = candidate;
+      break;
+    }
+  }
   variables[name] = def;
   return `\${${name}}`;
 }
@@ -52,8 +62,9 @@ export function captureFromForm(command: CommandSchema, values: FormValues, asTa
   // Optional empty secrets stay out. The table switch's `-o json` or `--json` stays last, as in the form preview.
   const tail = asTable ? (tableArgs(command)?.length ?? 0) : 0;
   const missing: string[] = [];
+  const hasFlag = (name: string) => built.argv.some((el, idx) => built.kinds[idx] === "flag" && el === name);
   for (const p of command.params) {
-    if (!p.secret || !p.required || p.type === "bool" || built.argv.includes(p.name)) continue;
+    if (!p.secret || !p.required || p.type === "bool" || hasFlag(p.name)) continue;
     missing.push(p.name, secretPlaceholder(p.name, variables, p.resolver));
   }
   argv.splice(argv.length - tail, 0, ...missing);
@@ -65,24 +76,41 @@ const REDACTED = "***";
 export function captureFromHistory(entry: HistoryEntry, summary: string | null): Capture {
   const variables: Record<string, RunbookVariable> = {};
   const argv: string[] = [];
+  const isAzdEnvSet = entry.argv[0] === "azd" && entry.argv[1] === "env" && entry.argv[2] === "set";
   let flag = "";
+  let prevPositional = "";
   let inRun = false;
   for (const el of entry.argv) {
     if (el === REDACTED) {
       if (!inRun) {
-        argv.push(secretPlaceholder(flag || "secret", variables));
+        const hint = flag || (isAzdEnvSet && prevPositional ? prevPositional : "secret");
+        argv.push(secretPlaceholder(hint, variables));
         inRun = true;
       }
       continue;
     }
     inRun = false;
-    const eq = el.startsWith("-") ? el.indexOf("=") : -1;
-    if (eq > 0 && el.slice(eq + 1) === REDACTED) {
+    const eq = el.indexOf("=");
+    if (eq > 0 && el.slice(eq + 1) === REDACTED && (el.startsWith("-") || isAzdEnvSet)) {
       const name = el.slice(0, eq);
       argv.push(`${escapeLiteral(name)}=${secretPlaceholder(name, variables)}`);
+      flag = "";
+      prevPositional = "";
       continue;
     }
-    if (el.startsWith("-")) flag = el;
+    if (el.startsWith("-")) {
+      flag = el;
+      prevPositional = "";
+    } else {
+      // A non-flag token consumes the preceding flag (if any), so a later positional `***`
+      // won't inherit an unrelated flag name like `-e`.
+      if (flag) {
+        flag = "";
+        prevPositional = "";
+      } else {
+        prevPositional = el;
+      }
+    }
     argv.push(escapeLiteral(el));
   }
   return { title: titleFrom(summary, entry.commandId ?? entry.argv.slice(0, 3).join(" ")), argv, variables };

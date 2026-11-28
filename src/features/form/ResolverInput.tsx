@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowClockwise } from "@phosphor-icons/react";
 import type { ResolverOption } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
@@ -39,9 +39,16 @@ export function ResolverInput({ id, label, value, describedBy, invalid, required
   // search: opening the field must still list every option.
   const [typed, setTyped] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const listId = `${id}-options`;
   const popupId = `${id}-popup`;
   const errorId = `${id}-load-error`;
+
+  useEffect(() => {
+    if (open && active >= 0) {
+      listRef.current?.querySelector(`#${CSS.escape(`${id}-option-${active}`)}`)?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [open, active, id]);
 
   const options = state.status === "ready" ? (typed ? filterOptions(state.options, value) : state.options) : [];
   const showList = open && options.length > 0;
@@ -139,16 +146,18 @@ export function ResolverInput({ id, label, value, describedBy, invalid, required
             setOpen(true);
             setTyped(true);
             setActive(-1);
+            ensure();
           }}
           onKeyDown={onKeyDown}
           className={`${className} pr-9`}
         />
         <button
           type="button"
+          disabled={state.status === "loading"}
           onClick={refresh}
           aria-label={`Refresh ${label} list`}
           title={`Refresh ${label} list`}
-          className="absolute top-1/2 right-2 -translate-y-1/2 rounded-ctl text-faint hover:text-muted"
+          className="absolute top-1/2 right-2 -translate-y-1/2 rounded-ctl text-faint hover:text-muted disabled:cursor-not-allowed disabled:opacity-45"
         >
           <ArrowClockwise size={16} weight="regular" className={state.status === "loading" ? "motion-safe:animate-spin" : undefined} />
         </button>
@@ -162,10 +171,10 @@ export function ResolverInput({ id, label, value, describedBy, invalid, required
             {/* aria-hidden: the live region below says this; screen readers shouldn't hear it twice. */}
             {showEmpty && <p aria-hidden className="px-2.5 py-1.5 text-muted">Nothing found. Type a value.</p>}
             {showList && (
-              <ul id={listId} role="listbox">
+              <ul id={listId} ref={listRef} role="listbox">
                 {options.map((o, i) => (
                   <li
-                    key={o.value}
+                    key={`${o.value}\0${i}`}
                     id={`${id}-option-${i}`}
                     role="option"
                     aria-selected={i === active}

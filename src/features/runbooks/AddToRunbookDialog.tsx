@@ -17,14 +17,9 @@ type Added = { slug: string; name: string; step: number };
 export function AddToRunbookDialog() {
   const pending = useRunbook((s) => s.pending);
   const cancel = useRunbook((s) => s.cancelCapture);
-  const setModalOpen = useBridge((s) => s.setModalOpen);
   const open = pending !== null;
 
-  useEffect(() => {
-    if (!open) return;
-    setModalOpen(true);
-    return () => setModalOpen(false);
-  }, [open, setModalOpen]);
+  useEffect(() => (open ? useBridge.getState().acquireModal() : undefined), [open]);
 
   return (
     <Dialog.Root open={open} onOpenChange={(o) => !o && cancel()}>
@@ -80,7 +75,10 @@ function Body({ capture }: { capture: Capture }) {
           return addStep(text, planCapture(latest.runbook, capture));
         });
         const { saveError, open } = useRunbook.getState();
-        if (saveError) throw new Error(saveError);
+        if (saveError) {
+          clearSaveError();
+          throw new Error(saveError);
+        }
         // The edit is skipped when another runbook was opened meanwhile; only this one counts.
         if (open?.slug !== slug) throw new Error("The runbook was closed.");
         setAdded({ slug, name: open.runbook.name, step: open.runbook.steps.length });

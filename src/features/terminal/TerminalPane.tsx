@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import { events, ipc } from "../../lib/ipc";
 import { hasPrimaryMod, isMac } from "../../lib/platform";
 import { useBridge } from "../../lib/store";
@@ -20,6 +19,7 @@ export function TerminalPane() {
   useEffect(() => {
     const el = host.current;
     if (!el) return;
+    let disposed = false;
     const term = new Terminal({
       fontFamily: '"Geist Mono Variable", "Cascadia Mono", Consolas, monospace',
       fontSize: 13,
@@ -30,7 +30,6 @@ export function TerminalPane() {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon());
     term.open(el);
     fit.fit();
     terminalBus.attach(term);
@@ -41,31 +40,37 @@ export function TerminalPane() {
       if (isMac()) {
         // Cmd+C copies a selection (leaving Ctrl+C for SIGINT); Cmd+V pastes.
         if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === "c" && term.hasSelection()) {
-          void navigator.clipboard.writeText(term.getSelection());
+          void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
           return false;
         }
         if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === "v") {
-          void navigator.clipboard.readText().then((t) => terminalBus.input(t));
+          void navigator.clipboard.readText().then((t) => terminalBus.input(t), () => {});
           return false;
         }
       } else {
         if (e.ctrlKey && e.shiftKey && key === "c") {
-          if (term.hasSelection()) void navigator.clipboard.writeText(term.getSelection());
+          if (term.hasSelection()) void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
           return false;
         }
         if (e.ctrlKey && e.shiftKey && key === "v") {
-          void navigator.clipboard.readText().then((t) => terminalBus.input(t));
+          void navigator.clipboard.readText().then((t) => terminalBus.input(t), () => {});
           return false;
         }
       }
       // App-level shortcuts (Cmd/Ctrl+K, Enter, backtick, comma) are handled in App.
-      if (hasPrimaryMod(e) && !e.shiftKey && ["k", "Enter", "`", ","].includes(e.key)) return false;
+      if (hasPrimaryMod(e) && !e.shiftKey && (key === "k" || e.key === "Enter" || e.key === "`" || e.key === ",")) return false;
       return true;
     });
-    const startShell = () => void ipc.shellStart(term.cols, term.rows).catch((err) => term.write(`\r\n${String(err)}\r\n`));
     const restarter = createShellRestarter({
-      start: startShell,
-      write: (t) => term.write(t),
+      start: () => {
+        void ipc.shellStart(term.cols, term.rows).catch((err) => {
+          restarter.onStartFailed();
+          if (!disposed) term.write(`\r\n${String(err)}\r\n`);
+        });
+      },
+      write: (t) => {
+        if (!disposed) term.write(t);
+      },
       shellName: () => useBridge.getState().shellLabel,
     });
     const onData = term.onData((d) => {
@@ -75,33 +80,55 @@ export function TerminalPane() {
     });
 
     const ro = new ResizeObserver(() => {
+      if (disposed || el.clientWidth === 0 || el.clientHeight === 0) return;
       fit.fit();
       terminalBus.resized(term.cols, term.rows);
     });
     ro.observe(el);
 
+    const sub = (p: Promise<() => void>) =>
+      p.then(
+        (off) => {
+          if (disposed) off();
+          return off;
+        },
+        () => () => {},
+      );
     const subs = [
-      events.onShellOutput((p) => term.write(p.data)),
-      events.onRunOutput((p) => term.write(p.data)),
-      events.onShellExit(() => restarter.onExit()),
+      sub(events.onShellOutput((p) => { if (!disposed) term.write(p.data); })),
+      sub(events.onRunOutput((p) => { if (!disposed) term.write(p.data); })),
+      sub(events.onShellExit(() => { if (!disposed) restarter.onExit(); })),
       // The backend stops the shell right after these events; the restarter brings it back
       // without counting the expected exit as a crash.
-      events.onContextSwitched((c) => {
-        term.write(`\r\n\x1b[2mSwitched to ${c.name}. Restarting ${useBridge.getState().shellLabel}…\x1b[0m\r\n`);
-        restarter.expectExit();
-      }),
-      events.onShellRestarting(({ label }) => {
-        term.write(`\r\n\x1b[2mSwitching shell to ${label}…\x1b[0m\r\n`);
-        restarter.expectExit();
-      }),
-      // Recolour from the tokens when the theme flips (the new data-theme is already applied).
-      Promise.resolve(onThemeChange(() => { term.options.theme = xtermTheme(cssVar); })),
+      sub(
+        events.onContextSwitched((c) => {
+          if (disposed) return;
+          term.write(`\r\n\x1b[2mSwitched to ${c.name}. Restarting ${useBridge.getState().shellLabel}…\x1b[0m\r\n`);
+          restarter.expectExit();
+        }),
+      ),
+      sub(
+        events.onShellRestarting(({ label }) => {
+          if (disposed) return;
+          term.write(`\r\n\x1b[2mSwitching shell to ${label}…\x1b[0m\r\n`);
+          restarter.expectExit();
+        }),
+      ),
     ];
-    startShell();
+    // Recolour from the tokens when the theme flips (the new data-theme is already applied).
+    const offTheme = onThemeChange(() => {
+      if (!disposed) term.options.theme = xtermTheme(cssVar);
+    });
+    void ipc.shellStart(term.cols, term.rows).catch((err) => {
+      restarter.onStartFailed();
+      if (!disposed) term.write(`\r\n${String(err)}\r\n`);
+    });
 
     return () => {
+      disposed = true;
       ro.disconnect();
       onData.dispose();
+      offTheme();
       subs.forEach((p) => void p.then((off) => off()));
       terminalBus.detach();
       term.dispose();

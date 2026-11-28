@@ -25,22 +25,34 @@ export function App() {
   const queryClient = useQueryClient();
 
   useEffect(() => {
+    // True for modal dialogs (Dialog/AlertDialog), false for non-modal top-bar popovers.
+    const hasOpenDialog = () =>
+      Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]')).some(
+        (el) => !el.closest("[data-radix-popper-content-wrapper]"),
+      );
     // Capture phase, so shortcuts work even while xterm has focus.
     const onKey = (e: KeyboardEvent) => {
       if (!hasPrimaryMod(e)) return;
       if (e.key.toLowerCase() === "k" && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
-        // The palette would open behind Settings' overlay.
-        if (!useBridge.getState().settingsOpen) useBridge.getState().setPaletteOpen(true);
+        // Never open the palette over or behind an active modal dialog or confirmation.
+        const s = useBridge.getState();
+        const blockingConfirm = s.confirm?.kind === "typeName" || s.confirm?.kind === "loop";
+        if (!s.settingsOpen && !blockingConfirm && !hasOpenDialog()) s.setPaletteOpen(true);
       } else if (e.key === "," && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
         useBridge.getState().openSettings();
       } else if (e.key === "`") {
+        const s = useBridge.getState();
+        const blockingConfirm = s.confirm?.kind === "typeName" || s.confirm?.kind === "loop";
+        if (s.settingsOpen || s.paletteOpen || blockingConfirm || hasOpenDialog()) return;
         e.preventDefault();
+        const wasTable = useResults.getState().tab === "table";
         useResults.getState().setTab("terminal");
-        terminalBus.focus();
+        if (wasTable) requestAnimationFrame(() => terminalBus.focus());
+        else terminalBus.focus();
       } else if (e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
@@ -67,38 +79,64 @@ export function App() {
   }, [queryClient]);
 
   useEffect(() => {
+    let disposed = false;
+    const sub = (p: Promise<() => void>) =>
+      p.then(
+        (off) => {
+          if (disposed) off();
+          return off;
+        },
+        () => () => {},
+      );
     const subs = [
-      events.onRunOutput((p) => appendOutput(p.runId, p.data)),
-      events.onRunExit((p) => {
-        // Parsed first, so the Table tab and "Done" appear together.
-        finishCapture(p.runId, p.code);
-        handleRunExit(p.runId, p.code, p.durationMs);
-        void queryClient.invalidateQueries({ queryKey: ["history"] });
-        // Any run may have changed where Bridge points (az account set, pac auth select, ...).
-        void queryClient.invalidateQueries({ queryKey: ["context"] });
-      }),
-      events.onCatalogUpdated((statuses) => {
-        queryClient.setQueryData(["catalogStatus"], statuses);
-        void queryClient.invalidateQueries({ queryKey: ["index"] });
-      }),
+      sub(events.onRunOutput((p) => appendOutput(p.runId, p.data))),
+      sub(
+        events.onRunExit((p) => {
+          // Parsed first, so the Table tab and "Done" appear together.
+          finishCapture(p.runId, p.code);
+          handleRunExit(p.runId, p.code, p.durationMs);
+          void queryClient.invalidateQueries({ queryKey: ["history"] });
+          // Any run may have changed where Bridge points (az account set, pac auth select, ...).
+          void queryClient.invalidateQueries({ queryKey: ["context"] });
+        }),
+      ),
+      sub(
+        events.onCatalogUpdated((statuses) => {
+          queryClient.setQueryData(["catalogStatus"], statuses);
+          void queryClient.invalidateQueries({ queryKey: ["index"] });
+          void queryClient.invalidateQueries({ queryKey: ["command"] });
+        }),
+      ),
       // Also fires when deleting the active context falls back to Default.
-      events.onContextSwitched(() => {
-        // The table showed the previous tenant's output.
-        useResults.getState().clear();
-        // A run still going when the context changed gets no table or rows when it ends.
-        contextSwitched();
-        // Kept values came from the old tenant: they must never reach a command in the new one.
-        useRunbook.getState().forgetKept();
-        void queryClient.invalidateQueries({ queryKey: ["context"] });
-        void queryClient.invalidateQueries({ queryKey: ["activeContext"] });
-      }),
+      sub(
+        events.onContextSwitched((ctx) => {
+          // Update activeContext synchronously and drop any confirmation armed for the old context.
+          useBridge.getState().setActiveContext(ctx);
+          useBridge.getState().setConfirm(null);
+          queryClient.setQueryData(["activeContext"], ctx);
+          // The table showed the previous tenant's output.
+          useResults.getState().clear();
+          // A run still going when the context changed gets no table or rows when it ends.
+          contextSwitched();
+          // Kept values came from the old tenant: they must never reach a command in the new one.
+          useRunbook.getState().forgetKept();
+          void queryClient.invalidateQueries({ queryKey: ["context"] });
+          void queryClient.invalidateQueries({ queryKey: ["activeContext"] });
+          void queryClient.invalidateQueries({ queryKey: ["subscriptions"] });
+          void queryClient.invalidateQueries({ queryKey: ["pacProfiles"] });
+          void queryClient.invalidateQueries({ queryKey: ["kubeContexts"] });
+        }),
+      ),
       // The startup check may finish before this listens; UpdateNotice also asks for the status on mount.
-      events.onUpdateAvailable((info) => queryClient.setQueryData(UPDATE_KEY, info)),
+      sub(events.onUpdateAvailable((info) => queryClient.setQueryData(UPDATE_KEY, info))),
       // A later check found nothing, policy turned updates off, or the address changed: stop offering it.
-      events.onUpdateCleared(() => queryClient.setQueryData(UPDATE_KEY, null)),
-      events.onShellRestarting(({ label }) => useBridge.getState().setShellLabel(label)),
+      sub(events.onUpdateCleared(() => queryClient.setQueryData(UPDATE_KEY, null))),
+      sub(events.onShellRestarting(({ label }) => useBridge.getState().setShellLabel(label))),
     ];
-    return () => subs.forEach((p) => void p.then((off) => off()));
+    return () => {
+      disposed = true;
+      subs.forEach((p) => void p.then((off) => off()));
+    };
   }, [queryClient]);
 
   return (

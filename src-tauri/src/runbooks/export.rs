@@ -317,7 +317,12 @@ fn shown(s: &str) -> String {
     s.replace('\r', "\\r").replace('\n', "\\n")
 }
 
-/// Values that cmd could split or change when PowerShell starts `az.cmd` or `pac.cmd` (ruling 20).
+fn uses_cmd_shim(cli: &str) -> bool {
+    matches!(cli, "az" | "pac" | "func")
+}
+
+/// Values that cmd could split or change when PowerShell starts `az.cmd`, `pac.cmd`, or `func.cmd` (ruling 20).
+/// Native `.exe` CLIs (`kubectl`, `azd`) do not go through cmd.exe.
 ///
 /// Precondition: `rb` has passed `validate`. A step whose argv doesn't parse is skipped, not reported
 /// (`export` itself returns that parse error first).
@@ -333,11 +338,18 @@ pub fn cmd_warnings(rb: &RunbookFile) -> Vec<String> {
         if found.is_empty() {
             continue;
         }
-        let who = var.label.as_ref().map_or_else(|| format!("Variable {name}"), |l| format!("Variable {name} ({l})"));
         let program = steps.iter().find(|(_, _, p)| uses(p, name)).map_or_else(|| "az".to_string(), |(_, s, _)| cli(s));
+        if !uses_cmd_shim(&program) {
+            continue;
+        }
+        let who = var.label.as_ref().map_or_else(|| format!("Variable {name}"), |l| format!("Variable {name} ({l})"));
         out.push(format!("{who}: the default `{}` contains {}. {}", shown(default), joined(&found), tail(&program)));
     }
     for (n, step, p) in &steps {
+        let program = cli(step);
+        if !uses_cmd_shim(&program) {
+            continue;
+        }
         for (el, part) in step.argv.iter().zip(p) {
             let found = metachars(&lits(part).collect::<String>());
             if !found.is_empty() {
@@ -346,7 +358,7 @@ pub fn cmd_warnings(rb: &RunbookFile) -> Vec<String> {
                     step.title,
                     shown(el),
                     joined(&found),
-                    tail(&cli(step))
+                    tail(&program)
                 ));
             }
         }
@@ -542,6 +554,10 @@ fn github(rb: &RunbookFile) -> Result<String, String> {
     out.push("jobs:".to_string());
     out.push("  run:".to_string());
     out.push("    runs-on: ubuntu-latest".to_string());
+    if rb.steps.is_empty() {
+        out.push("    steps: []".to_string());
+        return Ok(out.join("\n") + "\n");
+    }
     out.push("    steps:".to_string());
     if flow::uses_keep(rb) {
         // A kept value lives in a script variable, so the whole runbook is one step.
@@ -611,6 +627,10 @@ fn azure_devops(rb: &RunbookFile) -> Result<String, String> {
                 out.push(format!("    default: {}", yaml_str(d)));
             }
         }
+    }
+    if rb.steps.is_empty() {
+        out.push("steps: []".to_string());
+        return Ok(out.join("\n") + "\n");
     }
     out.push("steps:".to_string());
     if flow::uses_keep(rb) {

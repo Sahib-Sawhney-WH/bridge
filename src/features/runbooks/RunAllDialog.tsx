@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Play } from "@phosphor-icons/react";
 import type { LoadedRunbook, RunbookStep } from "../../lib/schema";
@@ -22,14 +22,32 @@ const KEPT_LATER = "kept";
 export function runAllBlocked(open: LoadedRunbook, values: Record<string, string>): string | null {
   if (open.steps.some((s) => s.risk === "high")) return HIGH_RISK_TEXT;
   if (open.runbook.steps.length === 0) return "This runbook has no steps yet.";
-  const ready = { ...values };
+  const ready: Record<string, string> = { ...values };
+  const typedLists = new Map<string, string[]>();
   for (const [name, def] of Object.entries(open.runbook.variables)) {
-    if (keptBy(open.runbook, name) !== null) ready[name] = KEPT_LATER;
-    else if (def.list === true) ready[name] = listItems(values[name] ?? "")[0] ?? "";
+    if (keptBy(open.runbook, name) !== null) {
+      ready[name] = KEPT_LATER;
+    } else if (def.list === true) {
+      const raw = Object.hasOwn(values, name) ? (values[name] ?? "") : "";
+      const items = listItems(raw);
+      typedLists.set(name, items);
+      ready[name] = items[0] ?? "";
+    }
   }
   for (const step of open.runbook.steps) {
     const sub = substitute(step, open.runbook, ready);
     if ("error" in sub) return sub.error;
+    // Also validate every remaining item of a typed list (e.g. a `-`-prefixed item after index 0).
+    const forEach = step.forEach;
+    if (forEach !== undefined) {
+      const items = typedLists.get(forEach);
+      if (items) {
+        for (let k = 1; k < items.length; k++) {
+          const itemSub = substitute(step, open.runbook, { ...ready, [forEach]: items[k]! });
+          if ("error" in itemSub) return itemSub.error;
+        }
+      }
+    }
   }
   return null;
 }
@@ -54,7 +72,7 @@ function LoopStep({ loaded, step, n, forEach, values }: { loaded: LoadedRunbook;
       </>
     );
   }
-  const items = listItems(values[forEach] ?? "");
+  const items = listItems(Object.hasOwn(values, forEach) ? (values[forEach] ?? "") : "");
   const lines = loopDisplays(step, loaded.runbook, forEach, items, values);
   return (
     <>
@@ -76,16 +94,20 @@ export function RunAllDialog({ open, onClose }: Props) {
   const loaded = useRunbook((s) => s.open);
   const values = useRunbook((s) => s.values);
   const running = useBridge((s) => s.run?.status === "running");
-  const setModalOpen = useBridge((s) => s.setModalOpen);
   const visible = open && loaded !== null;
   const [ran, setRan] = useState(false);
+  const releaseRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!visible) return;
     setRan(false);
-    setModalOpen(true);
-    return () => setModalOpen(false);
-  }, [visible, setModalOpen]);
+    const release = useBridge.getState().acquireModal();
+    releaseRef.current = release;
+    return () => {
+      release();
+      releaseRef.current = null;
+    };
+  }, [visible]);
 
   if (!loaded) return null;
   const blocked = runAllBlocked(loaded, values) ?? (running ? "A command is running. Wait for it to finish." : null);
@@ -93,8 +115,8 @@ export function RunAllDialog({ open, onClose }: Props) {
   const run = () => {
     if (blocked) return;
     setRan(true);
-    // Closed before step 1, so run all's "a dialog was open" check sees no dialog.
-    setModalOpen(false);
+    // Released before step 1, so run all's "a dialog was open" check sees no dialog.
+    releaseRef.current?.();
     onClose(true);
     void runAll();
   };

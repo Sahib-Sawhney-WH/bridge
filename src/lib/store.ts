@@ -5,7 +5,15 @@ import { defaultShellLabel } from "./platform";
 import type { CommandSchema, Context, ParamSchema, RunbookTag } from "./schema";
 
 export type Confirm =
-  | { kind: "repeat"; argv: string[]; until: number; /* which runbook step armed it, so its Run button can show "Run again to confirm" */ runbook?: RunbookTag }
+  | {
+      kind: "repeat";
+      argv: string[];
+      until: number;
+      /** Context in which the repeat confirmation was armed; a context switch invalidates it. */
+      contextId: string | null;
+      /* which runbook step armed it, so its Run button can show "Run again to confirm" */
+      runbook?: RunbookTag;
+    }
   | {
       kind: "typeName";
       argv: string[];
@@ -66,11 +74,15 @@ type BridgeState = {
   setAsTable: (on: boolean) => void;
   /** A dialog or menu other than the form is open (the context menu or dialog): Ctrl+Enter must not run. */
   modalOpen: boolean;
+  /** Number of open modal/popover guards acquired via `acquireModal`. */
+  modalCount: number;
   /** The active context's pac profile that couldn't be selected on the last switch. */
   pacProfileMissing: string | null;
   /** Friendly label of the embedded terminal shell (e.g. "Windows PowerShell", "zsh", "bash"). */
   shellLabel: string;
   setModalOpen: (open: boolean) => void;
+  /** Ref-counted modal guard: returns a release function safe to call more than once. */
+  acquireModal: () => () => void;
   setPacProfileMissing: (name: string | null) => void;
   setShellLabel: (label: string) => void;
   setActiveContext: (c: Context | null) => void;
@@ -127,9 +139,25 @@ export const useBridge = create<BridgeState>()((set) => ({
   activeContext: null,
   confirm: null,
   modalOpen: false,
+  modalCount: 0,
   pacProfileMissing: null,
   shellLabel: defaultShellLabel(),
-  setModalOpen: (modalOpen) => set({ modalOpen }),
+  setModalOpen: (modalOpen) => set((s) => ({ modalOpen, modalCount: modalOpen ? Math.max(1, s.modalCount) : 0 })),
+  acquireModal: () => {
+    let released = false;
+    set((s) => ({
+      modalCount: (s.modalOpen && s.modalCount === 0 ? 1 : s.modalCount) + 1,
+      modalOpen: true,
+    }));
+    return () => {
+      if (released) return;
+      released = true;
+      set((s) => {
+        const next = Math.max(0, s.modalCount - 1);
+        return { modalCount: next, modalOpen: next > 0 };
+      });
+    };
+  },
   setPacProfileMissing: (pacProfileMissing) => set({ pacProfileMissing }),
   setShellLabel: (shellLabel) => set({ shellLabel }),
   setActiveContext: (activeContext) => set({ activeContext }),

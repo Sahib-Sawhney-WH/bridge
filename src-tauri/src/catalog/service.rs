@@ -81,8 +81,8 @@ impl CatalogService {
     }
 
     fn load_overlays(&self) -> Vec<(String, overlay::OverlayFile)> {
-        // A broken overlay must never block the catalog; overlays are optional by design.
-        self.overlay_dir.as_deref().map(overlay::load_dir).transpose().unwrap_or_default().unwrap_or_default()
+        // A broken overlay file must never block the catalog or other overlays; overlays are optional by design.
+        self.overlay_dir.as_deref().map(overlay::load_dir_lenient).unwrap_or_default()
     }
 
     /// Where `resolvers/*.yaml` live. Without it no field gets a dropdown.
@@ -126,10 +126,10 @@ impl CatalogService {
         entries.get(&cli)?.resolvers.iter().find(|r| r.id == id).cloned()
     }
 
-    /// Fast startup path: newest cache or bundled snapshot per CLI, no process launches.
+    /// Fast startup path: newest valid cache or bundled snapshot per CLI, no process launches.
     pub fn load_cached(&self) {
         for a in &self.adapters {
-            if let Some(file) = cache::find(&self.dirs(), a.cli(), None).and_then(|p| cache::read(&p).ok()) {
+            if let Some(file) = cache::read_first(&self.dirs(), a.cli(), None) {
                 self.install(file, CatalogState::Building);
             }
         }
@@ -137,7 +137,6 @@ impl CatalogService {
 
     /// Slow path (run off the UI thread): locate each CLI, check its version, rebuild if needed.
     pub fn refresh(&self, on_change: &dyn Fn(Vec<CatalogStatus>)) {
-        let overlays = self.load_overlays();
         for a in &self.adapters {
             let cli = a.cli();
             let Some(launcher) = a.locate() else {
@@ -166,11 +165,14 @@ impl CatalogService {
             };
             let current = self.entries.read().ok().and_then(|m| m.get(&cli).and_then(|e| e.status.version.clone()));
             if current.as_deref() == Some(version.as_str()) {
-                self.set(cli, |e| e.status.state = CatalogState::Ready);
+                self.set(cli, |e| {
+                    e.status.state = CatalogState::Ready;
+                    e.status.message = None;
+                });
                 on_change(self.statuses());
                 continue;
             }
-            if let Some(file) = cache::find(&self.dirs(), cli, Some(&version)).and_then(|p| cache::read(&p).ok()) {
+            if let Some(file) = cache::read_first(&self.dirs(), cli, Some(&version)) {
                 self.install(file, CatalogState::Ready);
                 on_change(self.statuses());
                 continue;
@@ -178,8 +180,9 @@ impl CatalogService {
             self.set(cli, |e| e.status.state = CatalogState::Building);
             on_change(self.statuses());
             match a.dump(&launcher, &version) {
-                Ok(mut dump) => {
-                    overlay::apply(&mut dump.commands, &overlays);
+                Ok(dump) => {
+                    // Cache the raw generated catalog without overlays baked in; `install` applies
+                    // overlays on every load so overlay edits/removals take effect immediately.
                     let file = CatalogFile { cli, version, generated_at: cache::now_ms(), commands: dump.commands, skipped: dump.skipped };
                     let write_error = cache::write(&self.cache_dir, &file).err();
                     self.install(file, CatalogState::Ready);

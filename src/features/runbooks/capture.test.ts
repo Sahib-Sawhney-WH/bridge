@@ -56,6 +56,14 @@ test("history capture turns *** into secret variables", () => {
   const b = captureFromHistory(entry(["az", "login", "--client-secret=***"]), null);
   expect(b.argv).toEqual(["az", "login", "--client-secret=${client_secret}"]);
   expect(b.variables).toEqual({ client_secret: { label: "Client secret", secret: true } });
+
+  const c = captureFromHistory(entry(["kubectl", "create", "secret", "generic", "s", "--from-literal", "***", "--from-literal", "***"], "kubectl create secret generic"), null);
+  expect(c.argv).toEqual(["kubectl", "create", "secret", "generic", "s", "--from-literal", "${from_literal}", "--from-literal", "${from_literal_2}"]);
+  expect(Object.keys(c.variables)).toEqual(["from_literal", "from_literal_2"]);
+
+  const d = captureFromHistory(entry(["azd", "env", "set", "-e", "prod", "API_KEY", "***"], "azd env set"), null);
+  expect(d.argv).toEqual(["azd", "env", "set", "-e", "prod", "API_KEY", "${api_key}"]);
+  expect(d.variables).toEqual({ api_key: { label: "API key", secret: true } });
 });
 
 test("planCapture reuses identical variables and renames clashes", () => {

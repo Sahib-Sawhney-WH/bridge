@@ -9,7 +9,7 @@ const DEFAULT_ID = "default";
 
 /** Everything that depends on which context is active. */
 export function refreshContexts(queryClient: QueryClient) {
-  for (const key of ["contexts", "activeContext", "context", "subscriptions", "pacProfiles"]) {
+  for (const key of ["contexts", "activeContext", "context", "subscriptions", "pacProfiles", "kubeContexts"]) {
     void queryClient.invalidateQueries({ queryKey: [key] });
   }
 }
@@ -171,7 +171,7 @@ function ContextForm({ mode, context, close }: { mode: "new" | "edit"; context?:
         <div className="flex items-center gap-2 border-t border-line px-4 py-3 text-[12px]">
           {confirmingDelete ? (
             <>
-              <span className="flex-1 text-muted">Delete '{context.name}' and its Azure sign-in folder?</span>
+              <span className="flex-1 text-muted">Delete '{context.name}' and its sign-in folders?</span>
               <button
                 type="button"
                 disabled={busy}

@@ -1,7 +1,10 @@
-use super::schema::Risk;
+use super::schema::{Cli, Risk};
 
 const HIGH: [&str; 9] = ["delete", "purge", "remove", "reset", "restore", "revoke", "disable", "drain", "cordon"];
-const MEDIUM: [&str; 10] = ["create", "update", "set", "assign", "add", "apply", "scale", "rollout", "deploy", "publish"];
+const MEDIUM: [&str; 16] = [
+    "create", "update", "set", "assign", "add", "apply", "scale", "rollout", "deploy", "publish",
+    "replace", "patch", "edit", "taint", "uncordon", "provision",
+];
 
 /// Base risk from the command's last path segment. pac verbs are hyphenated
 /// ("delete-billing-policy"), so the first word decides.
@@ -15,6 +18,21 @@ pub fn risk_for_verb(verb: &str) -> Risk {
     } else {
         Risk::Low
     }
+}
+
+/// CLI- and path-aware base risk so safety does not rely solely on overlays loading.
+pub fn risk_for_path(cli: Cli, path: &[String]) -> Risk {
+    let verb = path.last().map(|s| risk_for_verb(s)).unwrap_or(Risk::Low);
+    let extra = match (cli, path.first().map(String::as_str)) {
+        (Cli::Azd, Some("down")) => Risk::High,
+        (Cli::Azd, Some("up")) => Risk::Medium,
+        (Cli::Kubectl, Some("rollout")) => match path.get(1).map(String::as_str) {
+            Some("status" | "history") => Risk::Low,
+            _ => Risk::Medium,
+        },
+        _ => Risk::Low,
+    };
+    verb.max(extra)
 }
 
 #[cfg(test)]

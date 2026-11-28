@@ -18,7 +18,7 @@ export const RESERVED: readonly string[] = [
   "erroractionpreference", "psnativecommandargumentpassing", "verbosepreference", "confirmpreference",
   "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest", "iswindows",
   "islinux", "ismacos", "iscoreclr", "switch", "stacktrace", "pscmdlet", "psboundparameters", "psscriptroot",
-  "pscommandpath", "rb_out", "rb_item", "rb_failed", "rb_total", "rb_status", "kubeconfig", "azd_config_dir",
+  "pscommandpath", "psstyle", "enabledexperimentalfeatures", "rb_out", "rb_item", "rb_failed", "rb_total", "rb_status", "kubeconfig", "azd_config_dir",
 ];
 
 /** Splits one argv element into literals and `${name}` placeholders. `$${` is a literal `${`. */
@@ -124,6 +124,10 @@ export function stepBuilt(step: RunbookStep, rb: RunbookFile, values: Record<str
     const startsLit = first !== undefined && "lit" in first;
     const dashed = startsLit && text.startsWith("-") && !NUMBER.test(text);
     let kind: ArgKind;
+    let masked = SECRET_MASK;
+    if (secret && ps.length === 2 && first && "lit" in first && first.lit.startsWith("-") && first.lit.endsWith("=")) {
+      masked = `${first.lit}${SECRET_MASK}`;
+    }
     if (index === 0) {
       kind = "program";
       inPath = true;
@@ -135,7 +139,7 @@ export function stepBuilt(step: RunbookStep, rb: RunbookFile, values: Record<str
     } else {
       kind = inPath ? "path" : "value";
     }
-    argv.push(secret ? SECRET_MASK : text);
+    argv.push(secret ? masked : text);
     kinds.push(kind);
   });
   return { argv, kinds };
@@ -148,10 +152,11 @@ export function sameVariable(a: RunbookVariable, b: RunbookVariable): boolean {
     default: v.default ?? undefined,
     secret: v.secret === true ? true : undefined,
     resolver: v.resolver ?? undefined,
+    list: v.list === true ? true : undefined,
   });
   const x = norm(a);
   const y = norm(b);
-  return x.label === y.label && x.default === y.default && x.secret === y.secret && x.resolver === y.resolver;
+  return x.label === y.label && x.default === y.default && x.secret === y.secret && x.resolver === y.resolver && x.list === y.list;
 }
 
 /** "--vault-name" → "vault_name", then `_2`, `_3` while reserved or taken by a different definition. */

@@ -41,12 +41,21 @@ export function Field({ param, value, error, label: labelOverride, commandId, on
         onClick={() => onChange(!on)}
         className={`relative h-5 w-9 rounded-full border ${on ? "border-accent bg-accent" : "border-line-strong bg-raised"}`}
       >
-        <span className={`absolute top-0.5 h-3.5 w-3.5 rounded-full ${on ? "translate-x-[18px] bg-on-accent" : "translate-x-0.5 bg-faint"}`} />
+        <span className={`absolute top-0.5 left-0 h-3.5 w-3.5 rounded-full transition-transform motion-reduce:transition-none ${on ? "translate-x-[18px] bg-on-accent" : "translate-x-0.5 bg-faint"}`} />
       </button>
     );
   } else if (param.type === "enum" && param.choices?.length) {
+    const matchedChoice = param.choices.find((c) => c.toLowerCase() === text.toLowerCase()) ?? text;
     control = (
-      <select id={id} value={text} aria-describedby={describedBy} aria-invalid={!!error} onChange={(e) => onChange(e.target.value)} className={`${inputClass} ${border}`}>
+      <select
+        id={id}
+        value={matchedChoice}
+        aria-describedby={describedBy}
+        aria-invalid={!!error}
+        aria-required={param.required || undefined}
+        onChange={(e) => onChange(e.target.value)}
+        className={`${inputClass} ${border}`}
+      >
         <option value="">Not set</option>
         {param.choices.map((c) => (
           <option key={c} value={c}>{c}</option>
@@ -55,7 +64,17 @@ export function Field({ param, value, error, label: labelOverride, commandId, on
     );
   } else if (param.type === "json") {
     control = (
-      <textarea id={id} value={text} rows={4} spellCheck={false} aria-describedby={describedBy} aria-invalid={!!error} onChange={(e) => onChange(e.target.value)} className={`${inputClass} ${border} font-mono text-[12px]`} />
+      <textarea
+        id={id}
+        value={text}
+        rows={4}
+        spellCheck={false}
+        aria-describedby={describedBy}
+        aria-invalid={!!error}
+        aria-required={param.required || undefined}
+        onChange={(e) => onChange(e.target.value)}
+        className={`${inputClass} ${border} font-mono text-[12px]`}
+      />
     );
   } else if (param.resolver && param.type === "string" && !param.secret && commandId !== undefined) {
     control = (

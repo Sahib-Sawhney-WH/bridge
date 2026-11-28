@@ -2,7 +2,7 @@
 //! goes through `check_if_enabled`, so with no address Bridge makes none of its own.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -77,6 +77,8 @@ pub struct UpdateState {
     /// nothing (updates off, up to date, or failed) clears it.
     pending: Mutex<Option<(Url, Update)>>,
     installing: AtomicBool,
+    /// Bumped on every `clear_pending` and `check_now` start so stale in-flight checks are ignored.
+    generation: AtomicU64,
     /// Held while a run starts and while an install claims the runner, so neither slips past the other.
     gate: Mutex<()>,
 }
@@ -89,7 +91,12 @@ impl Default for UpdateState {
 
 impl UpdateState {
     pub fn new() -> Self {
-        Self { pending: Mutex::new(None), installing: AtomicBool::new(false), gate: Mutex::new(()) }
+        Self {
+            pending: Mutex::new(None),
+            installing: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            gate: Mutex::new(()),
+        }
     }
 
     pub fn info(&self) -> AppResult<Option<UpdateInfo>> {
@@ -99,6 +106,7 @@ impl UpdateState {
     /// Forgets the found update. Called when the update address changes, so an update from the old
     /// address can never be installed. True when an update was being offered, so the caller tells the UI.
     pub fn clear_pending(&self) -> AppResult<bool> {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(forget_pending(&mut *self.pending.lock().map_err(poisoned)?))
     }
 
@@ -159,6 +167,7 @@ pub async fn check_now(app: &AppHandle) -> Option<UpdateInfo> {
     if updates.installing() {
         return None;
     }
+    let gen = updates.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let mut fetched: Option<(Url, Update)> = None;
     let slot = &mut fetched;
     let found = check_with(&settings.store, policy::read_policy, can_update_here(), move |url| async move {
@@ -179,7 +188,12 @@ pub async fn check_now(app: &AppHandle) -> Option<UpdateInfo> {
     })
     .await;
     let cleared = match updates.pending.lock() {
-        Ok(mut pending) => settle_pending(&mut pending, fetched),
+        Ok(mut pending) => {
+            if updates.generation.load(Ordering::SeqCst) != gen {
+                return None;
+            }
+            settle_pending(&mut pending, fetched)
+        }
         Err(_) => {
             eprintln!("Update check failed: the update state is unavailable.");
             return None;

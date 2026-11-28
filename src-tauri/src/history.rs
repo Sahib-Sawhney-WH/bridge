@@ -38,7 +38,7 @@ pub struct History {
 
 impl History {
     pub async fn open(path: &Path) -> AppResult<Self> {
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
         // filename() avoids URL-parsing a Windows path like C:\Users\...
@@ -89,15 +89,37 @@ impl History {
     }
 
     pub async fn list(&self, query: Option<&str>, limit: i64) -> AppResult<Vec<HistoryEntry>> {
-        let pattern = format!("%{}%", query.unwrap_or("").replace('%', "\\%").replace('_', "\\_"));
-        let rows = sqlx::query(
-            "SELECT id, ts, cli, command_id, argv_redacted, context, exit_code, duration_ms FROM history
-             WHERE argv_redacted LIKE ? ESCAPE '\\' ORDER BY ts DESC, id DESC LIMIT ?",
-        )
-        .bind(pattern)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
+        let terms: Vec<String> = query
+            .unwrap_or("")
+            .split_whitespace()
+            .map(|t| {
+                // `argv_redacted` is JSON-encoded, so a literal `\` is stored as `\\`,
+                // and `LIKE ... ESCAPE '\'` needs each `\` doubled again.
+                let json_escaped = t.replace('\\', "\\\\");
+                let like_escaped = json_escaped.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+                format!("%{like_escaped}%")
+            })
+            .collect();
+        let rows = if terms.is_empty() {
+            sqlx::query(
+                "SELECT id, ts, cli, command_id, argv_redacted, context, exit_code, duration_ms FROM history
+                 ORDER BY ts DESC, id DESC LIMIT ?",
+            )
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            let where_clause = vec!["argv_redacted LIKE ? ESCAPE '\\'"; terms.len()].join(" AND ");
+            let sql = format!(
+                "SELECT id, ts, cli, command_id, argv_redacted, context, exit_code, duration_ms FROM history
+                 WHERE {where_clause} ORDER BY ts DESC, id DESC LIMIT ?"
+            );
+            let mut q = sqlx::query(&sql);
+            for term in &terms {
+                q = q.bind(term);
+            }
+            q.bind(limit).fetch_all(&self.pool).await?
+        };
         rows.into_iter()
             .map(|r| {
                 Ok(HistoryEntry {
@@ -153,6 +175,8 @@ mod tests {
         assert_eq!(h.list(Some("pac"), 10).await.unwrap().len(), 1);
         assert_eq!(h.list(None, 3).await.unwrap().len(), 3);
         assert_eq!(h.list(Some("100%"), 10).await.unwrap().len(), 0);
+        h.record(entry(10, &["az", "deployment", "-f", r"C:\Users\alex\main.bicep"])).await.unwrap();
+        assert_eq!(h.list(Some(r"C:\Users\alex"), 10).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

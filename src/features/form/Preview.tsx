@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "@phosphor-icons/react";
 import { type BuiltCommand, displayTokens, formatForDisplay } from "../../lib/argv";
 
@@ -8,11 +8,18 @@ const tone: Record<string, string> = {
 
 export function Preview({ built }: { built: BuiltCommand }) {
   const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
   const copy = async () => {
-    // Secrets never reach the clipboard.
-    await navigator.clipboard.writeText(formatForDisplay(built, "'<secret>'"));
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1400);
+    try {
+      // Secrets never reach the clipboard.
+      await navigator.clipboard.writeText(formatForDisplay(built, "'<secret>'"));
+      setCopied(true);
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setCopied(false), 1400);
+    } catch {
+      setCopied(false);
+    }
   };
   return (
     <div className="flex items-start gap-2 rounded-ctl border border-line bg-sunken px-3 py-2.5">

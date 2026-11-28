@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ipc } from "../../lib/ipc";
@@ -17,16 +17,9 @@ const THEMES: { id: Theme; label: string }[] = [
 export function SettingsDialog() {
   const open = useBridge((s) => s.settingsOpen);
   const setOpen = useBridge((s) => s.setSettingsOpen);
-  const setModalOpen = useBridge((s) => s.setModalOpen);
 
   // Radix doesn't call onOpenChange on a programmatic open, so the guard follows `open` itself.
-  // Closing restores what was there before, so it can never clear another dialog's guard.
-  useEffect(() => {
-    if (!open) return;
-    const before = useBridge.getState().modalOpen;
-    setModalOpen(true);
-    return () => setModalOpen(before);
-  }, [open, setModalOpen]);
+  useEffect(() => (open ? useBridge.getState().acquireModal() : undefined), [open]);
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -70,34 +63,43 @@ function Form({ settings }: { settings: Settings }) {
   const [draft, setDraft] = useState(settings.updateUrl ?? "");
   const [saving, setSaving] = useState(false);
   const [urlMessage, setUrlMessage] = useState<{ error: boolean; text: string } | null>(null);
+  const themeSeq = useRef(0);
+  const shellSeq = useRef(0);
   const urlDisabled = settings.updateUrlLocked || !settings.canUpdate;
+  const knownShell = shell === "" || settings.availableShells.some((s) => s.id === shell);
 
   const pickTheme = async (next: Theme) => {
+    const seq = ++themeSeq.current;
     const previous = theme;
     setTheme(next);
     setThemeError(null);
     try {
       // Only the theme: an address under policy must never be sent.
       const result = await ipc.setSettings({ theme: next });
+      if (seq !== themeSeq.current) return;
       queryClient.setQueryData(SETTINGS_KEY, result);
       applyTheme(result.theme);
     } catch (e) {
+      if (seq !== themeSeq.current) return;
       setTheme(previous);
       setThemeError(errorText(e, "Couldn't save the theme. Try again."));
     }
   };
 
   const pickShell = async (next: string) => {
+    const seq = ++shellSeq.current;
     const previous = shell;
     setShell(next);
     setShellMessage(null);
     try {
       // Only defaultShell: an update address under policy must never be sent.
       const result = await ipc.setSettings({ defaultShell: next });
+      if (seq !== shellSeq.current) return;
       queryClient.setQueryData(SETTINGS_KEY, result);
       useBridge.getState().setShellLabel(result.activeShellLabel);
       setShellMessage({ error: false, text: `Saved. The terminal is restarting with ${result.activeShellLabel}.` });
     } catch (e) {
+      if (seq !== shellSeq.current) return;
       setShell(previous);
       setShellMessage({ error: true, text: errorText(e, "Couldn't save the default shell. Try again.") });
     }
@@ -179,6 +181,7 @@ function Form({ settings }: { settings: Settings }) {
           className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-[13px] text-fg focus:border-accent"
         >
           <option value="">Automatic (system default)</option>
+          {!knownShell && <option value={shell}>{shell} (not installed)</option>}
           {settings.availableShells.map((s) => (
             <option key={s.id} value={s.id}>
               {s.label}

@@ -21,7 +21,7 @@ pub const RESERVED: &[&str] = &[
     "erroractionpreference", "psnativecommandargumentpassing", "verbosepreference", "confirmpreference",
     "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest", "iswindows",
     "islinux", "ismacos", "iscoreclr", "switch", "stacktrace", "pscmdlet", "psboundparameters", "psscriptroot",
-    "pscommandpath", "rb_out", "rb_item", "rb_failed", "rb_total", "rb_status", "kubeconfig", "azd_config_dir",
+    "pscommandpath", "psstyle", "enabledexperimentalfeatures", "rb_out", "rb_item", "rb_failed", "rb_total", "rb_status", "kubeconfig", "azd_config_dir",
 ];
 
 const MAX_LINE: usize = 200;
@@ -131,7 +131,7 @@ pub fn parts(element: &str) -> Result<Vec<Part>, String> {
 }
 
 fn one_line(s: &str) -> bool {
-    !s.contains(['\n', '\r']) && s.chars().count() <= MAX_LINE
+    !s.contains(['\n', '\r']) && !s.chars().any(|c| c.is_control() && c != '\t') && s.chars().count() <= MAX_LINE
 }
 
 fn has_var(p: &[Part]) -> bool {
@@ -176,11 +176,22 @@ fn check_step(rb: &RunbookFile, n: usize, step: &Step) -> Result<(), String> {
     if has_var(program) {
         return Err(at("a variable can't be part of the command path."));
     }
-    if !matches!(program.as_slice(), [Part::Lit(l)] if crate::catalog::schema::Cli::from_program(l).is_some()) {
-        return Err(at("only az, pac, azd, func and kubectl commands can run from Bridge."));
+    let cli = match program.as_slice() {
+        [Part::Lit(l)] => crate::catalog::schema::Cli::from_program(l),
+        _ => None,
     }
-    // The command path is the leading run of non-flag words after the program (as `id_from_argv` reads it).
-    let path_end = step.argv.iter().skip(1).position(|a| a.starts_with('-')).map_or(step.argv.len(), |i| i + 1);
+    .ok_or_else(|| at("only az, pac, azd, func and kubectl commands can run from Bridge."))?;
+    // For flag-based CLIs (az, pac), the entire leading run of non-flag words is the command path.
+    // For CLIs with positional arguments (kubectl, azd, func), argv[1] is always a subcommand word
+    // (never a variable); `inspect` also guards any deeper matched catalog command path.
+    let path_end = match cli {
+        crate::catalog::schema::Cli::Az | crate::catalog::schema::Cli::Pac => {
+            step.argv.iter().skip(1).position(|a| a.starts_with('-')).map_or(step.argv.len(), |i| i + 1)
+        }
+        crate::catalog::schema::Cli::Azd | crate::catalog::schema::Cli::Func | crate::catalog::schema::Cli::Kubectl => {
+            step.argv.len().min(2)
+        }
+    };
     if parsed.iter().take(path_end).skip(1).any(|p| has_var(p)) {
         return Err(at("a variable can't be part of the command path."));
     }
@@ -206,17 +217,32 @@ fn check_step(rb: &RunbookFile, n: usize, step: &Step) -> Result<(), String> {
     check_secrets(rb, &at, step, &parsed, None)
 }
 
+fn is_azd_env_set(argv: &[String]) -> bool {
+    argv.first().map(String::as_str) == Some("azd")
+        && argv.get(1).map(String::as_str) == Some("env")
+        && argv.get(2).map(String::as_str) == Some("set")
+}
+
 /// True when element `i` (parsed as `p`) is a secret variable standing as the whole value of a flag:
-/// `${s}` directly after a flag, or `<flag>=${s}`.
+/// `${s}` directly after a flag, `<flag>=${s}`, or (for `azd env set`) positional `KEY ${s}` / `KEY=${s}`.
 pub(crate) fn secret_placed(rb: &RunbookFile, step: &Step, i: usize, p: &[Part]) -> bool {
     let is_secret = |v: &str| rb.variables.get(v).is_some_and(|x| x.secret);
     let after_flag = i
         .checked_sub(1)
         .and_then(|j| step.argv.get(j))
         .is_some_and(|a| a.starts_with('-') && !a.contains('=') && !a.contains("${"));
+    let azd_positional = is_azd_env_set(&step.argv) && i >= 3;
+    let azd_after_key = azd_positional
+        && i.checked_sub(1)
+            .and_then(|j| step.argv.get(j))
+            .is_some_and(|a| !a.starts_with('-') && !a.contains('='));
     match p {
-        [Part::Var(v)] => is_secret(v) && after_flag,
-        [Part::Lit(l), Part::Var(v)] => is_secret(v) && l.starts_with('-') && l.ends_with('='),
+        [Part::Var(v)] => is_secret(v) && (after_flag || azd_after_key),
+        [Part::Lit(l), Part::Var(v)] => {
+            is_secret(v)
+                && l.ends_with('=')
+                && (l.starts_with('-') || (azd_positional && l.len() > 1 && !l.starts_with('-')))
+        }
         _ => false,
     }
 }
@@ -342,10 +368,15 @@ mod tests {
 
     #[test]
     fn placeholders_cannot_change_the_command_path() {
-        let v = "  grp: {}\n  cli: {}";
-        for argv in [r#"["az", "${grp}", "delete"]"#, r#"["${cli}", "group", "list"]"#] {
+        let v = "  grp: {}\n  cli: {}\n  pod: {}\n  sec: { secret: true }";
+        for argv in [r#"["az", "${grp}", "delete"]"#, r#"["${cli}", "group", "list"]"#, r#"["kubectl", "${grp}", "pods"]"#] {
             assert_eq!(rb(v, argv).unwrap_err(), "Step 1: a variable can't be part of the command path.", "{argv}");
         }
+        // Positional arguments in kubectl/azd/func may use variables, including azd env set secrets.
+        assert!(rb(v, r#"["kubectl", "get", "pods", "${pod}"]"#).is_ok());
+        assert!(rb(v, r#"["func", "azure", "functionapp", "publish", "${pod}"]"#).is_ok());
+        assert!(rb(v, r#"["azd", "env", "set", "API_KEY", "${sec}"]"#).is_ok());
+        assert!(rb(v, r#"["azd", "env", "set", "API_KEY=${sec}"]"#).is_ok());
     }
 
     #[test]
