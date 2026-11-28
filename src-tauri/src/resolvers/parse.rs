@@ -60,7 +60,12 @@ fn finish(raw: Raw) -> Vec<ResolverOption> {
 fn json(value: &str, label: Option<&str>, text: &str) -> Result<Raw, String> {
     let not_a_list = || "The output wasn't a JSON list.".to_string();
     let parsed: Value = serde_json::from_str(text.trim_start_matches('\u{feff}').trim()).map_err(|_| not_a_list())?;
-    let Value::Array(items) = parsed else { return Err(not_a_list()) };
+    // Accept either a top-level JSON array (`az`, `azd`) or a Kubernetes list wrapper `{"items": [...]}`.
+    let items: &[Value] = match &parsed {
+        Value::Array(arr) => arr,
+        Value::Object(obj) => obj.get("items").and_then(Value::as_array).ok_or_else(not_a_list)?,
+        _ => return Err(not_a_list()),
+    };
     Ok(items
         .iter()
         .filter_map(|item| {
@@ -190,6 +195,19 @@ mod tests {
         );
         let nested = parse(ParseMode::Json, Some("metadata.regionType"), None, text).unwrap();
         assert_eq!(values(&nested), ["Physical"]);
+    }
+
+    #[test]
+    fn kubectl_list_object_unwraps_items_array() {
+        let text = std::fs::read_to_string(fixtures_dir().join("resolvers").join("kubectl-ns-list.json")).unwrap();
+        let got = parse(ParseMode::Json, Some("metadata.name"), None, &text).unwrap();
+        let names: Vec<&str> = got.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(names, vec!["default", "kube-system", "apps"]);
+
+        let azd = std::fs::read_to_string(fixtures_dir().join("resolvers").join("azd-env-list.json")).unwrap();
+        let envs = parse(ParseMode::Json, Some("Name"), None, &azd).unwrap();
+        let names: Vec<&str> = envs.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(names, vec!["dev", "prod"]);
     }
 
     #[test]

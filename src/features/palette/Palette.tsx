@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
+import * as Popover from "@radix-ui/react-popover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, ClockCounterClockwise, DownloadSimple, GearSix, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
 import { formatCount } from "../../lib/format";
@@ -7,7 +8,8 @@ import { ipc } from "../../lib/ipc";
 import { ariaMod, hasPrimaryMod, modLabel } from "../../lib/platform";
 import type { CatalogStatus, HistoryEntry, IndexEntry, RunbookSummary } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
-import { CopyButton, installCommand } from "../contexts/install";
+import { CLI_LABELS, CopyButton, CORE_CLIS, installCommand } from "../contexts/install";
+import { popoverClass } from "../contexts/styles";
 import { RiskTag } from "../guardrails/RiskTag";
 import { captureFromHistory } from "../runbooks/capture";
 import { searchRunbooks } from "../runbooks/search";
@@ -244,7 +246,7 @@ export function Palette() {
               return (
                 <Fragment key={key}>
                 {showGroup && item.kind === "command" && (
-                  <li role="presentation" className="px-3 pt-2 pb-1 text-[12px] text-faint">{item.entry.cli === "az" ? "Azure CLI (az)" : "Power Platform CLI (pac)"}</li>
+                  <li role="presentation" className="px-3 pt-2 pb-1 text-[12px] text-faint">{CLI_LABELS[item.entry.cli]}</li>
                 )}
                 <li
                   id={`palette-item-${i}`}
@@ -306,12 +308,44 @@ export function Palette() {
               );
             })}
           </ul>
-          <footer className="flex items-center gap-4 border-t border-line px-4 py-2 text-[12px] text-faint">
-            {(statuses.data ?? []).map((s) => (
-              <span key={s.cli} className={s.state === "error" || s.state === "missing" ? "text-warn" : undefined} title={s.skipped.length ? `${s.skipped.length} groups skipped:\n${s.skipped.slice(0, 20).join("\n")}` : undefined}>
-                {statusLine(s)}
-              </span>
-            ))}
+          <footer className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2 text-[12px] text-faint">
+            {(statuses.data ?? [])
+              .filter((s) => CORE_CLIS.includes(s.cli) || s.state !== "missing")
+              .map((s) => (
+                <span key={s.cli} className={s.state === "error" || s.state === "missing" ? "text-warn" : undefined} title={s.skipped.length ? `${s.skipped.length} groups skipped:\n${s.skipped.slice(0, 20).join("\n")}` : undefined}>
+                  {statusLine(s)}
+                </span>
+              ))}
+            {(() => {
+              const missingOptional = (statuses.data ?? []).filter((s) => !CORE_CLIS.includes(s.cli) && s.state === "missing");
+              if (missingOptional.length === 0) return null;
+              return (
+                <Popover.Root>
+                  <Popover.Trigger asChild>
+                    <button type="button" className="rounded-ctl px-1.5 py-0.5 text-muted hover:bg-bg hover:text-fg">
+                      More CLIs
+                    </button>
+                  </Popover.Trigger>
+                  <Popover.Portal>
+                    <Popover.Content align="start" side="top" sideOffset={6} className={`${popoverClass} w-auto max-w-md p-3`}>
+                      <p className="mb-2 text-[12px] text-muted">Install an optional CLI, then restart Bridge to use its commands:</p>
+                      <div className="grid gap-2 text-[12px]">
+                        {missingOptional.map((s) => {
+                          const cmd = installCommand(s.cli);
+                          return (
+                            <div key={s.cli} className="flex items-center gap-2">
+                              <span className="w-16 shrink-0 font-mono text-fg">{s.cli}</span>
+                              <code className="min-w-0 flex-1 rounded-ctl bg-sunken px-2 py-1 font-mono text-fg">{cmd}</code>
+                              <CopyButton text={cmd} />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </Popover.Content>
+                  </Popover.Portal>
+                </Popover.Root>
+              );
+            })()}
             {mode === "history" && <span>Alt+Enter adds to a runbook</span>}
             {mode === "runbooks" && (
               <>
@@ -336,7 +370,7 @@ export function Palette() {
             )}
             <span className="ml-auto shrink-0">Tab switches to {nextMode(mode)}</span>
           </footer>
-          {(statuses.data ?? []).filter((s) => s.state === "missing").map((s) => {
+          {(statuses.data ?? []).filter((s) => CORE_CLIS.includes(s.cli) && s.state === "missing").map((s) => {
             const cmd = installCommand(s.cli);
             return (
               <div key={`install-${s.cli}`} className="flex items-center gap-2 border-t border-line px-4 py-2 text-[12px]">

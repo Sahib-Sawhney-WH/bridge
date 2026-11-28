@@ -5,6 +5,7 @@ import { ariaMod, modLabel } from "../../lib/platform";
 import { useBridge } from "../../lib/store";
 import { AzSegment } from "./AzSegment";
 import { ContextSwitcher } from "./ContextSwitcher";
+import { KubeSegment } from "./KubeSegment";
 import { PacSegment } from "./PacSegment";
 import { UpdateNotice } from "../settings/UpdateNotice";
 
@@ -30,6 +31,12 @@ export function ContextBar() {
           <AzSegment az={context.data.az} />
           <span className="h-4 w-px bg-line" aria-hidden />
           <PacSegment pac={context.data.pac} />
+          {context.data.kube.state !== "missing" && (
+            <>
+              <span className="h-4 w-px bg-line" aria-hidden />
+              <KubeSegment kube={context.data.kube} />
+            </>
+          )}
         </>
       )}
       <div className="ml-auto flex items-center gap-1">

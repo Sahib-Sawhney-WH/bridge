@@ -1,0 +1,11 @@
+Azure Functions Core Tools
+Core Tools Version:       4.0.6280
+
+Usage: func [context] [context] <action> [-/--options]
+
+Contexts:
+  azure      Commands to log in to Azure and manage resources
+
+Actions:
+  init       Create a new Function App in the current folder.
+  start      Launches the functions runtime host

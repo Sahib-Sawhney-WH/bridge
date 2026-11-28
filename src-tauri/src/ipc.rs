@@ -115,7 +115,7 @@ pub fn run_command(
     let cli = argv
         .first()
         .and_then(|p| Cli::from_program(p))
-        .ok_or_else(|| AppError::Invalid("Only az and pac commands can run from Bridge.".into()))?;
+        .ok_or_else(|| AppError::Invalid("Only az, pac, azd, func and kubectl commands can run from Bridge.".into()))?;
     check_path(&state.catalog, &argv)?;
     // A refused run is not recorded in history: nothing ran.
     check_confirmation(&gate_for(&state, command_id.as_deref(), &argv), confirmation.as_deref())?;
@@ -265,7 +265,9 @@ pub fn shell_start(
     rows: u16,
 ) -> AppResult<()> {
     let out = app.clone();
-    let env = crate::contexts::store::env_for(&state.store.active());
+    let ctx = state.store.active();
+    crate::contexts::store::ensure_context_dirs(&ctx);
+    let env = crate::contexts::store::env_for(&ctx);
     let preferred = settings.store.get().ok().and_then(|s| s.default_shell);
     let launcher = crate::runner::shell::resolve_shell(preferred.as_deref(), env).launcher;
     state.runner.start_shell(
@@ -291,12 +293,15 @@ pub fn shell_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> AppResu
     state.runner.shell_resize(cols, rows)
 }
 
-use crate::contexts::{self, AppContext, PacProfile, Subscription};
+use crate::contexts::{self, AppContext, KubeContext, PacProfile, Subscription};
 
-/// Every az/pac launcher Bridge uses carries the active context's environment (AZURE_CONFIG_DIR).
+/// Every CLI launcher Bridge uses carries the active context's isolated environment
+/// (`AZURE_CONFIG_DIR`, `KUBECONFIG`, `AZD_CONFIG_DIR`).
 fn launcher_for(state: &AppState, cli: Cli) -> AppResult<crate::catalog::adapter::Launcher> {
     let mut l = state.catalog.launcher(cli).ok_or_else(|| AppError::CliMissing(cli.program().into()))?;
-    l.env.extend(crate::contexts::store::env_for(&state.store.active()));
+    let ctx = state.store.active();
+    crate::contexts::store::ensure_context_dirs(&ctx);
+    l.env.extend(crate::contexts::store::env_for(&ctx));
     Ok(l)
 }
 
@@ -306,7 +311,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + '
 
 #[tauri::command]
 pub async fn get_context(state: State<'_, AppState>) -> AppResult<AppContext> {
-    let env = crate::contexts::store::env_for(&state.store.active());
+    let ctx = state.store.active();
+    crate::contexts::store::ensure_context_dirs(&ctx);
+    let env = crate::contexts::store::env_for(&ctx);
     let with_env = |l: Option<crate::catalog::adapter::Launcher>| {
         l.map(|mut l| {
             l.env.extend(env.clone());
@@ -315,14 +322,29 @@ pub async fn get_context(state: State<'_, AppState>) -> AppResult<AppContext> {
     };
     let az = with_env(state.catalog.launcher(Cli::Az));
     let pac = with_env(state.catalog.launcher(Cli::Pac));
+    let kube = with_env(state.catalog.launcher(Cli::Kubectl));
     let az_task = tauri::async_runtime::spawn_blocking(move || contexts::az::state(az.as_ref()));
     let pac_task = tauri::async_runtime::spawn_blocking(move || contexts::pac::state(pac.as_ref()));
+    let kube_task = tauri::async_runtime::spawn_blocking(move || contexts::kube::state(kube.as_ref()));
     let ctx = AppContext {
         az: az_task.await.map_err(|e| AppError::Process(e.to_string()))?,
         pac: pac_task.await.map_err(|e| AppError::Process(e.to_string()))?,
+        kube: kube_task.await.map_err(|e| AppError::Process(e.to_string()))?,
     };
     state.contexts.remember(&ctx);
     Ok(ctx)
+}
+
+#[tauri::command]
+pub async fn list_kube_contexts(state: State<'_, AppState>) -> AppResult<Vec<KubeContext>> {
+    let l = launcher_for(&state, Cli::Kubectl)?;
+    blocking(move || contexts::kube::list(&l)).await
+}
+
+#[tauri::command]
+pub async fn select_kube_context(state: State<'_, AppState>, name: String) -> AppResult<()> {
+    let l = launcher_for(&state, Cli::Kubectl)?;
+    blocking(move || contexts::kube::use_context(&l, &name)).await
 }
 
 #[tauri::command]

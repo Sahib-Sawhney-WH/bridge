@@ -1,0 +1,26 @@
+{
+  "cli": "kubectl",
+  "version": "fixture",
+  "generatedAt": 1792300000000,
+  "skipped": [],
+  "commands": [
+    {
+      "id": "kubectl get", "cli": "kubectl", "path": ["get"],
+      "summary": "Display one or many resources.", "examples": [], "risk": "low", "status": "ga", "supportsJsonOutput": true,
+      "params": [
+        { "name": "--namespace", "aliases": ["-n"], "type": "string", "required": false, "help": "If present, the namespace scope for this CLI request." },
+        { "name": "--output", "aliases": ["-o"], "type": "string", "required": false, "help": "Output format." }
+      ],
+      "source": { "generatedFrom": "help", "cliVersion": "fixture" }
+    },
+    {
+      "id": "kubectl replace", "cli": "kubectl", "path": ["replace"],
+      "summary": "Replace a resource by file name or stdin.", "examples": [], "risk": "medium", "status": "ga", "supportsJsonOutput": false,
+      "params": [
+        { "name": "--filename", "aliases": ["-f"], "type": "file", "required": true, "help": "Files to replace." },
+        { "name": "--force", "aliases": [], "type": "bool", "required": false, "help": "Force delete and re-create." }
+      ],
+      "source": { "generatedFrom": "help", "cliVersion": "fixture" }
+    }
+  ]
+}

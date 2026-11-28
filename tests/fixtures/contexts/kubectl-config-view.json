@@ -1,0 +1,23 @@
+{
+  "kind": "Config",
+  "apiVersion": "v1",
+  "current-context": "aks-northwind-prod",
+  "contexts": [
+    {
+      "name": "aks-northwind-prod",
+      "context": {
+        "cluster": "northwind-prod-aks",
+        "namespace": "apps",
+        "user": "clusterUser_rg-prod_northwind-prod-aks"
+      }
+    },
+    {
+      "name": "aks-northwind-dev",
+      "context": {
+        "cluster": "northwind-dev-aks",
+        "namespace": "default",
+        "user": "clusterUser_rg-dev_northwind-dev-aks"
+      }
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+# Curated corrections on top of generated azd data. Never required for a command to work.
+commands:
+  "azd down":
+    summary: Delete the Azure resources provisioned for an azd environment.
+    risk: high
+  "azd up":
+    summary: Provision Azure resources and deploy your app in one step.
+    risk: medium
+  "azd deploy":
+    summary: Deploy your application's code to Azure.
+    risk: medium
+  "azd provision":
+    summary: Provision the Azure resources defined by your project.
+    risk: medium
+  "azd env set":
+    summary: Set an environment value for your azd environment (treated as secret in history).
+    risk: medium
+  "azd env list":
+    summary: List your azd environments.
+    risk: low

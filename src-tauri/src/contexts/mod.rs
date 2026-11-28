@@ -1,4 +1,5 @@
 pub mod az;
+pub mod kube;
 pub mod pac;
 pub mod store;
 
@@ -23,9 +24,27 @@ pub enum PacState {
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum KubeState {
+    Missing,
+    NoContext,
+    Active { context: String, cluster: Option<String>, namespace: Option<String> },
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KubeContext {
+    pub name: String,
+    pub cluster: Option<String>,
+    pub namespace: Option<String>,
+    pub current: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct AppContext {
     pub az: AzState,
     pub pac: PacState,
+    pub kube: KubeState,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -85,6 +104,9 @@ impl Contexts {
         if let PacState::SignedIn { environment_name: Some(env), .. } = &ctx.pac {
             out.insert("environment".into(), env.clone().into());
         }
+        if let KubeState::Active { context, .. } = &ctx.kube {
+            out.insert("kubeContext".into(), context.clone().into());
+        }
         serde_json::Value::Object(out)
     }
 }
@@ -104,12 +126,15 @@ mod tests {
                 user: "u".into(),
             },
             pac: PacState::SignedOut,
+            kube: KubeState::Active { context: "aks-prod".into(), cluster: Some("c1".into()), namespace: None },
         };
         let v = serde_json::to_value(&ctx).unwrap();
         assert_eq!(v["az"]["state"], "signedIn");
         assert_eq!(v["az"]["subscriptionName"], "Sub");
         assert!(v["az"]["tenantName"].is_null());
         assert_eq!(v["pac"]["state"], "signedOut");
+        assert_eq!(v["kube"]["state"], "active");
+        assert_eq!(v["kube"]["context"], "aks-prod");
     }
 
     #[test]
@@ -125,11 +150,13 @@ mod tests {
                 user: "u".into(),
             },
             pac: PacState::SignedIn { profile_name: None, user: "u".into(), environment_name: Some("Dev".into()), environment_url: None },
+            kube: KubeState::Active { context: "aks-prod".into(), cluster: None, namespace: None },
         });
         let s = c.snapshot();
         assert_eq!(s["tenant"], "Northwind");
         assert_eq!(s["subscription"], "Sub");
         assert_eq!(s["environment"], "Dev");
+        assert_eq!(s["kubeContext"], "aks-prod");
         // After a switch the old tenant must not be recorded against the next run.
         c.forget();
         assert_eq!(c.snapshot(), serde_json::json!({}));

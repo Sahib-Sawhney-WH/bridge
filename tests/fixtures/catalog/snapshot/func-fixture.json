@@ -1,0 +1,17 @@
+{
+  "cli": "func",
+  "version": "fixture",
+  "generatedAt": 1792300000000,
+  "skipped": [],
+  "commands": [
+    {
+      "id": "func azure functionapp publish", "cli": "func", "path": ["azure", "functionapp", "publish"],
+      "summary": "Publish the local functions project to Azure.", "examples": [], "risk": "medium", "status": "ga", "supportsJsonOutput": false,
+      "params": [
+        { "name": "--slot", "aliases": ["-s"], "type": "string", "required": false, "help": "Deployment slot name." },
+        { "name": "--force", "aliases": [], "type": "bool", "required": false, "help": "Force publish even if remote settings differ." }
+      ],
+      "source": { "generatedFrom": "help", "cliVersion": "fixture" }
+    }
+  ]
+}

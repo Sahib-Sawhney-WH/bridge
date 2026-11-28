@@ -1,0 +1,13 @@
+# Live dropdowns for kubectl parameters. Runs in the active Bridge context's KUBECONFIG.
+resolvers:
+  kubectl-namespace:
+    params: ["--namespace", "-n"]
+    cli: kubectl
+    argv: ["kubectl", "get", "ns", "-o", "json"]
+    parse: json
+    value: metadata.name
+  kubectl-context:
+    params: ["--context"]
+    cli: kubectl
+    argv: ["kubectl", "config", "get-contexts", "-o", "name"]
+    parse: lines

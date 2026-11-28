@@ -34,8 +34,32 @@ pub struct ContextPatch {
     pub pac_environment: Option<String>,
 }
 
+/// Per-context environment variables. Default leaves everything unset (using `~/.azure`, `~/.kube/config`, `~/.azd`).
+/// Non-default contexts isolate `az` (`AZURE_CONFIG_DIR`), `kubectl` (`KUBECONFIG`), and `azd` (`AZD_CONFIG_DIR`)
+/// under `~/.bridge/contexts/<id>/`. `func` inherits `AZURE_CONFIG_DIR`.
 pub fn env_for(ctx: &Context) -> Vec<(String, String)> {
-    ctx.az_config_dir.as_ref().map(|d| vec![("AZURE_CONFIG_DIR".to_string(), d.to_string_lossy().into_owned())]).unwrap_or_default()
+    let Some(az_dir) = ctx.az_config_dir.as_ref() else {
+        return vec![];
+    };
+    let mut env = vec![("AZURE_CONFIG_DIR".to_string(), az_dir.to_string_lossy().into_owned())];
+    if let Some(base) = az_dir.parent() {
+        env.push(("KUBECONFIG".to_string(), base.join("kube").join("config").to_string_lossy().into_owned()));
+        env.push(("AZD_CONFIG_DIR".to_string(), base.join("azd").to_string_lossy().into_owned()));
+    }
+    env
+}
+
+/// Ensures the per-context `az`, `kube`, and `azd` directories exist (also upgrades contexts created
+/// before Part F). Best-effort; Default has no isolated directories.
+pub fn ensure_context_dirs(ctx: &Context) {
+    let Some(az_dir) = ctx.az_config_dir.as_ref() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(az_dir);
+    if let Some(base) = az_dir.parent() {
+        let _ = std::fs::create_dir_all(base.join("kube"));
+        let _ = std::fs::create_dir_all(base.join("azd"));
+    }
 }
 
 fn default_context() -> Context {
@@ -150,8 +174,11 @@ impl ContextStore {
             return Err(AppError::Invalid(format!("A context called '{name}' already exists.")));
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let dir = self.root.join(&id).join("az");
+        let base = self.root.join(&id);
+        let dir = base.join("az");
         std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(base.join("kube"))?;
+        std::fs::create_dir_all(base.join("azd"))?;
         let now = crate::catalog::cache::now_ms() as i64;
         sqlx::query("INSERT INTO contexts (id, name, production, az_config_dir, created_at) VALUES (?, ?, ?, ?, ?)")
             .bind(&id)
@@ -269,8 +296,18 @@ mod tests {
         let c = s.create("  Contoso  ", true).await.unwrap();
         assert_eq!((c.name.as_str(), c.production), ("Contoso", true));
         let dir = c.az_config_dir.clone().unwrap();
+        let base = dir.parent().unwrap();
         assert!(dir.is_dir() && dir.starts_with(&r));
-        assert_eq!(env_for(&c), vec![("AZURE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned())]);
+        assert!(base.join("kube").is_dir());
+        assert!(base.join("azd").is_dir());
+        assert_eq!(
+            env_for(&c),
+            vec![
+                ("AZURE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()),
+                ("KUBECONFIG".to_string(), base.join("kube").join("config").to_string_lossy().into_owned()),
+                ("AZD_CONFIG_DIR".to_string(), base.join("azd").to_string_lossy().into_owned()),
+            ]
+        );
         assert_eq!(s.list().await.unwrap()[0].id, DEFAULT_ID);
     }
 

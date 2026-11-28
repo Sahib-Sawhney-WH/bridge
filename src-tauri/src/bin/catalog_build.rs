@@ -3,7 +3,10 @@ use std::path::PathBuf;
 
 use bridge_lib::catalog::adapter::CliAdapter;
 use bridge_lib::catalog::az::AzAdapter;
+use bridge_lib::catalog::azd::AzdAdapter;
 use bridge_lib::catalog::cache::{self, CatalogFile};
+use bridge_lib::catalog::func::FuncAdapter;
+use bridge_lib::catalog::kubectl::KubectlAdapter;
 use bridge_lib::catalog::overlay;
 use bridge_lib::catalog::pac::PacAdapter;
 
@@ -14,6 +17,9 @@ fn main() {
     let adapters: Vec<Box<dyn CliAdapter>> = vec![
         Box::new(AzAdapter::new(root.join("scripts").join("az_dump_commands.py"))),
         Box::new(PacAdapter::new()),
+        Box::new(AzdAdapter::new()),
+        Box::new(FuncAdapter::new()),
+        Box::new(KubectlAdapter::new()),
     ];
     let mut failed = false;
     for a in adapters {

@@ -1,0 +1,4 @@
+[
+  { "Name": "dev", "IsDefault": true, "DotEnvPath": "/work/.azure/dev/.env" },
+  { "Name": "prod", "IsDefault": false, "DotEnvPath": "/work/.azure/prod/.env" }
+]

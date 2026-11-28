@@ -18,7 +18,7 @@ export const RESERVED: readonly string[] = [
   "erroractionpreference", "psnativecommandargumentpassing", "verbosepreference", "confirmpreference",
   "psdefaultparametervalues", "epochseconds", "srandom", "bash_argv0", "optind", "funcnest", "iswindows",
   "islinux", "ismacos", "iscoreclr", "switch", "stacktrace", "pscmdlet", "psboundparameters", "psscriptroot",
-  "pscommandpath", "rb_out", "rb_item", "rb_failed", "rb_total", "rb_status",
+  "pscommandpath", "rb_out", "rb_item", "rb_failed", "rb_total", "rb_status", "kubeconfig", "azd_config_dir",
 ];
 
 /** Splits one argv element into literals and `${name}` placeholders. `$${` is a literal `${`. */

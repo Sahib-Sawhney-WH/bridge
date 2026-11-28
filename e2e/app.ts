@@ -15,7 +15,7 @@ const PORT = 9223;
  * Returns a getter, because the page only exists once beforeAll has run. The getter's `home` is
  * the BRIDGE_HOME directory, so a spec can read the files Bridge wrote.
  */
-export function launchApp(): (() => Page) & { home: string } {
+export function launchApp(extraEnv: Record<string, string> = {}): (() => Page) & { home: string } {
   const home = mkdtempSync(join(tmpdir(), "bridge-e2e-"));
   let app: ChildProcess | undefined;
   let browser: Browser | undefined;
@@ -29,6 +29,7 @@ export function launchApp(): (() => Page) & { home: string } {
         ...process.env,
         BRIDGE_FAKE_RUNNER: "1",
         BRIDGE_HOME: home,
+        ...extraEnv,
         // Its own WebView2 profile, so another Bridge build running on this machine (with other
         // browser arguments) can't block this one.
         WEBVIEW2_USER_DATA_FOLDER: join(tmpdir(), `${basename(home)}-webview`),

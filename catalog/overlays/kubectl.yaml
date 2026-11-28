@@ -1,0 +1,32 @@
+# Curated corrections on top of generated kubectl data. Never required for a command to work.
+commands:
+  "kubectl delete":
+    summary: Delete Kubernetes resources from the active cluster.
+    risk: high
+  "kubectl drain":
+    summary: Safely evict pods and drain a node for maintenance.
+    risk: high
+  "kubectl cordon":
+    summary: Mark a node unschedulable so new pods aren't placed on it.
+    risk: high
+  "kubectl replace":
+    summary: Replace a resource from a file (high risk when --force is set).
+    risk: medium
+  "kubectl apply":
+    summary: Apply a configuration file to the active cluster.
+    risk: medium
+  "kubectl scale":
+    summary: Change the replica count of a deployment, replica set or stateful set.
+    risk: medium
+  "kubectl rollout":
+    summary: Manage a workload rollout.
+    risk: medium
+  "kubectl rollout restart":
+    summary: Trigger a rolling restart of a workload.
+    risk: medium
+  "kubectl rollout undo":
+    summary: Roll back a workload to a previous revision.
+    risk: medium
+  "kubectl get":
+    summary: List or inspect Kubernetes resources in the active cluster.
+    risk: low

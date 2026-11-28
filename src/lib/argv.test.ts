@@ -182,3 +182,27 @@ describe("pac --json table switch", () => {
     expect(requestsJson(["az", "group", "list", "--json"])).toBe(false);
   });
 });
+
+describe("kubectl and azd -o json table switch", () => {
+  const kubectlGet: CommandSchema = {
+    id: "kubectl get",
+    cli: "kubectl",
+    path: ["get"],
+    summary: "List Kubernetes resources",
+    examples: [],
+    risk: "low",
+    supportsJsonOutput: true,
+    params: [
+      { name: "--namespace", aliases: ["-n"], type: "string", required: false, help: "Namespace" },
+      { name: "--output", aliases: ["-o"], type: "string", required: false, help: "Output format" },
+    ],
+    source: { generatedFrom: "help", cliVersion: "1.31.2" },
+  };
+
+  test("tableArgs returns -o json even when --output is in params, and asTable replaces it cleanly", () => {
+    expect(tableArgs(kubectlGet)).toEqual(["-o", "json"]);
+    expect(canShowTable(kubectlGet)).toBe(true);
+    const built = buildCommand(kubectlGet, { "--namespace": "apps", "--output": "wide" }, { asTable: true });
+    expect(built.argv).toEqual(["kubectl", "get", "--namespace", "apps", "-o", "json"]);
+  });
+});

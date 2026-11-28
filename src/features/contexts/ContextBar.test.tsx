@@ -26,6 +26,8 @@ vi.mock("../../lib/ipc", () => ({
     listPacProfiles: () => listPacProfiles(),
     selectPacProfile: (index: number) => selectPacProfile(index),
     selectEnvironment: () => Promise.resolve(),
+    listKubeContexts: () => Promise.resolve([]),
+    selectKubeContext: () => Promise.resolve(),
     updateStatus: () => Promise.resolve(null),
   },
 }));
@@ -33,6 +35,7 @@ vi.mock("../../lib/ipc", () => ({
 const signedIn: AppContext = {
   az: { state: "signedIn", tenantId: "t", tenantName: "Northwind Traders", subscriptionId: "s1", subscriptionName: "Northwind-Prod-01", user: "ines@northwind.com" },
   pac: { state: "signedIn", profileName: "prod", user: "ines@northwind.com", environmentName: "Northwind (default)", environmentUrl: null },
+  kube: { state: "missing" },
 };
 
 function renderBar() {
@@ -83,7 +86,7 @@ test("switch subscription", async () => {
 });
 
 test("signed out offers sign in through the terminal", async () => {
-  context = { az: { state: "signedOut" }, pac: { state: "missing" } };
+  context = { az: { state: "signedOut" }, pac: { state: "missing" }, kube: { state: "missing" } };
   renderBar();
   await userEvent.click(await screen.findByRole("button", { name: /Azure: Signed out/ }));
   await userEvent.click(screen.getByRole("button", { name: "Sign in with a device code" }));
@@ -92,11 +95,24 @@ test("signed out offers sign in through the terminal", async () => {
 });
 
 test("missing CLI shows the shared install command", async () => {
-  context = { az: { state: "missing" }, pac: { state: "signedOut" } };
+  context = { az: { state: "missing" }, pac: { state: "signedOut" }, kube: { state: "missing" } };
   renderBar();
   await userEvent.click(await screen.findByRole("button", { name: /Azure: Azure CLI not found/ }));
   expect(screen.getByText("winget install Microsoft.AzureCLI")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+});
+
+test("kube segment appears only when kubectl is installed", async () => {
+  renderBar();
+  await screen.findByText("Northwind Traders");
+  expect(screen.queryByRole("button", { name: /Kubernetes:/ })).toBeNull();
+
+  context = {
+    ...signedIn,
+    kube: { state: "active", context: "aks-northwind-prod", cluster: "northwind-prod-aks", namespace: "apps" },
+  };
+  renderBar();
+  expect(await screen.findByRole("button", { name: "Kubernetes: aks-northwind-prod" })).toBeInTheDocument();
 });
 
 test("shows an error when subscriptions fail to load", async () => {
