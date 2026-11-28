@@ -1,6 +1,6 @@
 # Bridge
 
-Find an `az` or `pac` command by describing what you want to do, fill in a form that shows the exact command as you type, and run it in the built-in terminal.
+Find an `az`, `pac`, `azd`, `func` or `kubectl` command by describing what you want to do, fill in a form that shows the exact command as you type, and run it in the built-in terminal.
 
 ## Requirements
 
@@ -13,6 +13,10 @@ Bridge runs on **Windows 11**, **macOS 12+** and **Linux**.
 - **Power Platform CLI (`pac`):**
   - Windows: `winget install Microsoft.PowerAppsCLI` (or `dotnet tool install --global Microsoft.PowerApps.CLI.Tool`)
   - macOS / Linux: `dotnet tool install --global Microsoft.PowerApps.CLI.Tool`
+- **Optional CLIs** (appear in the palette automatically when installed):
+  - **Azure Developer CLI (`azd`):** `winget install Microsoft.Azd` (Windows), `brew install azd` (macOS/Linux)
+  - **Azure Functions Core Tools (`func`):** `winget install Microsoft.Azure.FunctionsCoreTools` (Windows), `brew install azure-functions-core-tools@4` (macOS), `npm install -g azure-functions-core-tools@4` (Linux)
+  - **Kubernetes CLI (`kubectl`):** `winget install Kubernetes.kubectl` (Windows), `brew install kubectl` (macOS), `sudo snap install kubectl --classic` (Linux, or `az aks install-cli`)
 - **For development:** Rust (rustup), Node 24 or later, pnpm, plus platform build tools (Windows: Visual Studio Build Tools with C++; macOS: Xcode Command Line Tools; Linux: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`, `build-essential`).
 
 ## Develop
@@ -32,14 +36,16 @@ pnpm release                                      # release build: MSI and MSIX 
 
 ## Contexts and guardrails
 
-- Each context has its own Azure sign-in folder (`AZURE_CONFIG_DIR`), so you can stay signed in to several tenants at once. The Default context uses your normal `~/.azure`.
+- Each non-default context isolates Azure (`AZURE_CONFIG_DIR`), Kubernetes (`KUBECONFIG=~/.bridge/contexts/<id>/kube/config`) and Azure Developer CLI (`AZD_CONFIG_DIR=~/.bridge/contexts/<id>/azd`), so you can stay signed in to several client tenants and AKS clusters at once. `func` inherits `AZURE_CONFIG_DIR`. The Default context uses your normal `~/.azure`, `~/.kube/config` and `~/.azd`.
+- When `kubectl` is installed, a **Cluster** switcher appears in the top bar to switch Kubernetes contexts inside the active Bridge context (`kubectl config use-context`). Running `az aks get-credentials` in a context writes straight to that context's kubeconfig.
 - pac profiles are machine-wide, so a context only remembers which profile and environment to select.
-- High-risk commands ask you to press Run twice. In a production context they ask you to type the resource name instead.
+- High-risk commands (including `kubectl delete`, `drain`, `cordon`, `replace --force`, and `azd down`) ask you to press Run twice. In a production context they ask you to type the resource name instead.
+- Secret flags (`--password`, `--token`, `--client-key`, `kubectl create secret --from-literal`, and `azd env set` values) are masked in previews, history and logs.
 - Limit: commands you type yourself in the terminal pane are not checked. That pane is the raw terminal.
 
 ## Live dropdowns
 
-Some fields (resource group, location, subscription, key vault, Power Platform environment) offer a
+Some fields (resource group, location, subscription, key vault, Power Platform environment, Kubernetes namespace and context, `azd` environment) offer a
 list of real values from the active context.
 - **When it loads:** only when you open the field or press its refresh button. Picking a command
   never runs anything.

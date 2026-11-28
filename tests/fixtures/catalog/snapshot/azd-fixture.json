@@ -1,0 +1,25 @@
+{
+  "cli": "azd",
+  "version": "fixture",
+  "generatedAt": 1792300000000,
+  "skipped": [],
+  "commands": [
+    {
+      "id": "azd down", "cli": "azd", "path": ["down"],
+      "summary": "Delete Azure resources for an application.", "examples": [], "risk": "high", "status": "ga", "supportsJsonOutput": false,
+      "params": [
+        { "name": "--environment", "aliases": ["-e"], "type": "string", "required": false, "help": "The name of the environment to use." },
+        { "name": "--force", "aliases": [], "type": "bool", "required": false, "help": "Does not require confirmation before it deletes resources." }
+      ],
+      "source": { "generatedFrom": "help", "cliVersion": "fixture" }
+    },
+    {
+      "id": "azd env set", "cli": "azd", "path": ["env", "set"],
+      "summary": "Manage your environment settings.", "examples": [], "risk": "medium", "status": "ga", "supportsJsonOutput": false,
+      "params": [
+        { "name": "--environment", "aliases": ["-e"], "type": "string", "required": false, "help": "The name of the environment to use." }
+      ],
+      "source": { "generatedFrom": "help", "cliVersion": "fixture" }
+    }
+  ]
+}
