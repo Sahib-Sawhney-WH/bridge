@@ -9,19 +9,16 @@ pub fn bridge_home() -> PathBuf {
 }
 
 /// True when `path` is a regular file that can be executed on this platform.
+#[cfg(unix)]
 pub fn is_executable(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    use std::os::unix::fs::PermissionsExt;
+    path.is_file() && std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+/// True when `path` is a regular file that can be executed on this platform.
+#[cfg(not(unix))]
+pub fn is_executable(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// First executable file named one of `names` in any `PATH` directory, then in `extra_dirs`.
