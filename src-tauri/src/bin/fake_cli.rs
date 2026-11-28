@@ -5,6 +5,9 @@
 //! create`, `az ad group member list`, `az ad sp create-for-rbac`) print their fictional fixtures under tests/fixtures/runbooks/outputs.
 //! An argument ending in `@fail.example` makes the call fail, like the `fail` argument.
 const GROUP_LIST: &str = include_str!("../../../tests/fixtures/resolvers/az-group-list.json");
+const KUBECTL_NS_LIST: &str = include_str!("../../../tests/fixtures/resolvers/kubectl-ns-list.json");
+const AZD_ENV_LIST: &str = include_str!("../../../tests/fixtures/resolvers/azd-env-list.json");
+const KUBECTL_CONFIG_VIEW: &str = include_str!("../../../tests/fixtures/contexts/kubectl-config-view.json");
 const PAC_ADMIN_CREATE: &str = include_str!("../../../tests/fixtures/runbooks/outputs/pac-admin-create.json");
 const AD_GROUP_MEMBER_LIST: &str = include_str!("../../../tests/fixtures/runbooks/outputs/az-ad-group-member-list.json");
 const AD_SP_CREATE_FOR_RBAC: &str = include_str!("../../../tests/fixtures/runbooks/outputs/az-ad-sp-create-for-rbac.json");
@@ -26,6 +29,9 @@ fn json_fixture(args: &[String]) -> Option<&'static str> {
         .collect();
     match path.as_slice() {
         ["group", "list"] => Some(GROUP_LIST),
+        ["get", "ns"] => Some(KUBECTL_NS_LIST),
+        ["env", "list"] => Some(AZD_ENV_LIST),
+        ["config", "view"] => Some(KUBECTL_CONFIG_VIEW),
         ["admin", "create"] => Some(PAC_ADMIN_CREATE),
         ["ad", "group", "member", "list"] => Some(AD_GROUP_MEMBER_LIST),
         ["ad", "sp", "create-for-rbac"] => Some(AD_SP_CREATE_FOR_RBAC),
@@ -93,6 +99,16 @@ mod tests {
         let sp = json_fixture(&args(&["ad", "sp", "create-for-rbac", "--name", "n", "-o", "json"])).expect("sp fixture");
         let value: serde_json::Value = serde_json::from_str(sp).expect("sp fixture is JSON");
         assert_eq!(value["displayName"], "bridge-e2e");
+    }
+
+    #[test]
+    fn kubectl_and_azd_fixtures_answer_json() {
+        let ns = json_fixture(&args(&["get", "ns", "-o", "json"])).expect("ns fixture");
+        assert!(ns.contains("kube-system"));
+        let cfg = json_fixture(&args(&["config", "view", "-o", "json"])).expect("kubeconfig fixture");
+        assert!(cfg.contains("aks-northwind-prod"));
+        let env = json_fixture(&args(&["env", "list", "--output", "json"])).expect("azd env fixture");
+        assert!(env.contains("prod"));
     }
 
     #[test]

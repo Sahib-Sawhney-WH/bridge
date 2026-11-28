@@ -18,6 +18,9 @@ use std::sync::Arc;
 
 use catalog::adapter::{CliAdapter, Launcher};
 use catalog::az::AzAdapter;
+use catalog::azd::AzdAdapter;
+use catalog::func::FuncAdapter;
+use catalog::kubectl::KubectlAdapter;
 use catalog::pac::PacAdapter;
 use catalog::service::CatalogService;
 use tauri::{Emitter, Manager};
@@ -70,14 +73,26 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().pubkey(update::UPDATER_PUBKEY).build())
         .setup(|app| {
             let (adapters, snapshot): (Vec<Arc<dyn CliAdapter>>, PathBuf) = if fake_mode() {
-                (
-                    vec![Arc::new(FakeAdapter(catalog::schema::Cli::Az)), Arc::new(FakeAdapter(catalog::schema::Cli::Pac))],
-                    paths::fixtures_dir().join("catalog").join("snapshot"),
-                )
+                let mut list: Vec<Arc<dyn CliAdapter>> = vec![
+                    Arc::new(FakeAdapter(catalog::schema::Cli::Az)),
+                    Arc::new(FakeAdapter(catalog::schema::Cli::Pac)),
+                ];
+                if std::env::var("BRIDGE_FAKE_OPTIONAL_CLIS").is_ok_and(|v| v == "1") {
+                    list.push(Arc::new(FakeAdapter(catalog::schema::Cli::Azd)));
+                    list.push(Arc::new(FakeAdapter(catalog::schema::Cli::Func)));
+                    list.push(Arc::new(FakeAdapter(catalog::schema::Cli::Kubectl)));
+                }
+                (list, paths::fixtures_dir().join("catalog").join("snapshot"))
             } else {
                 let script = resource(app, "scripts/az_dump_commands.py", "scripts/az_dump_commands.py");
                 (
-                    vec![Arc::new(AzAdapter::new(script)), Arc::new(PacAdapter::new())],
+                    vec![
+                        Arc::new(AzAdapter::new(script)),
+                        Arc::new(PacAdapter::new()),
+                        Arc::new(AzdAdapter::new()),
+                        Arc::new(FuncAdapter::new()),
+                        Arc::new(KubectlAdapter::new()),
+                    ],
                     resource(app, "catalog", "resources/catalog"),
                 )
             };
@@ -126,6 +141,8 @@ pub fn run() {
             ipc::list_pac_profiles,
             ipc::select_pac_profile,
             ipc::select_environment,
+            ipc::list_kube_contexts,
+            ipc::select_kube_context,
             ipc::list_history,
             ipc::run_gate,
             ipc::list_contexts,
