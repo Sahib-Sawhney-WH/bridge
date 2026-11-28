@@ -123,6 +123,7 @@ A step can keep one part of its result for the steps after it, and a later step 
 ## Settings and themes
 
 - Press **Ctrl+,** (**Cmd+,** on macOS) or pick **Settings** in the palette to open Settings. **Esc** closes it.
+- **Audit export:** Open **Export audit…** from the palette's History tab or Settings to filter execution history by date range, context, CLI, outcome, production flag, or command text, and export redacted logs to **CSV** (with spreadsheet formula neutralization), **JSON**, or **JSON Lines (JSONL)**. Secret values are never stored or exported.
 - **Keyboard shortcuts:** macOS uses **Cmd** (**Cmd+K**, **Cmd+Enter**, **Cmd+`**, **Cmd+,**, **Cmd+O**, and **Cmd+C**/**Cmd+V** in the terminal so **Ctrl+C** and **Ctrl+K** keep working in your shell). Windows and Linux use **Ctrl**.
 - **Theme:** System, Light or Dark. System follows your OS and changes while Bridge is open. A change applies at once, with no restart. The terminal follows the theme.
 - **Default shell:** chooses the shell opened in the built-in terminal (Automatic uses Windows PowerShell 5.1 on Windows, `$SHELL` falling back to `/bin/zsh` on macOS and `/bin/bash` on Linux, and offers installed alternatives including `pwsh`). Changing it restarts the embedded shell.

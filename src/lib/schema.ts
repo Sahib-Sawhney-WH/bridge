@@ -57,7 +57,24 @@ export type HistoryEntry = {
   context: Record<string, unknown>;
   exitCode: number | null;
   durationMs: number;
+  confirmation?: string;
+  policyBlocked?: boolean;
 };
+
+export type AuditOutcome = "all" | "success" | "failed" | "blocked";
+export type AuditFormat = "csv" | "json" | "jsonl";
+export type HistoryFilter = {
+  query?: string;
+  cli?: Cli;
+  contextName?: string;
+  fromTs?: number;
+  toTs?: number;
+  outcome?: AuditOutcome;
+  productionOnly?: boolean;
+  limit?: number;
+};
+export type AuditQueryResult = { total: number; entries: HistoryEntry[]; contexts: string[] };
+export type AuditExportResult = { path: string; count: number };
 
 export type AzState =
   | { state: "missing" }

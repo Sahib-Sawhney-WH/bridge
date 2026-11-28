@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, ClockCounterClockwise, DownloadSimple, GearSix, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
+import { BookOpen, ClockCounterClockwise, DownloadSimple, Export, GearSix, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
 import { formatCount } from "../../lib/format";
 import { ipc } from "../../lib/ipc";
 import { ariaMod, hasPrimaryMod, modLabel } from "../../lib/platform";
@@ -321,8 +321,12 @@ export function Palette() {
                           <ListPlus size={14} weight="regular" aria-hidden />
                         </button>
                       )}
-                      <span className={`shrink-0 text-[12px] ${item.entry.exitCode === 0 ? "text-faint" : "text-danger"}`}>
-                        {item.entry.exitCode === 0 ? when(item.entry.ts) : `exit ${item.entry.exitCode ?? "?"}`}
+                      <span className={`shrink-0 text-[12px] ${item.entry.policyBlocked || item.entry.exitCode !== 0 ? "text-danger" : "text-faint"}`}>
+                        {item.entry.policyBlocked
+                          ? "blocked"
+                          : item.entry.exitCode === 0
+                            ? when(item.entry.ts)
+                            : `exit ${item.entry.exitCode ?? "?"}`}
                       </span>
                     </>
                   )}
@@ -369,7 +373,19 @@ export function Palette() {
                 </Popover.Root>
               );
             })()}
-            {mode === "history" && <span>Alt+Enter adds to a runbook</span>}
+            {mode === "history" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => useBridge.getState().openAuditExport()}
+                  className="flex items-center gap-1 rounded-ctl px-1.5 py-0.5 text-muted hover:bg-bg hover:text-fg"
+                >
+                  <Export size={14} weight="regular" aria-hidden />
+                  Export audit…
+                </button>
+                <span>Alt+Enter adds to a runbook</span>
+              </>
+            )}
             {mode === "runbooks" && (
               <>
                 <button

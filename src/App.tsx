@@ -5,6 +5,7 @@ import { ContextBar } from "./features/contexts/ContextBar";
 import { ConfirmDialog } from "./features/guardrails/ConfirmDialog";
 import { LoopConfirmDialog } from "./features/guardrails/LoopConfirmDialog";
 import { AddToRunbookDialog } from "./features/runbooks/AddToRunbookDialog";
+import { AuditExportDialog } from "./features/audit/AuditExportDialog";
 import { RUNBOOKS_KEY, useRunbook } from "./features/runbooks/store";
 import { Palette } from "./features/palette/Palette";
 import { SETTINGS_KEY, UPDATE_KEY } from "./features/settings/keys";
@@ -153,6 +154,7 @@ export function App() {
       </PanelGroup>
       <Palette />
       <SettingsDialog />
+      <AuditExportDialog />
       <ConfirmDialog />
       <LoopConfirmDialog />
       <AddToRunbookDialog />

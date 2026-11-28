@@ -135,12 +135,8 @@ pub fn run_command(
     let ctx = state.store.active();
     let app_ctx = state.contexts.last_state();
     let policy = policy::read_admin_policy();
-    // A refused run is not recorded in history: nothing ran.
-    check_confirmation(
-        &gate_with(&state.catalog, &ctx, app_ctx.as_ref(), &policy, command_id.as_deref(), &argv),
-        confirmation.as_deref(),
-    )?;
-    let launcher = launcher_for_ctx(&state, cli, &ctx)?;
+    let gate = gate_with(&state.catalog, &ctx, app_ctx.as_ref(), &policy, command_id.as_deref(), &argv);
+    let policy_confirm = policy.requires_typed_confirm(command_id.as_deref(), &argv).is_some();
     let matched_id = crate::guardrails::match_catalog_id(&argv, |id| state.catalog.command(id).is_some());
     let schema = command_id
         .as_deref()
@@ -155,8 +151,37 @@ pub fn run_command(
         obj.insert("production".into(), effective_production.into());
     }
     let context = with_runbook(context, runbook.as_ref());
+    if let Err(err) = check_confirmation(&gate, confirmation.as_deref()) {
+        if let AppError::PolicyBlocked(ref reason) = err {
+            let mut blocked_ctx = context;
+            if let Some(obj) = blocked_ctx.as_object_mut() {
+                obj.insert("policyBlockedReason".into(), reason.clone().into());
+            }
+            let mut blocked_entry = build_entry(
+                crate::catalog::cache::now_ms() as i64,
+                cli,
+                command_id,
+                &argv,
+                schema.as_ref(),
+                blocked_ctx,
+            );
+            blocked_entry.policy_blocked = true;
+            let history = state.history.clone();
+            tauri::async_runtime::spawn(async move {
+                record_run(&history, blocked_entry, None, 0).await;
+            });
+        }
+        return Err(err);
+    }
+    let launcher = launcher_for_ctx(&state, cli, &ctx)?;
     // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
-    let base = build_entry(crate::catalog::cache::now_ms() as i64, cli, command_id, &argv, schema.as_ref(), context);
+    let mut base = build_entry(crate::catalog::cache::now_ms() as i64, cli, command_id, &argv, schema.as_ref(), context);
+    base.confirmation = Some(match gate {
+        crate::guardrails::Gate::TypeName { .. } if policy_confirm => "policy_typeName".into(),
+        crate::guardrails::Gate::TypeName { .. } => "typeName".into(),
+        crate::guardrails::Gate::Repeat => "repeat".into(),
+        crate::guardrails::Gate::None | crate::guardrails::Gate::Blocked { .. } => "none".into(),
+    });
     let (out_app, out_id) = (app.clone(), run_id.clone());
     let (exit_app, exit_id) = (app, run_id.clone());
     let history = state.history.clone();
@@ -267,6 +292,8 @@ pub fn build_entry(
         context,
         exit_code: None,
         duration_ms: 0,
+        confirmation: None,
+        policy_blocked: false,
     }
 }
 
@@ -280,6 +307,54 @@ async fn record_run(history: &History, base: NewEntry, exit_code: Option<i32>, d
 #[tauri::command]
 pub async fn list_history(state: State<'_, AppState>, query: Option<String>, limit: i64) -> AppResult<Vec<crate::history::HistoryEntry>> {
     state.history.list(query.as_deref().filter(|q| !q.is_empty()), limit.clamp(1, 500)).await
+}
+
+#[tauri::command]
+pub async fn query_audit(
+    state: State<'_, AppState>,
+    filter: crate::history::HistoryFilter,
+) -> AppResult<crate::history::AuditQueryResult> {
+    state.history.query_filtered(&filter, 50).await
+}
+
+#[tauri::command]
+pub async fn export_audit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    filter: crate::history::HistoryFilter,
+    format: crate::audit::AuditFormat,
+) -> AppResult<Option<crate::audit::AuditExportResult>> {
+    let mut full_filter = filter.clone();
+    full_filter.limit = None;
+    let queried = state.history.query_filtered(&full_filter, 100_000).await?;
+    let count = queried.entries.len();
+    let exported_at = crate::catalog::cache::now_ms() as i64;
+    let version = app.package_info().version.to_string();
+    let text = crate::audit::format_audit(&queried.entries, &filter, format, exported_at, &version)?;
+    let ext = format.extension();
+    let file_name = format!("bridge-audit.{ext}");
+    let path = blocking(move || {
+        let path = if crate::fake_mode() {
+            let dir = crate::paths::bridge_home().join("exports");
+            std::fs::create_dir_all(&dir)?;
+            dir.join(&file_name)
+        } else {
+            let picked = app
+                .dialog()
+                .file()
+                .set_file_name(&file_name)
+                .add_filter(format.filter_label(), &[ext])
+                .blocking_save_file();
+            match picked {
+                Some(p) => p.into_path().map_err(|e| AppError::Process(e.to_string()))?,
+                None => return Ok(None),
+            }
+        };
+        crate::audit::write_atomic(&path, text.as_bytes())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await?;
+    Ok(path.map(|p| crate::audit::AuditExportResult { path: p, count }))
 }
 
 #[tauri::command]

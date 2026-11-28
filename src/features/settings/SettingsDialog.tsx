@@ -242,6 +242,20 @@ function Form({ settings }: { settings: Settings }) {
         </p>
       </form>
 
+      <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
+        <div className="grid gap-0.5">
+          <span className="text-[12px] font-medium text-muted">Audit log</span>
+          <span className="text-[12px] text-muted">Export filtered, redacted command history to CSV, JSON, or JSONL.</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => useBridge.getState().openAuditExport()}
+          className="shrink-0 rounded-ctl border border-line-strong px-3 py-1.5 text-fg hover:bg-bg"
+        >
+          Export audit log…
+        </button>
+      </div>
+
       {settings.policy?.active && (
         <section aria-label="Organization policy" className="grid gap-1.5 border-t border-line pt-4">
           <h3 className="text-[12px] font-medium text-muted">Organization policy</h3>

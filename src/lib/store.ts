@@ -67,6 +67,8 @@ type BridgeState = {
   paletteOpen: boolean;
   /** The Settings dialog (Ctrl+,). */
   settingsOpen: boolean;
+  /** The Audit Export dialog. */
+  auditExportOpen: boolean;
   activeContext: Context | null;
   confirm: Confirm | null;
   /** "Show results as a table": adds `-o json` (az) or `--json` (pac) to the argv. Off by default, reset per command. */
@@ -96,6 +98,8 @@ type BridgeState = {
   /** Opens Settings unless another dialog or a confirmation is open: closing Settings over one would
    *  drop that dialog's Ctrl+Enter guard. Every entry point (Ctrl+,, the gear, the palette) uses this. */
   openSettings: () => void;
+  setAuditExportOpen: (open: boolean) => void;
+  openAuditExport: () => void;
   startRun: (run: RunState) => void;
   finishRun: (runId: string, exitCode: number | null, durationMs: number) => void;
   failRun: (runId: string, error: string) => void;
@@ -136,6 +140,7 @@ export const useBridge = create<BridgeState>()((set) => ({
   run: null,
   paletteOpen: false,
   settingsOpen: false,
+  auditExportOpen: false,
   activeContext: null,
   confirm: null,
   modalOpen: false,
@@ -177,6 +182,10 @@ export const useBridge = create<BridgeState>()((set) => ({
   setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, paletteOpen: false } : { settingsOpen }),
   openSettings: () =>
     set((s) => (s.modalOpen || s.confirm !== null ? s : { settingsOpen: true, paletteOpen: false })),
+  setAuditExportOpen: (auditExportOpen) =>
+    set(auditExportOpen ? { auditExportOpen, paletteOpen: false, settingsOpen: false } : { auditExportOpen }),
+  openAuditExport: () =>
+    set((s) => (s.confirm !== null ? s : { auditExportOpen: true, paletteOpen: false, settingsOpen: false })),
   startRun: (run) => set({ run }),
   finishRun: (runId, exitCode, durationMs) =>
     set((s) => (s.run?.runId === runId ? { run: { ...s.run, status: "done", exitCode, durationMs } } : s)),

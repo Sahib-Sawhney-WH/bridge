@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod catalog;
 pub mod contexts;
 pub mod error;
@@ -156,6 +157,8 @@ pub fn run() {
             ipc::list_kube_contexts,
             ipc::select_kube_context,
             ipc::list_history,
+            ipc::query_audit,
+            ipc::export_audit,
             ipc::run_gate,
             ipc::list_contexts,
             ipc::active_context,
@@ -231,6 +234,8 @@ mod tests {
                 context: serde_json::json!({}),
                 exit_code: Some(0),
                 duration_ms: 0,
+                confirmation: None,
+                policy_blocked: false,
             })
             .await
             .unwrap();

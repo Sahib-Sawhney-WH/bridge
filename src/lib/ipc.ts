@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
-  HistoryEntry, IndexEntry, KubeContext, LoadedRunbook, PacProfile, PolicySummary, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
+  AppContext, AuditExportResult, AuditFormat, AuditQueryResult, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
+  HistoryEntry, HistoryFilter, IndexEntry, KubeContext, LoadedRunbook, PacProfile, PolicySummary, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -24,6 +24,8 @@ export const ipc = {
   shellResize: (cols: number, rows: number) => invoke<void>("shell_resize", { cols, rows }),
 
   listHistory: (query: string | null, limit: number) => invoke<HistoryEntry[]>("list_history", { query, limit }),
+  queryAudit: (filter: HistoryFilter) => invoke<AuditQueryResult>("query_audit", { filter }),
+  exportAudit: (filter: HistoryFilter, format: AuditFormat) => invoke<AuditExportResult | null>("export_audit", { filter, format }),
 
   getContext: () => invoke<AppContext>("get_context"),
   listSubscriptions: () => invoke<Subscription[]>("list_subscriptions"),
