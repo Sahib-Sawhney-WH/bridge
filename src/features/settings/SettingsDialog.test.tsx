@@ -6,14 +6,34 @@ import type { Settings, SettingsPatch } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { SettingsDialog } from "./SettingsDialog";
 
-const base: Settings = { theme: "system", updateUrl: null, updateUrlLocked: false, canUpdate: true, defaultShell: null };
+const base: Settings = {
+  theme: "system",
+  updateUrl: null,
+  updateUrlLocked: false,
+  canUpdate: true,
+  defaultShell: null,
+  availableShells: [
+    { id: "powershell", label: "Windows PowerShell" },
+    { id: "pwsh", label: "PowerShell 7 (pwsh)" },
+  ],
+  activeShellLabel: "Windows PowerShell",
+};
 const settings = vi.hoisted(() => ({ current: null as unknown as Settings }));
 
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     getSettings: vi.fn(() => Promise.resolve(settings.current)),
     setSettings: vi.fn((patch: SettingsPatch) => {
-      settings.current = { ...settings.current, ...patch, updateUrl: patch.updateUrl === undefined ? settings.current.updateUrl : patch.updateUrl || null };
+      const nextShell = patch.defaultShell === undefined ? settings.current.defaultShell : patch.defaultShell || null;
+      const activeShellLabel =
+        settings.current.availableShells.find((s) => s.id === nextShell)?.label ?? "Windows PowerShell";
+      settings.current = {
+        ...settings.current,
+        ...patch,
+        updateUrl: patch.updateUrl === undefined ? settings.current.updateUrl : patch.updateUrl || null,
+        defaultShell: nextShell,
+        activeShellLabel,
+      };
       return Promise.resolve(settings.current);
     }),
     checkForUpdates: vi.fn(() => Promise.resolve(null)),
@@ -143,4 +163,28 @@ test("closing restores the guard that was there before, never clearing it", asyn
   await userEvent.keyboard("{Escape}");
   expect(useBridge.getState().settingsOpen).toBe(false);
   expect(useBridge.getState().modalOpen).toBe(true);
+});
+
+test("picking a default shell saves it, updates the shell label, and works under an update policy", async () => {
+  settings.current = { ...base, updateUrl: "https://corp.example/u.json", updateUrlLocked: true };
+  render(<Dialog />);
+  const select = await screen.findByLabelText("Default shell");
+  expect(select).toHaveValue("");
+  await userEvent.selectOptions(select, "pwsh");
+  expect(mocked.setSettings).toHaveBeenCalledWith({ defaultShell: "pwsh" });
+  expect(await screen.findByText("Saved. The terminal is restarting with PowerShell 7 (pwsh).")).toBeInTheDocument();
+  expect(useBridge.getState().shellLabel).toBe("PowerShell 7 (pwsh)");
+
+  await userEvent.selectOptions(select, "");
+  expect(mocked.setSettings).toHaveBeenLastCalledWith({ defaultShell: "" });
+  expect(useBridge.getState().shellLabel).toBe("Windows PowerShell");
+});
+
+test("a shell save failure restores the previous selection and shows the error", async () => {
+  mocked.setSettings.mockRejectedValueOnce("Choose one of the installed shells.");
+  render(<Dialog />);
+  const select = await screen.findByLabelText("Default shell");
+  await userEvent.selectOptions(select, "pwsh");
+  expect(await screen.findByText("Choose one of the installed shells.")).toBeInTheDocument();
+  expect(select).toHaveValue("");
 });

@@ -65,6 +65,8 @@ function Form({ settings }: { settings: Settings }) {
   const ids = useId();
   const [theme, setTheme] = useState<Theme>(settings.theme);
   const [themeError, setThemeError] = useState<string | null>(null);
+  const [shell, setShell] = useState(settings.defaultShell ?? "");
+  const [shellMessage, setShellMessage] = useState<{ error: boolean; text: string } | null>(null);
   const [draft, setDraft] = useState(settings.updateUrl ?? "");
   const [saving, setSaving] = useState(false);
   const [urlMessage, setUrlMessage] = useState<{ error: boolean; text: string } | null>(null);
@@ -82,6 +84,22 @@ function Form({ settings }: { settings: Settings }) {
     } catch (e) {
       setTheme(previous);
       setThemeError(errorText(e, "Couldn't save the theme. Try again."));
+    }
+  };
+
+  const pickShell = async (next: string) => {
+    const previous = shell;
+    setShell(next);
+    setShellMessage(null);
+    try {
+      // Only defaultShell: an update address under policy must never be sent.
+      const result = await ipc.setSettings({ defaultShell: next });
+      queryClient.setQueryData(SETTINGS_KEY, result);
+      useBridge.getState().setShellLabel(result.activeShellLabel);
+      setShellMessage({ error: false, text: `Saved. The terminal is restarting with ${result.activeShellLabel}.` });
+    } catch (e) {
+      setShell(previous);
+      setShellMessage({ error: true, text: errorText(e, "Couldn't save the default shell. Try again.") });
     }
   };
 
@@ -148,6 +166,32 @@ function Form({ settings }: { settings: Settings }) {
           {themeError ?? ""}
         </p>
       </fieldset>
+
+      <div className="grid gap-2">
+        <label htmlFor={`${ids}-shell`} className="text-[12px] text-muted">
+          Default shell
+        </label>
+        <select
+          id={`${ids}-shell`}
+          value={shell}
+          onChange={(e) => void pickShell(e.target.value)}
+          aria-describedby={`${ids}-shell-note`}
+          className="rounded-ctl border border-line-strong bg-bg px-2 py-1.5 text-[13px] text-fg focus:border-accent"
+        >
+          <option value="">Automatic (system default)</option>
+          {settings.availableShells.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+        <p id={`${ids}-shell-note`} className="text-[12px] text-muted">
+          Applies to the built-in terminal. Changing it restarts the shell.
+        </p>
+        <p aria-live="polite" className={`text-[12px] empty:hidden ${shellMessage?.error ? "text-danger" : "text-muted"}`}>
+          {shellMessage?.text ?? ""}
+        </p>
+      </div>
 
       <form onSubmit={(e) => void saveUrl(e)} className="grid gap-2">
         <label htmlFor={`${ids}-url`} className="text-[12px] text-muted">
