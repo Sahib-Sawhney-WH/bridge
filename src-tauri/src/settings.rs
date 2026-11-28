@@ -18,12 +18,28 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookLibraryConfig {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default = "default_true")]
+    pub read_only: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub theme: Theme,
     pub update_url: Option<String>,
     pub default_shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runbook_libraries: Vec<RunbookLibraryConfig>,
 }
 
 /// `update_url: Some("")` clears the address; `default_shell: Some("")` resets to the platform default.
@@ -80,6 +96,51 @@ impl SettingsStore {
         self.save(&next)?;
         *guard = next.clone();
         Ok(next)
+    }
+
+    pub fn add_library(&self, name: &str, path: &str, read_only: bool) -> AppResult<RunbookLibraryConfig> {
+        let name = name.trim();
+        let path = path.trim();
+        if name.is_empty() || name.chars().count() > 80 {
+            return Err(AppError::Invalid("Give the library a name (1–80 characters).".into()));
+        }
+        if path.is_empty() {
+            return Err(AppError::Invalid("Choose a folder for the library.".into()));
+        }
+        if !std::path::Path::new(path).is_dir() {
+            return Err(AppError::Invalid("That folder doesn't exist.".into()));
+        }
+        let mut guard = self.current.lock().map_err(poisoned)?;
+        let mut next = guard.clone();
+        if next.runbook_libraries.iter().any(|l| l.path.eq_ignore_ascii_case(path)) {
+            return Err(AppError::Invalid("That folder is already mounted as a library.".into()));
+        }
+        let lib = RunbookLibraryConfig {
+            id: format!("user:{}", uuid::Uuid::new_v4()),
+            name: name.to_string(),
+            path: path.to_string(),
+            read_only,
+        };
+        next.runbook_libraries.push(lib.clone());
+        self.save(&next)?;
+        *guard = next;
+        Ok(lib)
+    }
+
+    pub fn remove_library(&self, id: &str) -> AppResult<()> {
+        if id.starts_with("policy:") {
+            return Err(AppError::Invalid("This library is managed by your organization's policy.".into()));
+        }
+        let mut guard = self.current.lock().map_err(poisoned)?;
+        let mut next = guard.clone();
+        let before = next.runbook_libraries.len();
+        next.runbook_libraries.retain(|l| l.id != id);
+        if next.runbook_libraries.len() == before {
+            return Err(AppError::NotFound(id.to_string()));
+        }
+        self.save(&next)?;
+        *guard = next;
+        Ok(())
     }
 
     fn save(&self, settings: &Settings) -> AppResult<()> {

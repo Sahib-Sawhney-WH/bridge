@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub mod export;
 pub mod flow;
 pub mod inspect;
+pub mod library;
 pub mod store;
 
 /// Names that collide with shell, PowerShell, CI or read-only variables in the export targets.

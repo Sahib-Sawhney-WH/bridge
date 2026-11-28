@@ -32,6 +32,7 @@ test("kubectl, azd and func appear when installed, with kube switcher, namespace
   await page.getByRole("textbox", { name: "Search commands" }).fill("azd down");
   await expect(page.getByText("Azure Developer CLI (azd)")).toBeVisible();
   await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Command preview")).toHaveText("azd down");
 
   await page.keyboard.press("Control+Enter");
   await expect(page.getByRole("button", { name: /Run again to confirm/ })).toBeVisible();

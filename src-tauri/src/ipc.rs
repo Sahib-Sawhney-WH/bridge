@@ -700,17 +700,58 @@ pub async fn resolve(state: State<'_, AppState>, resolver_id: String, command_id
 // ---- Runbooks ----
 
 use crate::runbooks::export::{export, export_bytes, ExportPreview, Target};
-use crate::runbooks::store::{LoadedRunbook, RunbookList};
+use crate::runbooks::library::{git_pull, resolve_libraries, LibraryInfo};
+use crate::runbooks::store::{LoadedRunbook, RunbookList, RunbookStore};
 
-#[tauri::command]
-pub async fn list_runbooks(state: State<'_, AppState>) -> AppResult<RunbookList> {
-    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
-    blocking(move || Ok(store.list(&|id| catalog.command(id)))).await
+fn resolve_store(
+    personal: &RunbookStore,
+    settings: &SettingsState,
+    library_id: Option<&str>,
+) -> AppResult<RunbookStore> {
+    let Some(id) = library_id.filter(|s| !s.is_empty()) else {
+        return Ok(personal.clone());
+    };
+    let s = settings.store.get()?;
+    let p = policy::read_admin_policy();
+    resolve_libraries(&s, &p)
+        .into_iter()
+        .find(|m| m.info.id == id)
+        .map(|m| m.store)
+        .ok_or_else(|| AppError::NotFound(id.to_string()))
 }
 
 #[tauri::command]
-pub async fn get_runbook(state: State<'_, AppState>, slug: String) -> AppResult<LoadedRunbook> {
-    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+pub async fn list_runbooks(state: State<'_, AppState>, settings: State<'_, SettingsState>) -> AppResult<RunbookList> {
+    let personal = state.runbooks.clone();
+    let catalog = Arc::clone(&state.catalog);
+    let s = settings.store.get()?;
+    blocking(move || {
+        let p = policy::read_admin_policy();
+        let libs = resolve_libraries(&s, &p);
+        let cmd = |id: &str| catalog.command(id);
+        let mut combined = personal.list(&cmd);
+        for lib in libs {
+            if !lib.info.missing {
+                let mut part = lib.store.list(&cmd);
+                combined.runbooks.append(&mut part.runbooks);
+                combined.skipped.append(&mut part.skipped);
+            }
+            combined.libraries.push(lib.info);
+        }
+        Ok(combined)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_runbook(
+    state: State<'_, AppState>,
+    settings: State<'_, SettingsState>,
+    slug: String,
+    library_id: Option<String>,
+) -> AppResult<LoadedRunbook> {
+    let store = resolve_store(&state.runbooks, &settings, library_id.as_deref())?;
+    let catalog = Arc::clone(&state.catalog);
     blocking(move || store.get(&slug, &|id| catalog.command(id))).await
 }
 
@@ -722,20 +763,35 @@ pub async fn create_runbook(state: State<'_, AppState>, name: String) -> AppResu
 
 /// `text` is the whole edited YAML. It is validated, then written byte for byte.
 #[tauri::command]
-pub async fn save_runbook(state: State<'_, AppState>, slug: String, text: String, expected_modified: u64) -> AppResult<LoadedRunbook> {
-    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+pub async fn save_runbook(
+    state: State<'_, AppState>,
+    settings: State<'_, SettingsState>,
+    slug: String,
+    text: String,
+    expected_modified: u64,
+    library_id: Option<String>,
+) -> AppResult<LoadedRunbook> {
+    let store = resolve_store(&state.runbooks, &settings, library_id.as_deref())?;
+    let catalog = Arc::clone(&state.catalog);
     blocking(move || store.save(&slug, &text, expected_modified, &|id| catalog.command(id))).await
 }
 
 /// Exports a runbook that already passed validation (it is loaded through the store first).
-fn export_loaded(store: &crate::runbooks::store::RunbookStore, catalog: &CatalogService, slug: &str, target: Target) -> AppResult<ExportPreview> {
+fn export_loaded(store: &RunbookStore, catalog: &CatalogService, slug: &str, target: Target) -> AppResult<ExportPreview> {
     let loaded = store.get(slug, &|id| catalog.command(id))?;
     export(&loaded.runbook, target).map_err(AppError::Invalid)
 }
 
 #[tauri::command]
-pub async fn export_runbook(state: State<'_, AppState>, slug: String, target: Target) -> AppResult<ExportPreview> {
-    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+pub async fn export_runbook(
+    state: State<'_, AppState>,
+    settings: State<'_, SettingsState>,
+    slug: String,
+    target: Target,
+    library_id: Option<String>,
+) -> AppResult<ExportPreview> {
+    let store = resolve_store(&state.runbooks, &settings, library_id.as_deref())?;
+    let catalog = Arc::clone(&state.catalog);
     blocking(move || export_loaded(&store, &catalog, &slug, target)).await
 }
 
@@ -750,8 +806,16 @@ fn target_label(target: Target) -> &'static str {
 /// Saves the export through a native dialog (or straight into `<bridge_home>/exports` in fake mode).
 /// Returns the saved path, or `None` when the dialog was cancelled.
 #[tauri::command]
-pub async fn save_export(app: AppHandle, state: State<'_, AppState>, slug: String, target: Target) -> AppResult<Option<String>> {
-    let (store, catalog) = (state.runbooks.clone(), Arc::clone(&state.catalog));
+pub async fn save_export(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: State<'_, SettingsState>,
+    slug: String,
+    target: Target,
+    library_id: Option<String>,
+) -> AppResult<Option<String>> {
+    let store = resolve_store(&state.runbooks, &settings, library_id.as_deref())?;
+    let catalog = Arc::clone(&state.catalog);
     blocking(move || {
         let preview = export_loaded(&store, &catalog, &slug, target)?;
         let ext = target.extension();
@@ -786,6 +850,77 @@ pub async fn import_runbook(app: AppHandle, state: State<'_, AppState>) -> AppRe
         store.import_file(&path, &|id| catalog.command(id)).map(Some)
     })
     .await
+}
+
+#[tauri::command]
+pub fn list_runbook_libraries(settings: State<'_, SettingsState>) -> AppResult<Vec<LibraryInfo>> {
+    let s = settings.store.get()?;
+    let p = policy::read_admin_policy();
+    Ok(resolve_libraries(&s, &p).into_iter().map(|m| m.info).collect())
+}
+
+#[tauri::command]
+pub async fn pick_runbook_library_folder(app: AppHandle) -> AppResult<Option<String>> {
+    blocking(move || {
+        let Some(picked) = app.dialog().file().blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| AppError::Process(e.to_string()))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn add_runbook_library(
+    settings: State<'_, SettingsState>,
+    name: String,
+    path: String,
+    read_only: bool,
+) -> AppResult<LibraryInfo> {
+    let added = settings.store.add_library(&name, &path, read_only)?;
+    let s = settings.store.get()?;
+    let p = policy::read_admin_policy();
+    resolve_libraries(&s, &p)
+        .into_iter()
+        .find(|m| m.info.id == added.id)
+        .map(|m| m.info)
+        .ok_or_else(|| AppError::Process("Added library couldn't be read back.".into()))
+}
+
+#[tauri::command]
+pub fn remove_runbook_library(settings: State<'_, SettingsState>, id: String) -> AppResult<()> {
+    settings.store.remove_library(&id)
+}
+
+#[tauri::command]
+pub async fn copy_runbook_to_personal(
+    state: State<'_, AppState>,
+    settings: State<'_, SettingsState>,
+    library_id: String,
+    slug: String,
+) -> AppResult<LoadedRunbook> {
+    let src = resolve_store(&state.runbooks, &settings, Some(&library_id))?;
+    let dst = state.runbooks.clone();
+    let catalog = Arc::clone(&state.catalog);
+    blocking(move || {
+        let cmd = |id: &str| catalog.command(id);
+        let loaded = src.get(&slug, &cmd)?;
+        dst.copy_yaml(&loaded.text, &cmd)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn refresh_runbook_library(settings: State<'_, SettingsState>, id: String) -> AppResult<String> {
+    let s = settings.store.get()?;
+    let p = policy::read_admin_policy();
+    let lib = resolve_libraries(&s, &p)
+        .into_iter()
+        .find(|m| m.info.id == id)
+        .ok_or_else(|| AppError::NotFound(id))?;
+    let path = std::path::PathBuf::from(lib.info.path);
+    blocking(move || git_pull(&path)).await
 }
 
 // ---- Settings ----
@@ -1271,6 +1406,9 @@ mod tests {
             ],
             warnings: vec![],
             modified: 5,
+            library_id: None,
+            library_name: None,
+            read_only: false,
         };
         let j = serde_json::to_value(&loaded).unwrap_or_default();
         assert_eq!((j["slug"].as_str(), j["modified"].as_u64()), (Some("s"), Some(5)));

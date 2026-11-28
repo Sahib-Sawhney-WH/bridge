@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppContext, AuditExportResult, AuditFormat, AuditQueryResult, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
-  HistoryEntry, HistoryFilter, IndexEntry, KubeContext, LoadedRunbook, PacProfile, PolicySummary, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
+  HistoryEntry, HistoryFilter, IndexEntry, KubeContext, LibraryInfo, LoadedRunbook, PacProfile, PolicySummary, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -48,16 +48,27 @@ export const ipc = {
   resolve: (resolverId: string, commandId: string | null, fresh = false) =>
     invoke<ResolveResult>("resolve", { resolverId, commandId, fresh }),
   listRunbooks: () => invoke<RunbookList>("list_runbooks"),
-  getRunbook: (slug: string) => invoke<LoadedRunbook>("get_runbook", { slug }),
+  getRunbook: (slug: string, libraryId?: string) =>
+    invoke<LoadedRunbook>("get_runbook", libraryId ? { slug, libraryId } : { slug }),
   createRunbook: (name: string) => invoke<LoadedRunbook>("create_runbook", { name }),
-  /** Writes the whole edited YAML text. Refused when the file changed since `expectedModified`. */
-  saveRunbook: (slug: string, text: string, expectedModified: number) =>
-    invoke<LoadedRunbook>("save_runbook", { slug, text, expectedModified }),
-  exportRunbook: (slug: string, target: ExportTarget) => invoke<ExportPreview>("export_runbook", { slug, target }),
+  /** Writes the whole edited YAML text. Refused when the file changed since `expectedModified` or the library is read-only. */
+  saveRunbook: (slug: string, text: string, expectedModified: number, libraryId?: string) =>
+    invoke<LoadedRunbook>("save_runbook", libraryId ? { slug, text, expectedModified, libraryId } : { slug, text, expectedModified }),
+  exportRunbook: (slug: string, target: ExportTarget, libraryId?: string) =>
+    invoke<ExportPreview>("export_runbook", libraryId ? { slug, target, libraryId } : { slug, target }),
   /** Opens a native save dialog. Resolves to the saved path, or null if the user cancelled. */
-  saveExport: (slug: string, target: ExportTarget) => invoke<string | null>("save_export", { slug, target }),
+  saveExport: (slug: string, target: ExportTarget, libraryId?: string) =>
+    invoke<string | null>("save_export", libraryId ? { slug, target, libraryId } : { slug, target }),
   /** Opens a native file picker. Resolves to the imported runbook, or null if the user cancelled. */
   importRunbook: () => invoke<LoadedRunbook | null>("import_runbook"),
+  listRunbookLibraries: () => invoke<LibraryInfo[]>("list_runbook_libraries"),
+  pickRunbookLibraryFolder: () => invoke<string | null>("pick_runbook_library_folder"),
+  addRunbookLibrary: (name: string, path: string, readOnly: boolean) =>
+    invoke<LibraryInfo>("add_runbook_library", { name, path, readOnly }),
+  removeRunbookLibrary: (id: string) => invoke<void>("remove_runbook_library", { id }),
+  copyRunbookToPersonal: (libraryId: string, slug: string) =>
+    invoke<LoadedRunbook>("copy_runbook_to_personal", { libraryId, slug }),
+  refreshRunbookLibrary: (id: string) => invoke<string>("refresh_runbook_library", { id }),
 
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (patch: SettingsPatch) => invoke<Settings>("set_settings", { patch }),

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, ClockCounterClockwise, DownloadSimple, Export, GearSix, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
+import { ArrowsClockwise, BookOpen, ClockCounterClockwise, DownloadSimple, Export, GearSix, ListPlus, MagnifyingGlass } from "@phosphor-icons/react";
 import { formatCount } from "../../lib/format";
 import { ipc } from "../../lib/ipc";
 import { ariaMod, hasPrimaryMod, modLabel } from "../../lib/platform";
@@ -75,6 +75,7 @@ export function Palette() {
   const [mode, setMode] = useState<Mode>("commands");
   const [active, setActive] = useState(0);
   const [footerError, setFooterError] = useState<string | null>(null);
+  const [refreshingLib, setRefreshingLib] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -120,7 +121,7 @@ export function Palette() {
     } else if (item.kind === "runbook") {
       // Opening only shows the runbook. Nothing runs.
       try {
-        await useRunbook.getState().openRunbook(item.entry.slug);
+        await useRunbook.getState().openRunbook(item.entry.slug, item.entry.libraryId);
         setOpen(false);
       } catch (e) {
         setFooterError(errorText(e, "Couldn't open that runbook."));
@@ -180,6 +181,23 @@ export function Palette() {
     } else if (e.key === "Tab" && !e.shiftKey) {
       e.preventDefault();
       setMode(nextMode);
+    }
+  };
+
+  const libraries = runbookList.data?.libraries ?? [];
+  const hasLibraries = libraries.length > 0;
+
+  const refreshLibrary = async (id: string) => {
+    if (refreshingLib) return;
+    setRefreshingLib(id);
+    setFooterError(null);
+    try {
+      await ipc.refreshRunbookLibrary(id);
+      void queryClient.invalidateQueries({ queryKey: RUNBOOKS_KEY });
+    } catch (e) {
+      setFooterError(errorText(e, "Couldn't refresh that library."));
+    } finally {
+      setRefreshingLib(null);
     }
   };
 
@@ -259,15 +277,41 @@ export function Palette() {
                   : item.kind === "command"
                     ? item.entry.id
                     : item.kind === "runbook"
-                      ? `rb-${item.entry.slug}`
+                      ? `rb-${item.entry.libraryId ?? "personal"}-${item.entry.slug}`
                       : String(item.entry.id);
               const prev = items[i - 1];
               const showGroup =
                 mode === "commands" && !!query.trim() && item.kind === "command" && (prev?.kind !== "command" || prev.entry.cli !== item.entry.cli);
+              const showLibGroup =
+                mode === "runbooks" &&
+                hasLibraries &&
+                item.kind === "runbook" &&
+                (prev?.kind !== "runbook" || (prev.entry.libraryId ?? "") !== (item.entry.libraryId ?? ""));
+              const libMeta =
+                showLibGroup && item.kind === "runbook" && item.entry.libraryId
+                  ? libraries.find((l) => l.id === item.entry.libraryId)
+                  : undefined;
               return (
                 <Fragment key={key}>
                 {showGroup && item.kind === "command" && (
                   <li role="presentation" className="px-3 pt-2 pb-1 text-[12px] text-faint">{CLI_LABELS[item.entry.cli]}</li>
+                )}
+                {showLibGroup && item.kind === "runbook" && (
+                  <li role="presentation" className="flex items-center gap-2 px-3 pt-2 pb-1 text-[12px] text-faint">
+                    <span>{item.entry.libraryName ?? "Personal"}</span>
+                    {libMeta?.isGitRepo && (
+                      <button
+                        type="button"
+                        disabled={refreshingLib !== null}
+                        aria-label={`Refresh ${libMeta.name}`}
+                        onClick={() => void refreshLibrary(libMeta.id)}
+                        className="ml-auto flex items-center gap-1 rounded-ctl px-1.5 py-0.5 text-[11px] text-muted hover:bg-bg hover:text-fg disabled:opacity-45"
+                      >
+                        <ArrowsClockwise size={12} weight="regular" aria-hidden />
+                        {refreshingLib === libMeta.id ? "Refreshing…" : "Refresh"}
+                      </button>
+                    )}
+                  </li>
                 )}
                 <li
                   id={`palette-item-${i}`}
@@ -290,6 +334,9 @@ export function Palette() {
                         <span className="text-fg">{item.entry.name}</span>
                         {item.entry.description && <span className="ml-3 text-muted">{item.entry.description}</span>}
                       </span>
+                      {item.entry.readOnly && (
+                        <span className="shrink-0 rounded-ctl border border-line-strong px-1.5 py-0.5 text-[11px] text-faint">Read-only</span>
+                      )}
                       {item.entry.hasHighRisk && <RiskTag risk="high" />}
                       <span className="shrink-0 text-[12px] text-faint">{item.entry.stepCount === 1 ? "1 step" : `${item.entry.stepCount} steps`}</span>
                     </>

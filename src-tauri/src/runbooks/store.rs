@@ -1,6 +1,7 @@
 //! The runbook folder: one `<slug>.yaml` per runbook. Text in, text out: the store never re-serializes
 //! a file, so hand-written comments and layout survive every save.
 use super::inspect::{inspect_with_policy, StepInfo};
+use super::library::LibraryInfo;
 use super::{parse_yaml, slugify, valid_slug, validate, yaml_str, RunbookFile};
 use crate::catalog::schema::{CommandSchema, Risk};
 use crate::error::{AppError, AppResult};
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 const MAX_BYTES: usize = 1024 * 1024;
 const TOO_BIG: &str = "This file is too big to be a runbook (over 1 MB).";
 const STALE: &str = "This runbook changed on disk. Reopen it to see the changes.";
+pub const READ_ONLY_MSG: &str = "This runbook library is read-only. Copy the runbook to Personal to edit it.";
 
 type Command<'a> = &'a dyn Fn(&str) -> Option<CommandSchema>;
 
@@ -25,6 +27,12 @@ pub struct LoadedRunbook {
     pub warnings: Vec<String>,
     /// The file's modified time, in ms since the epoch.
     pub modified: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -42,6 +50,12 @@ pub struct RunbookSummary {
     pub has_high_risk: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -50,11 +64,16 @@ pub struct RunbookList {
     pub runbooks: Vec<RunbookSummary>,
     /// "file: reason" for each file that couldn't be read as a runbook.
     pub skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<LibraryInfo>,
 }
 
 #[derive(Clone, Debug)]
 pub struct RunbookStore {
     dir: PathBuf,
+    library_id: Option<String>,
+    library_name: Option<String>,
+    read_only: bool,
 }
 
 fn invalid(msg: impl Into<String>) -> AppError {
@@ -79,7 +98,24 @@ fn check(text: &str, command: Command) -> AppResult<(RunbookFile, Vec<StepInfo>,
 
 impl RunbookStore {
     pub fn new(dir: PathBuf) -> Self {
-        RunbookStore { dir }
+        RunbookStore { dir, library_id: None, library_name: None, read_only: false }
+    }
+
+    pub fn for_library(dir: PathBuf, id: String, name: String, read_only: bool) -> Self {
+        RunbookStore { dir, library_id: Some(id), library_name: Some(name), read_only }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    fn verify_contained(&self, file: &Path) -> AppResult<()> {
+        let root = std::fs::canonicalize(&self.dir)?;
+        let target = std::fs::canonicalize(file)?;
+        if !target.starts_with(&root) {
+            return Err(invalid("Runbook file points outside its library folder."));
+        }
+        Ok(())
     }
 
     fn path(&self, slug: &str) -> AppResult<PathBuf> {
@@ -117,7 +153,17 @@ impl RunbookStore {
     fn loaded(&self, slug: &str, text: String, command: Command) -> AppResult<LoadedRunbook> {
         let (runbook, steps, warnings) = check(&text, command)?;
         let modified = modified_ms(&self.dir.join(format!("{slug}.yaml")))?;
-        Ok(LoadedRunbook { slug: slug.to_string(), text, runbook, steps, warnings, modified })
+        Ok(LoadedRunbook {
+            slug: slug.to_string(),
+            text,
+            runbook,
+            steps,
+            warnings,
+            modified,
+            library_id: self.library_id.clone(),
+            library_name: self.library_name.clone(),
+            read_only: self.read_only,
+        })
     }
 
     pub fn list(&self, command: Command) -> RunbookList {
@@ -140,12 +186,18 @@ impl RunbookStore {
                     step_count: l.runbook.steps.len(),
                     has_high_risk: l.steps.iter().any(|s| s.risk == Risk::High),
                     has_blocked: l.steps.iter().any(|s| s.blocked_reason.is_some()),
+                    library_id: self.library_id.clone(),
+                    library_name: self.library_name.clone(),
+                    read_only: self.read_only,
                 }),
-                Err(e) => skipped.push(format!("{file}: {e}")),
+                Err(e) => {
+                    let prefix = self.library_name.as_deref().map_or_else(String::new, |n| format!("{n}/"));
+                    skipped.push(format!("{prefix}{file}: {e}"));
+                }
             }
         }
         runbooks.sort_by_key(|r| r.name.to_lowercase());
-        RunbookList { runbooks, skipped }
+        RunbookList { runbooks, skipped, libraries: vec![] }
     }
 
     pub fn get(&self, slug: &str, command: Command) -> AppResult<LoadedRunbook> {
@@ -155,6 +207,7 @@ impl RunbookStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound(slug.to_string())),
             Err(e) => return Err(e.into()),
         };
+        self.verify_contained(&path)?;
         if usize::try_from(meta.len()).map_or(true, |n| n > MAX_BYTES) {
             return Err(invalid(TOO_BIG));
         }
@@ -168,6 +221,9 @@ impl RunbookStore {
     }
 
     pub fn create(&self, name: &str, command: Command) -> AppResult<LoadedRunbook> {
+        if self.read_only {
+            return Err(invalid(READ_ONLY_MSG));
+        }
         let probe = RunbookFile { name: name.to_string(), description: None, variables: Default::default(), steps: vec![] };
         validate(&probe).map_err(invalid)?;
         let text = format!("name: {}\nsteps: []\n", yaml_str(name));
@@ -176,10 +232,23 @@ impl RunbookStore {
         let slug = self.free_slug(name);
         self.write_atomic(&slug, text.as_bytes())?;
         let modified = modified_ms(&self.dir.join(format!("{slug}.yaml")))?;
-        Ok(LoadedRunbook { slug, text, runbook, steps, warnings, modified })
+        Ok(LoadedRunbook {
+            slug,
+            text,
+            runbook,
+            steps,
+            warnings,
+            modified,
+            library_id: self.library_id.clone(),
+            library_name: self.library_name.clone(),
+            read_only: self.read_only,
+        })
     }
 
     pub fn save(&self, slug: &str, text: &str, expected_modified: u64, command: Command) -> AppResult<LoadedRunbook> {
+        if self.read_only {
+            return Err(invalid(READ_ONLY_MSG));
+        }
         let path = self.path(slug)?;
         let (runbook, steps, warnings) = check(text, command)?;
         let current = match modified_ms(&path) {
@@ -187,12 +256,44 @@ impl RunbookStore {
             Err(AppError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound(slug.to_string())),
             Err(e) => return Err(e),
         };
+        self.verify_contained(&path)?;
         if current != expected_modified {
             return Err(invalid(STALE));
         }
         self.write_atomic(slug, text.as_bytes())?;
         let modified = modified_ms(&path)?;
-        Ok(LoadedRunbook { slug: slug.to_string(), text: text.to_string(), runbook, steps, warnings, modified })
+        Ok(LoadedRunbook {
+            slug: slug.to_string(),
+            text: text.to_string(),
+            runbook,
+            steps,
+            warnings,
+            modified,
+            library_id: self.library_id.clone(),
+            library_name: self.library_name.clone(),
+            read_only: self.read_only,
+        })
+    }
+
+    pub fn copy_yaml(&self, text: &str, command: Command) -> AppResult<LoadedRunbook> {
+        if self.read_only {
+            return Err(invalid(READ_ONLY_MSG));
+        }
+        let (runbook, steps, warnings) = check(text, command)?;
+        let slug = self.free_slug(&runbook.name);
+        self.write_atomic(&slug, text.as_bytes())?;
+        let modified = modified_ms(&self.dir.join(format!("{slug}.yaml")))?;
+        Ok(LoadedRunbook {
+            slug,
+            text: text.to_string(),
+            runbook,
+            steps,
+            warnings,
+            modified,
+            library_id: self.library_id.clone(),
+            library_name: self.library_name.clone(),
+            read_only: self.read_only,
+        })
     }
 
     pub fn import_file(&self, path: &Path, command: Command) -> AppResult<LoadedRunbook> {
@@ -201,11 +302,7 @@ impl RunbookStore {
         }
         let bytes = std::fs::read(path)?;
         let text = String::from_utf8(bytes).map_err(|_| invalid("This file isn't text."))?;
-        let (runbook, steps, warnings) = check(&text, command)?;
-        let slug = self.free_slug(&runbook.name);
-        self.write_atomic(&slug, text.as_bytes())?;
-        let modified = modified_ms(&self.dir.join(format!("{slug}.yaml")))?;
-        Ok(LoadedRunbook { slug, text, runbook, steps, warnings, modified })
+        self.copy_yaml(&text, command)
     }
 }
 

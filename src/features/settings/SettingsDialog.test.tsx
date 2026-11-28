@@ -37,6 +37,11 @@ vi.mock("../../lib/ipc", () => ({
       return Promise.resolve(settings.current);
     }),
     checkForUpdates: vi.fn(() => Promise.resolve(null)),
+    listRunbookLibraries: vi.fn(() => Promise.resolve([])),
+    pickRunbookLibraryFolder: vi.fn(() => Promise.resolve(null)),
+    addRunbookLibrary: vi.fn(),
+    removeRunbookLibrary: vi.fn(() => Promise.resolve()),
+    refreshRunbookLibrary: vi.fn(() => Promise.resolve("Already up to date.")),
   },
 }));
 
@@ -44,6 +49,10 @@ const mocked = ipc as unknown as {
   getSettings: ReturnType<typeof vi.fn>;
   setSettings: ReturnType<typeof vi.fn>;
   checkForUpdates: ReturnType<typeof vi.fn>;
+  listRunbookLibraries: ReturnType<typeof vi.fn>;
+  addRunbookLibrary: ReturnType<typeof vi.fn>;
+  removeRunbookLibrary: ReturnType<typeof vi.fn>;
+  refreshRunbookLibrary: ReturnType<typeof vi.fn>;
 };
 
 let client: QueryClient;
@@ -226,4 +235,32 @@ test("shows the read-only Organization policy summary when active or corrupt", a
   };
   render(<Dialog />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Your organization's policy file couldn't be read.");
+});
+
+test("lists mounted runbook libraries, refreshes git repos, adds and removes user libraries", async () => {
+  mocked.listRunbookLibraries.mockResolvedValue([
+    { id: "policy:0", name: "Org Ops", path: "/etc/org-rb", readOnly: true, source: "policy", isGitRepo: true, gitBranch: "main", missing: false },
+    { id: "user:1", name: "Team", path: "C:/team-rb", readOnly: true, source: "user", isGitRepo: false, missing: false },
+  ]);
+  mocked.addRunbookLibrary.mockResolvedValueOnce({
+    id: "user:2", name: "Extra", path: "C:/extra-rb", readOnly: true, source: "user", isGitRepo: false, missing: false,
+  });
+  render(<Dialog />);
+  expect(await screen.findByText("Org Ops")).toBeInTheDocument();
+  expect(screen.getByText("Organization")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Remove Org Ops" })).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Refresh Org Ops" }));
+  expect(mocked.refreshRunbookLibrary).toHaveBeenCalledWith("policy:0");
+  expect(await screen.findByText("Org Ops: Already up to date.")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Remove Team" }));
+  expect(mocked.removeRunbookLibrary).toHaveBeenCalledWith("user:1");
+
+  await userEvent.click(screen.getByRole("button", { name: "Add folder…" }));
+  await userEvent.type(screen.getByLabelText("Library name"), "Extra");
+  await userEvent.type(screen.getByLabelText("Folder path"), "C:/extra-rb");
+  await userEvent.click(screen.getByRole("button", { name: "Add library" }));
+  expect(mocked.addRunbookLibrary).toHaveBeenCalledWith("Extra", "C:/extra-rb", true);
+  mocked.listRunbookLibraries.mockResolvedValue([]);
 });

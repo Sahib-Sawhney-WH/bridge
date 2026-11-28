@@ -12,11 +12,12 @@ import { handleRunExit } from "../terminal/runInTerminal";
 import { RunbookView } from "./RunbookView";
 import { KEPT_CLEARED, useRunbook } from "./store";
 
-const m = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), command: vi.fn(), resolve: vi.fn(), runGate: vi.fn(), runCommand: vi.fn() }));
+const m = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), copy: vi.fn(), command: vi.fn(), resolve: vi.fn(), runGate: vi.fn(), runCommand: vi.fn() }));
 vi.mock("../../lib/ipc", () => ({
   ipc: {
     getRunbook: (...a: unknown[]) => m.get(...a),
     saveRunbook: (...a: unknown[]) => m.save(...a),
+    copyRunbookToPersonal: (...a: unknown[]) => m.copy(...a),
     getCommand: (...a: unknown[]) => m.command(...a),
     resolve: (...a: unknown[]) => m.resolve(...a),
     runGate: (...a: unknown[]) => m.runGate(...a),
@@ -629,4 +630,26 @@ test("a policy-blocked step disables Run and Run all and shows the org reason", 
   expect(screen.getByRole("alert")).toHaveTextContent("Blocked by IT policy.");
   expect(runButtons()[0]).toBeDisabled();
   expect(screen.getByRole("button", { name: "Run all…" })).toBeDisabled();
+});
+
+test("a read-only library runbook hides edit controls, still runs, and copies to Personal", async () => {
+  const personalCopy = loadedFrom(LITERAL, 2);
+  m.copy.mockResolvedValueOnce(personalCopy);
+  await mount(LITERAL);
+  act(() => {
+    const open = useRunbook.getState().open!;
+    useRunbook.setState({
+      open: { ...open, libraryId: "policy:0", libraryName: "Contoso Ops", readOnly: true },
+    });
+  });
+  expect(screen.getByText("Contoso Ops")).toBeInTheDocument();
+  expect(screen.getByText("Read-only")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Delete step" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Move up" })).not.toBeInTheDocument();
+  expect(runButtons()[0]).toBeEnabled();
+
+  await userEvent.click(screen.getByRole("button", { name: "Copy to Personal" }));
+  expect(m.copy).toHaveBeenCalledWith("policy:0", "r");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Delete step" })).toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: "Copy to Personal" })).not.toBeInTheDocument();
 });

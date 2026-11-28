@@ -1,10 +1,12 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowsClockwise, FolderPlus, Trash } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
-import type { Settings, Theme } from "../../lib/schema";
+import type { LibraryInfo, Settings, Theme } from "../../lib/schema";
 import { useBridge } from "../../lib/store";
 import { applyTheme } from "../../lib/theme";
+import { RUNBOOKS_KEY } from "../runbooks/store";
 import { errorText, SETTINGS_KEY, UPDATE_KEY } from "./keys";
 
 const THEMES: { id: Theme; label: string }[] = [
@@ -27,12 +29,12 @@ export function SettingsDialog() {
         <Dialog.Overlay className="fixed inset-0 bg-scrim data-[state=open]:animate-[fade_120ms_ease-out]" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed top-[14vh] left-1/2 w-[min(520px,calc(100vw-48px))] -translate-x-1/2 overflow-hidden rounded-pop border border-line-strong bg-raised text-[13px] shadow-pop data-[state=open]:animate-[palette-in_140ms_cubic-bezier(0.16,1,0.3,1)]"
+          className="fixed top-[8vh] left-1/2 flex max-h-[84vh] w-[min(540px,calc(100vw-48px))] -translate-x-1/2 flex-col overflow-hidden rounded-pop border border-line-strong bg-raised text-[13px] shadow-pop data-[state=open]:animate-[palette-in_140ms_cubic-bezier(0.16,1,0.3,1)]"
         >
           <div className="border-b border-line px-4 py-3">
             <Dialog.Title className="text-[14px] font-medium text-fg">Settings</Dialog.Title>
           </div>
-          {open && <Body />}
+          <div className="min-h-0 flex-1 overflow-y-auto">{open && <Body />}</div>
           <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">
             <Dialog.Close className="rounded-ctl px-3 py-1.5 text-muted hover:text-fg">Close</Dialog.Close>
           </div>
@@ -242,6 +244,8 @@ function Form({ settings }: { settings: Settings }) {
         </p>
       </form>
 
+      <RunbookLibrariesSection />
+
       <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
         <div className="grid gap-0.5">
           <span className="text-[12px] font-medium text-muted">Audit log</span>
@@ -303,5 +307,241 @@ function Form({ settings }: { settings: Settings }) {
         </section>
       )}
     </div>
+  );
+}
+
+const LIBRARIES_KEY = ["runbookLibraries"] as const;
+
+function RunbookLibrariesSection() {
+  const queryClient = useQueryClient();
+  const ids = useId();
+  const libraries = useQuery<LibraryInfo[]>({
+    queryKey: LIBRARIES_KEY,
+    queryFn: () => (ipc.listRunbookLibraries ? ipc.listRunbookLibraries() : Promise.resolve([])),
+    staleTime: 0,
+  });
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [path, setPath] = useState("");
+  const [readOnly, setReadOnly] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: LIBRARIES_KEY });
+    void queryClient.invalidateQueries({ queryKey: RUNBOOKS_KEY });
+  };
+
+  const browse = async () => {
+    setMessage(null);
+    try {
+      const picked = await ipc.pickRunbookLibraryFolder();
+      if (!picked) return;
+      setPath(picked);
+      if (!name.trim()) {
+        const base = picked.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+        if (base) setName(base);
+      }
+    } catch (e) {
+      setMessage({ error: true, text: errorText(e, "Couldn't pick a folder.") });
+    }
+  };
+
+  const add = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await ipc.addRunbookLibrary(name, path, readOnly);
+      setName("");
+      setPath("");
+      setReadOnly(true);
+      setAdding(false);
+      invalidate();
+      setMessage({ error: false, text: "Library added." });
+    } catch (err) {
+      setMessage({ error: true, text: errorText(err, "Couldn't add that library.") });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (id: string) => {
+    if (busy) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await ipc.removeRunbookLibrary(id);
+      invalidate();
+    } catch (err) {
+      setMessage({ error: true, text: errorText(err, "Couldn't remove that library.") });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refresh = async (lib: LibraryInfo) => {
+    if (refreshingId) return;
+    setRefreshingId(lib.id);
+    setMessage(null);
+    try {
+      const result = await ipc.refreshRunbookLibrary(lib.id);
+      invalidate();
+      setMessage({ error: false, text: `${lib.name}: ${result}` });
+    } catch (err) {
+      setMessage({ error: true, text: errorText(err, `Couldn't refresh ${lib.name}.`) });
+    } finally {
+      setRefreshingId(null);
+    }
+  };
+
+  const list = libraries.data ?? [];
+
+  return (
+    <section aria-label="Runbook libraries" className="grid gap-2.5 border-t border-line pt-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="grid gap-0.5">
+          <h3 className="text-[12px] font-medium text-muted">Runbook libraries</h3>
+          <span className="text-[12px] text-muted">Mount shared or Git-synced folders alongside your personal runbooks.</span>
+        </div>
+        {!adding && (
+          <button
+            type="button"
+            onClick={() => {
+              setAdding(true);
+              setMessage(null);
+            }}
+            className="flex shrink-0 items-center gap-1.5 rounded-ctl border border-line-strong px-2.5 py-1.5 text-fg hover:bg-bg"
+          >
+            <FolderPlus size={14} weight="regular" aria-hidden />
+            Add folder…
+          </button>
+        )}
+      </div>
+
+      {list.length > 0 && (
+        <ul className="grid gap-1.5">
+          {list.map((lib) => (
+            <li key={lib.id} className="flex items-center gap-2 rounded-ctl border border-line bg-bg px-2.5 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-fg">{lib.name}</span>
+                  {lib.source === "policy" && (
+                    <span className="rounded-ctl border border-line-strong px-1.5 text-[11px] text-muted">Organization</span>
+                  )}
+                  {lib.readOnly && (
+                    <span className="rounded-ctl border border-line-strong px-1.5 text-[11px] text-faint">Read-only</span>
+                  )}
+                  {lib.gitBranch && (
+                    <span className="font-mono text-[11px] text-faint">{lib.gitBranch}</span>
+                  )}
+                  {lib.missing && <span className="text-[11px] text-warn">Folder missing</span>}
+                </div>
+                <p className="truncate font-mono text-[11px] text-muted" title={lib.path}>
+                  {lib.path}
+                </p>
+              </div>
+              {lib.isGitRepo && (
+                <button
+                  type="button"
+                  disabled={refreshingId !== null}
+                  aria-label={`Refresh ${lib.name}`}
+                  title="Run git pull --ff-only"
+                  onClick={() => void refresh(lib)}
+                  className="flex shrink-0 items-center gap-1 rounded-ctl border border-line-strong px-2 py-1 text-[12px] text-fg hover:bg-raised disabled:opacity-45"
+                >
+                  <ArrowsClockwise size={12} weight="regular" aria-hidden />
+                  {refreshingId === lib.id ? "Refreshing…" : "Refresh"}
+                </button>
+              )}
+              {lib.source === "user" && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`Remove ${lib.name}`}
+                  onClick={() => void remove(lib.id)}
+                  className="shrink-0 rounded-ctl p-1 text-faint hover:bg-raised hover:text-danger disabled:opacity-45"
+                >
+                  <Trash size={14} weight="regular" aria-hidden />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {adding && (
+        <form onSubmit={(e) => void add(e)} className="grid gap-2.5 rounded-ctl border border-line-strong bg-bg p-3">
+          <div className="grid gap-1">
+            <label htmlFor={`${ids}-lib-name`} className="text-[12px] text-muted">
+              Library name
+            </label>
+            <input
+              id={`${ids}-lib-name`}
+              type="text"
+              autoComplete="off"
+              maxLength={80}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Team Ops"
+              className="rounded-ctl border border-line-strong bg-raised px-2 py-1 text-fg placeholder:text-faint"
+            />
+          </div>
+          <div className="grid gap-1">
+            <label htmlFor={`${ids}-lib-path`} className="text-[12px] text-muted">
+              Folder path
+            </label>
+            <div className="flex gap-2">
+              <input
+                id={`${ids}-lib-path`}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={path}
+                onChange={(e) => setPath(e.target.value)}
+                placeholder="C:\Repos\team-runbooks"
+                className="min-w-0 flex-1 rounded-ctl border border-line-strong bg-raised px-2 py-1 font-mono text-[12px] text-fg placeholder:text-faint"
+              />
+              <button
+                type="button"
+                onClick={() => void browse()}
+                className="shrink-0 rounded-ctl border border-line-strong px-2.5 py-1 text-[12px] text-fg hover:bg-raised"
+              >
+                Browse…
+              </button>
+            </div>
+          </div>
+          <label className="flex w-fit items-center gap-2 text-[12px] text-fg">
+            <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} className="accent-accent" />
+            Read-only (copy to Personal to edit)
+          </label>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAdding(false);
+                setMessage(null);
+              }}
+              className="rounded-ctl px-2.5 py-1 text-[12px] text-muted hover:text-fg"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy || !name.trim() || !path.trim()}
+              className="rounded-ctl bg-accent px-3 py-1 text-[12px] font-medium text-on-accent disabled:opacity-45"
+            >
+              Add library
+            </button>
+          </div>
+        </form>
+      )}
+
+      <p aria-live="polite" className={`text-[12px] empty:hidden ${message?.error ? "text-danger" : "text-muted"}`}>
+        {message?.text ?? ""}
+      </p>
+    </section>
   );
 }

@@ -70,7 +70,9 @@ type RunbookState = {
   contextEpoch: number;
   /** The context changed: kept values came from the old tenant, so they go. Typed values stay. */
   forgetKept: () => void;
-  openRunbook: (slug: string) => Promise<void>;
+  openRunbook: (slug: string, libraryId?: string) => Promise<void>;
+  /** Copies an open mounted-library runbook into Personal and opens the editable copy. */
+  copyToPersonal: () => Promise<void>;
   /** Shows a runbook the caller already loaded (an import). */
   showLoaded: (loaded: LoadedRunbook) => void;
   closeRunbook: () => void;
@@ -184,11 +186,20 @@ export const useRunbook = create<RunbookState>((set, get) => ({
   onSaved: null,
   setOnSaved: (fn) => set({ onSaved: fn }),
 
-  openRunbook: async (slug) => {
+  openRunbook: async (slug, libraryId) => {
     const mine = ++openSeq;
-    const loaded = await ipc.getRunbook(slug);
+    const loaded = libraryId ? await ipc.getRunbook(slug, libraryId) : await ipc.getRunbook(slug);
     if (mine !== openSeq) return;
     get().showLoaded(loaded);
+  },
+  copyToPersonal: async () => {
+    const current = get().open;
+    if (!current?.libraryId) return;
+    const mine = ++openSeq;
+    const copied = await ipc.copyRunbookToPersonal(current.libraryId, current.slug);
+    if (mine !== openSeq) return;
+    get().showLoaded(copied);
+    get().onSaved?.();
   },
   showLoaded: (loaded) => {
     openSeq++;
@@ -237,16 +248,19 @@ export const useRunbook = create<RunbookState>((set, get) => ({
     const mine = epoch;
     // The edit belongs to the runbook open now. If another one (or none) is open when it runs, skip it.
     const slug = get().open?.slug;
+    const libraryId = get().open?.libraryId;
     const run = async () => {
       if (mine !== epoch) return; // an earlier edit failed and dropped the queue
       const current = get().open;
-      if (!current || current.slug !== slug) return;
+      if (!current || current.slug !== slug || current.libraryId !== libraryId || current.readOnly) return;
       // A save that finishes after the runbook was closed or swapped must not touch the new state.
-      const stillOpen = () => get().open?.slug === current.slug;
+      const stillOpen = () => get().open?.slug === current.slug && get().open?.libraryId === current.libraryId;
       try {
         const next = change(current.text);
         if (next === current.text) return;
-        const saved = await ipc.saveRunbook(current.slug, next, current.modified);
+        const saved = current.libraryId
+          ? await ipc.saveRunbook(current.slug, next, current.modified, current.libraryId)
+          : await ipc.saveRunbook(current.slug, next, current.modified);
         if (!stillOpen()) return;
         if (opts?.structural) {
           // A running step keeps its label: its run clears or replaces it when it ends. Notes, loop results

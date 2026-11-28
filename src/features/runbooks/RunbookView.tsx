@@ -31,6 +31,8 @@ export function RunbookView() {
   const [focusAfter, setFocusAfter] = useState<FocusAfter | null>(null);
   const [runAllOpen, setRunAllOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const runAllState = useRunbook((s) => s.runAllState);
   const loopBusy = useRunbook((s) => s.loopBusy);
   const running = useBridge((s) => s.run?.status === "running");
@@ -89,9 +91,23 @@ export function RunbookView() {
 
   if (!open) return null;
   const rb = open.runbook;
+  const readOnly = open.readOnly === true;
   const policyBlocked = open.steps.some((s) => s.blockedReason !== undefined);
   const highRisk = open.steps.some((s) => s.risk === "high");
   const runAllBlockReason = policyBlocked ? POLICY_BLOCKED_TEXT : highRisk ? HIGH_RISK_TEXT : undefined;
+
+  const copyToPersonal = async () => {
+    if (copying || !open.libraryId) return;
+    setCopying(true);
+    setCopyError(null);
+    try {
+      await useRunbook.getState().copyToPersonal();
+    } catch (e) {
+      setCopyError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCopying(false);
+    }
+  };
 
   const structural = async (change: (text: string) => string, next: FocusAfter) => {
     if (pending.current) return;
@@ -121,11 +137,29 @@ export function RunbookView() {
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-6">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <h2 ref={headingRef} tabIndex={-1} className="text-base leading-snug font-semibold text-fg">
-              {rb.name}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 ref={headingRef} tabIndex={-1} className="text-base leading-snug font-semibold text-fg">
+                {rb.name}
+              </h2>
+              {open.libraryName && (
+                <span className="rounded-ctl border border-line-strong bg-sunken px-1.5 py-0.5 text-[11px] text-muted">
+                  {open.libraryName}
+                </span>
+              )}
+              {readOnly && (
+                <span className="rounded-ctl border border-line-strong px-1.5 py-0.5 text-[11px] text-faint">
+                  Read-only
+                </span>
+              )}
+            </div>
             {rb.description && <p className="mt-1 max-w-[65ch] whitespace-pre-line text-muted">{rb.description}</p>}
           </div>
+          {open.libraryId && (
+            <button type="button" disabled={copying} onClick={() => void copyToPersonal()} className={iconButton}>
+              <Copy size={14} weight="regular" aria-hidden />
+              {copying ? "Copying…" : "Copy to Personal"}
+            </button>
+          )}
           <button type="button" onClick={() => setExportOpen(true)} className={iconButton}>
             <Export size={14} weight="regular" aria-hidden />
             Export…
@@ -142,9 +176,9 @@ export function RunbookView() {
             ))}
           </ul>
         )}
-        {saveError && (
+        {(saveError || copyError) && (
           <p role="alert" className="mt-3 text-[12px] text-danger">
-            {saveError}
+            {saveError ?? copyError}
           </p>
         )}
         <p role="status" className="mt-3 text-[12px] text-warn empty:hidden">
@@ -205,7 +239,8 @@ export function RunbookView() {
                 step={step}
                 loaded={open}
                 values={values}
-                locked={moving || running || runAllActive || loopBusy}
+                readOnly={readOnly}
+                locked={readOnly || moving || running || runAllActive || loopBusy}
                 runDisabled={moving || running || runAllActive || loopBusy}
                 onMake={(element) => setTarget({ step: i, element })}
                 onMove={(to) => void structural((t) => moveStep(t, i, to), { step: to, control: to < i ? "up" : "down" })}
@@ -220,7 +255,7 @@ export function RunbookView() {
           </ol>
         )}
       </div>
-      <ExportDialog slug={open.slug} name={rb.name} modified={open.modified} open={exportOpen} onClose={() => setExportOpen(false)} />
+      <ExportDialog slug={open.slug} libraryId={open.libraryId} name={rb.name} modified={open.modified} open={exportOpen} onClose={() => setExportOpen(false)} />
       <RunAllDialog open={runAllOpen} onClose={() => setRunAllOpen(false)} />
       <KeepDialog />
       <MakeVariableDialog
@@ -241,6 +276,7 @@ type StepProps = {
   step: RunbookStep;
   loaded: LoadedRunbook;
   values: Record<string, string>;
+  readOnly: boolean;
   /** A move or delete is saving: this row's index may be stale. */
   locked: boolean;
   runDisabled: boolean;
@@ -253,7 +289,7 @@ const STATUS_TEXT: Record<StepStatus, string> = { running: "Running", done: "Don
 const ITEM_TEXT: Record<ItemResult, string> = { waiting: "Waiting", running: "Running", done: "Done", failed: "Failed" };
 const KEEP_LOCK = "A step that keeps values always stops if it fails.";
 
-function StepItem({ index, count, step, loaded, values, locked, runDisabled, onMake, onMove, onDelete }: StepProps) {
+function StepItem({ index, count, step, loaded, values, readOnly, locked, runDisabled, onMake, onMove, onDelete }: StepProps) {
   const n = index + 1;
   const headingId = `runbook-step-${n}`;
   const info = loaded.steps[index];
@@ -350,24 +386,26 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
       {keeps.length > 0 && (
         <ul aria-label="Kept values" className="flex flex-wrap items-center gap-1.5">
           {keeps.map(([name, field]) => (
-            <li key={name} className="flex items-center gap-1 rounded-ctl border border-line bg-sunken py-0.5 pr-0.5 pl-2 font-mono text-[12px] text-fg">
+            <li key={name} className="flex items-center gap-1 rounded-ctl border border-line bg-sunken py-0.5 pr-1.5 pl-2 font-mono text-[12px] text-fg">
               <span>{`\${${name}} ← ${field}`}</span>
-              <button
-                type="button"
-                disabled={locked}
-                aria-label={`Stop keeping \${${name}}`}
-                title={`Stop keeping \${${name}}`}
-                onClick={() => void useRunbook.getState().applyEdit((t) => removeKeep(t, index, name))}
-                className="rounded-ctl p-0.5 text-faint hover:bg-raised hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <X size={12} weight="regular" aria-hidden />
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  disabled={locked}
+                  aria-label={`Stop keeping \${${name}}`}
+                  title={`Stop keeping \${${name}}`}
+                  onClick={() => void useRunbook.getState().applyEdit((t) => removeKeep(t, index, name))}
+                  className="rounded-ctl p-0.5 text-faint hover:bg-raised hover:text-fg disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <X size={12} weight="regular" aria-hidden />
+                </button>
+              )}
             </li>
           ))}
         </ul>
       )}
 
-      {candidates.length > 0 && (
+      {!readOnly && candidates.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[12px] text-muted">Make a variable:</span>
           {candidates.map((j) => {
@@ -391,14 +429,18 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
       )}
 
       <div className="flex flex-wrap items-center gap-1">
-        <button type="button" data-control="up" disabled={locked || index === 0} onClick={() => onMove(index - 1)} className={iconButton}>
-          <ArrowUp size={14} weight="regular" aria-hidden />
-          Move up
-        </button>
-        <button type="button" data-control="down" disabled={locked || index === count - 1} onClick={() => onMove(index + 1)} className={iconButton}>
-          <ArrowDown size={14} weight="regular" aria-hidden />
-          Move down
-        </button>
+        {!readOnly && (
+          <>
+            <button type="button" data-control="up" disabled={locked || index === 0} onClick={() => onMove(index - 1)} className={iconButton}>
+              <ArrowUp size={14} weight="regular" aria-hidden />
+              Move up
+            </button>
+            <button type="button" data-control="down" disabled={locked || index === count - 1} onClick={() => onMove(index + 1)} className={iconButton}>
+              <ArrowDown size={14} weight="regular" aria-hidden />
+              Move down
+            </button>
+          </>
+        )}
         <label className="ml-2 flex items-center gap-1.5 text-[12px] text-fg" title={keeps.length > 0 ? KEEP_LOCK : undefined}>
           <input
             type="checkbox"
@@ -420,7 +462,7 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
             {KEEP_LOCK}
           </span>
         )}
-        {forEach === undefined && (
+        {!readOnly && forEach === undefined && (
           <button type="button" disabled={locked} onClick={() => useRunbook.getState().requestKeep({ step: index })} className={iconButton}>
             <DownloadSimple size={14} weight="regular" aria-hidden />
             Keep from the result…
@@ -433,10 +475,12 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
             {loopStop ? "Stopping after this item" : "Stop after this item"}
           </button>
         )}
-        <button type="button" disabled={locked} onClick={onDelete} className={`${iconButton} hover:text-danger`}>
-          <Trash size={14} weight="regular" aria-hidden />
-          Delete step
-        </button>
+        {!readOnly && (
+          <button type="button" disabled={locked} onClick={onDelete} className={`${iconButton} hover:text-danger`}>
+            <Trash size={14} weight="regular" aria-hidden />
+            Delete step
+          </button>
+        )}
         <button
           type="button"
           disabled={runDisabled || info?.blockedReason !== undefined}

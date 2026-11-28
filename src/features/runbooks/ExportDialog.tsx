@@ -14,10 +14,10 @@ const TARGETS: { id: ExportTarget; label: string }[] = [
   { id: "azureDevOps", label: "Azure DevOps (.yml)" },
 ];
 
-type Props = { slug: string; name: string; modified: number; open: boolean; onClose: () => void };
+type Props = { slug: string; libraryId?: string; name: string; modified: number; open: boolean; onClose: () => void };
 
 /** Picks a script target, previews what Rust builds, and saves it. The text is never built in TS. */
-export function ExportDialog({ slug, name, modified, open, onClose }: Props) {
+export function ExportDialog({ slug, libraryId, name, modified, open, onClose }: Props) {
   const [target, setTarget] = useState<ExportTarget>("powerShell");
   const [saved, setSaved] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -37,8 +37,8 @@ export function ExportDialog({ slug, name, modified, open, onClose }: Props) {
   }, [target]);
 
   const preview = useQuery({
-    queryKey: ["runbookExport", slug, target, modified],
-    queryFn: () => ipc.exportRunbook(slug, target),
+    queryKey: ["runbookExport", libraryId ?? "", slug, target, modified],
+    queryFn: () => (libraryId ? ipc.exportRunbook(slug, target, libraryId) : ipc.exportRunbook(slug, target)),
     enabled: open,
     retry: false,
     gcTime: 0,
@@ -49,7 +49,7 @@ export function ExportDialog({ slug, name, modified, open, onClose }: Props) {
     setSaved(null);
     setSaveError(null);
     try {
-      setSaved(await ipc.saveExport(slug, target));
+      setSaved(libraryId ? await ipc.saveExport(slug, target, libraryId) : await ipc.saveExport(slug, target));
     } catch (e) {
       setSaveError(errorText(e, "Couldn't save the file."));
     } finally {

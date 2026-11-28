@@ -139,6 +139,17 @@ export type RunbookFile = {
 };
 /** `commandId` is absent when no catalog command matches the step. Risk and policy blocks are computed on every load. */
 export type StepInfo = { commandId?: string; risk: Risk; blockedReason?: string };
+export type LibrarySource = "user" | "policy";
+export type LibraryInfo = {
+  id: string;
+  name: string;
+  path: string;
+  readOnly: boolean;
+  source: LibrarySource;
+  isGitRepo: boolean;
+  gitBranch?: string;
+  missing: boolean;
+};
 /** `text` is the file's exact content. `modified` is its mtime in ms. */
 export type LoadedRunbook = {
   slug: string;
@@ -147,11 +158,24 @@ export type LoadedRunbook = {
   steps: StepInfo[];
   warnings: string[];
   modified: number;
+  libraryId?: string;
+  libraryName?: string;
+  readOnly?: boolean;
 };
 export type ExportPreview = { text: string; warnings: string[] };
-export type RunbookSummary = { slug: string; name: string; description?: string; stepCount: number; hasHighRisk: boolean; hasBlocked?: boolean };
+export type RunbookSummary = {
+  slug: string;
+  name: string;
+  description?: string;
+  stepCount: number;
+  hasHighRisk: boolean;
+  hasBlocked?: boolean;
+  libraryId?: string;
+  libraryName?: string;
+  readOnly?: boolean;
+};
 /** `skipped` holds "file: reason" for each file that couldn't be read as a runbook. */
-export type RunbookList = { runbooks: RunbookSummary[]; skipped: string[] };
+export type RunbookList = { runbooks: RunbookSummary[]; skipped: string[]; libraries?: LibraryInfo[] };
 export type ExportTarget = "powerShell" | "bash" | "gitHubActions" | "azureDevOps";
 /** Which runbook step a run came from. `step` is 1-based; the name is capped at 200 characters. */
 export type RunbookTag = { name: string; step: number; item?: number };
