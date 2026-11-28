@@ -14,6 +14,16 @@ pub enum Gate {
     Repeat,
     /// `hint` names where `expected` came from (a flag, or "context name"); it is what an error may show.
     TypeName { expected: String, hint: String },
+    /// Blocked by organization policy (or a corrupt/unreadable policy file).
+    Blocked { reason: String },
+}
+
+/// Builds a `Gate::TypeName` for `argv`, using the highest-priority target flag or `context_name`.
+pub fn typed_confirm_gate(argv: &[String], context_name: &str) -> Gate {
+    match target(argv) {
+        Some((flag, value)) => Gate::TypeName { expected: value, hint: flag },
+        None => Gate::TypeName { expected: context_name.to_string(), hint: "context name".into() },
+    }
 }
 
 pub fn gate(risk: Risk, production: bool, argv: &[String], context_name: &str) -> Gate {
@@ -23,10 +33,7 @@ pub fn gate(risk: Risk, production: bool, argv: &[String], context_name: &str) -
     if !production {
         return Gate::Repeat;
     }
-    match target(argv) {
-        Some((flag, value)) => Gate::TypeName { expected: value, hint: flag },
-        None => Gate::TypeName { expected: context_name.to_string(), hint: "context name".into() },
-    }
+    typed_confirm_gate(argv, context_name)
 }
 
 /// The last TARGET_FLAGS value present in argv for the highest-priority flag, as (flag, value).

@@ -72,7 +72,7 @@ export type KubeState =
   | { state: "noContext" }
   | { state: "active"; context: string; cluster: string | null; namespace: string | null };
 export type KubeContext = { name: string; cluster: string | null; namespace: string | null; current: boolean };
-export type AppContext = { az: AzState; pac: PacState; kube: KubeState };
+export type AppContext = { az: AzState; pac: PacState; kube: KubeState; policyProduction?: boolean };
 export type Subscription = { id: string; name: string; tenantId: string; isDefault: boolean };
 export type PacProfile = {
   index: number; active: boolean; name: string | null; user: string; cloud: string | null;
@@ -87,7 +87,11 @@ export type Context = {
 export type ContextPatch = { name?: string; production?: boolean; pacProfile?: string; pacEnvironment?: string };
 /** `pacProfileMissing` names the context's pac profile when Bridge couldn't select it on the switch. */
 export type SwitchResult = { context: Context; pacProfileMissing: string | null };
-export type Gate = { kind: "none" } | { kind: "repeat" } | { kind: "typeName"; expected: string; hint: string };
+export type Gate =
+  | { kind: "none" }
+  | { kind: "repeat" }
+  | { kind: "typeName"; expected: string; hint: string }
+  | { kind: "blocked"; reason: string };
 export type EnvironmentType = "production" | "sandbox" | "developer" | "trial" | "default";
 // Mirror of src-tauri/src/resolvers (ResolverOption, ResolveResult).
 export type ResolverOption = { value: string; label?: string };
@@ -116,8 +120,8 @@ export type RunbookFile = {
   variables: Record<string, RunbookVariable>;
   steps: RunbookStep[];
 };
-/** `commandId` is absent when no catalog command matches the step. Risk is computed on every load. */
-export type StepInfo = { commandId?: string; risk: Risk };
+/** `commandId` is absent when no catalog command matches the step. Risk and policy blocks are computed on every load. */
+export type StepInfo = { commandId?: string; risk: Risk; blockedReason?: string };
 /** `text` is the file's exact content. `modified` is its mtime in ms. */
 export type LoadedRunbook = {
   slug: string;
@@ -128,7 +132,7 @@ export type LoadedRunbook = {
   modified: number;
 };
 export type ExportPreview = { text: string; warnings: string[] };
-export type RunbookSummary = { slug: string; name: string; description?: string; stepCount: number; hasHighRisk: boolean };
+export type RunbookSummary = { slug: string; name: string; description?: string; stepCount: number; hasHighRisk: boolean; hasBlocked?: boolean };
 /** `skipped` holds "file: reason" for each file that couldn't be read as a runbook. */
 export type RunbookList = { runbooks: RunbookSummary[]; skipped: string[] };
 export type ExportTarget = "powerShell" | "bash" | "gitHubActions" | "azureDevOps";
@@ -137,6 +141,16 @@ export type RunbookTag = { name: string; step: number; item?: number };
 
 export type Theme = "system" | "light" | "dark";
 export type ShellChoice = { id: string; label: string };
+export type PolicySummary = {
+  active: boolean;
+  corrupt: boolean;
+  blockedCount: number;
+  confirmCount: number;
+  productionRuleCount: number;
+  aiLockedOff: boolean;
+  allowedAiEndpointsCount: number;
+  runbookLibraryCount: number;
+};
 export type Settings = {
   theme: Theme;
   updateUrl: string | null;
@@ -145,6 +159,7 @@ export type Settings = {
   defaultShell: string | null;
   availableShells: ShellChoice[];
   activeShellLabel: string;
+  policy?: PolicySummary;
 };
 export type SettingsPatch = { theme?: Theme; updateUrl?: string; defaultShell?: string };
 export type UpdateInfo = { version: string; notes: string | null };

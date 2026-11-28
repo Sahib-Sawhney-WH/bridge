@@ -11,6 +11,8 @@ pub struct StepInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_id: Option<String>,
     pub risk: Risk,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
 }
 
 /// Flags every az command accepts, so a catalog that omits them never causes a warning.
@@ -46,11 +48,19 @@ fn unknown_flags(step: &Step, schema: &CommandSchema) -> Vec<String> {
     out
 }
 
-/// Refusals first (the first one wins), then warnings. Risk is read from the template argv and the
-/// catalog on every call, never from the file.
+/// Refusals first (the first one wins), then warnings. Risk and policy blocks are evaluated on
+/// every call, never read from the file.
 pub fn inspect(
     rb: &RunbookFile,
     command: &dyn Fn(&str) -> Option<CommandSchema>,
+) -> Result<(Vec<StepInfo>, Vec<String>), String> {
+    inspect_with_policy(rb, command, &crate::policy::AdminPolicy::unset())
+}
+
+pub fn inspect_with_policy(
+    rb: &RunbookFile,
+    command: &dyn Fn(&str) -> Option<CommandSchema>,
+    policy: &crate::policy::AdminPolicy,
 ) -> Result<(Vec<StepInfo>, Vec<String>), String> {
     let known = |id: &str| command(id).is_some();
     let mut infos = Vec::new();
@@ -96,7 +106,8 @@ pub fn inspect(
                 warnings.push(at(&format!("{} isn't in the {cli} catalog.", id_from_argv(&step.argv))));
             }
         }
-        infos.push(StepInfo { command_id: id, risk });
+        let blocked_reason = policy.blocked_reason(id.as_deref(), &step.argv);
+        infos.push(StepInfo { command_id: id, risk, blocked_reason });
     }
     Ok((infos, warnings))
 }
@@ -205,5 +216,15 @@ mod tests {
         assert_eq!(w, ["Step 1: --bogus isn't a flag of az group list."]);
         let (_, w) = run("  a: {}", r#"["az", "group", "list", "--name", "x", "--name=y"]"#).unwrap();
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn policy_blocked_steps_carry_their_reason() {
+        let rb = parse_yaml("name: T\nsteps:\n  - title: Del\n    argv: [\"az\", \"group\", \"delete\", \"--name\", \"rg\"]\n").unwrap();
+        let p = crate::policy::parse_policy_json(
+            br#"{"version": 1, "blockedCommands": [{"pattern": "az group delete", "reason": "Blocked in CI."}]}"#,
+        );
+        let (infos, _) = inspect_with_policy(&rb, &catalog, &p).unwrap();
+        assert_eq!(infos[0].blocked_reason.as_deref(), Some("Blocked in CI."));
     }
 }

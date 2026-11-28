@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::Url;
 
 use crate::error::{poisoned, AppError, AppResult};
-use crate::policy::Policy;
+use crate::policy::UpdatePolicy;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -62,14 +62,14 @@ impl SettingsStore {
         Ok(self.current.lock().map_err(poisoned)?.clone())
     }
 
-    pub fn update(&self, patch: SettingsPatch, policy: &Policy, allowed_shells: &[&str]) -> AppResult<Settings> {
+    pub fn update(&self, patch: SettingsPatch, policy: &UpdatePolicy, allowed_shells: &[&str]) -> AppResult<Settings> {
         let mut guard = self.current.lock().map_err(poisoned)?;
         let mut next = guard.clone();
         if let Some(theme) = patch.theme {
             next.theme = theme;
         }
         if let Some(raw) = patch.update_url {
-            if *policy != Policy::Unset {
+            if *policy != UpdatePolicy::Unset {
                 return Err(AppError::Invalid("Your organization sets the update address.".into()));
             }
             next.update_url = validate_update_url(&raw)?.map(String::from);
@@ -132,18 +132,18 @@ pub struct UpdateConfig {
 }
 
 /// The effective update address: the policy's when there is one (locked), otherwise the user's setting.
-pub fn update_config(settings: &Settings, policy: &Policy) -> UpdateConfig {
+pub fn update_config(settings: &Settings, policy: &UpdatePolicy) -> UpdateConfig {
     match policy {
-        Policy::UpdateUrl(url) => UpdateConfig { url: Some(url.clone()), locked: true },
-        Policy::UpdatesOff => UpdateConfig { url: None, locked: true },
-        Policy::Unset => UpdateConfig { url: settings.update_url.as_deref().and_then(|u| validate_update_url(u).ok().flatten()), locked: false },
+        UpdatePolicy::UpdateUrl(url) => UpdateConfig { url: Some(url.clone()), locked: true },
+        UpdatePolicy::UpdatesOff => UpdateConfig { url: None, locked: true },
+        UpdatePolicy::Unset => UpdateConfig { url: settings.update_url.as_deref().and_then(|u| validate_update_url(u).ok().flatten()), locked: false },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::Policy;
+    use crate::policy::UpdatePolicy as Policy;
 
     #[test]
     fn missing_file_loads_defaults() {

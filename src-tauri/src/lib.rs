@@ -174,6 +174,8 @@ pub fn run() {
             ipc::import_runbook,
             ipc::get_settings,
             ipc::set_settings,
+            ipc::policy_status,
+            ipc::command_block,
             ipc::update_status,
             ipc::check_for_updates,
             ipc::install_update,

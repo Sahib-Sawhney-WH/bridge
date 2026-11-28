@@ -8,7 +8,7 @@ import { ExportDialog } from "./ExportDialog";
 import { KeepDialog } from "./KeepDialog";
 import { MakeVariableDialog, type MakeTarget } from "./MakeVariableDialog";
 import { stepBuilt, substitute } from "./placeholders";
-import { HIGH_RISK_TEXT, RunAllDialog } from "./RunAllDialog";
+import { HIGH_RISK_TEXT, POLICY_BLOCKED_TEXT, RunAllDialog } from "./RunAllDialog";
 import { loopDisplays, runStep, stopRunAll } from "./run";
 import { listItems } from "./keep";
 import { type ItemResult, type LoopState, type StepStatus, useRunbook } from "./store";
@@ -89,7 +89,9 @@ export function RunbookView() {
 
   if (!open) return null;
   const rb = open.runbook;
+  const policyBlocked = open.steps.some((s) => s.blockedReason !== undefined);
   const highRisk = open.steps.some((s) => s.risk === "high");
+  const runAllBlockReason = policyBlocked ? POLICY_BLOCKED_TEXT : highRisk ? HIGH_RISK_TEXT : undefined;
 
   const structural = async (change: (text: string) => string, next: FocusAfter) => {
     if (pending.current) return;
@@ -174,11 +176,11 @@ export function RunbookView() {
             </>
           ) : (
             <>
-              {highRisk && <span className="text-[12px] text-muted">{HIGH_RISK_TEXT}</span>}
+              {runAllBlockReason && <span className="text-[12px] text-muted">{runAllBlockReason}</span>}
               <button
                 type="button"
-                disabled={highRisk || rb.steps.length === 0 || running || moving || loopBusy}
-                title={highRisk ? HIGH_RISK_TEXT : undefined}
+                disabled={policyBlocked || highRisk || rb.steps.length === 0 || running || moving || loopBusy}
+                title={runAllBlockReason}
                 onClick={() => setRunAllOpen(true)}
                 className="flex items-center gap-1.5 rounded-ctl border border-line-strong px-3 py-1 text-[12px] text-fg hover:bg-raised disabled:cursor-not-allowed disabled:opacity-45"
               >
@@ -324,8 +326,18 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
           className="min-w-0 flex-1 rounded-ctl border border-transparent bg-transparent px-1.5 py-0.5 font-medium text-fg hover:border-line-strong focus:border-line-strong"
         />
         {status && <span className="shrink-0 text-[12px] text-muted">{STATUS_TEXT[status]}</span>}
+        {info?.blockedReason && (
+          <span className="shrink-0 rounded-ctl bg-danger px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-on-danger">
+            Blocked
+          </span>
+        )}
         {info && <RiskTag risk={info.risk} />}
       </div>
+      {info?.blockedReason && (
+        <p role="alert" className="text-[12px] text-danger">
+          {info.blockedReason}
+        </p>
+      )}
 
       {forEach !== undefined && (
         <p className="text-[12px] text-muted">
@@ -427,7 +439,8 @@ function StepItem({ index, count, step, loaded, values, locked, runDisabled, onM
         </button>
         <button
           type="button"
-          disabled={runDisabled}
+          disabled={runDisabled || info?.blockedReason !== undefined}
+          title={info?.blockedReason}
           onClick={() => void run()}
           className={`flex items-center gap-1.5 rounded-ctl px-3 py-1 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
             arming ? "bg-danger text-on-danger" : "bg-accent text-on-accent"

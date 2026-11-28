@@ -12,8 +12,8 @@ export type GateOutcome = "started" | "notStarted" | "repeat" | "typeName" | "st
 
 export type GateLevel = Gate["kind"];
 
-/** typeName > repeat > none. */
-const RANK: Record<GateLevel, number> = { none: 0, repeat: 1, typeName: 2 };
+/** blocked > typeName > repeat > none. */
+const RANK: Record<GateLevel, number> = { none: 0, repeat: 1, typeName: 2, blocked: 3 };
 
 /** The stronger of two gates (the first on a tie). */
 export function strongerGate(a: Gate, b: Gate): Gate {
@@ -76,6 +76,7 @@ export async function gateAndRun(req: GateRequest): Promise<GateOutcome> {
   // The check is async: never run something the preview no longer shows.
   const now = useBridge.getState();
   if (now.paletteOpen || now.modalOpen || !isCurrent()) return "stale";
+  if (gate.kind === "blocked") return { error: gate.reason };
   if (covered) {
     // The confirmation covered one context: a switch during the gate (to PROD, say) is never carried over.
     if ((now.activeContext?.id ?? null) !== covered.contextId) return "stale";

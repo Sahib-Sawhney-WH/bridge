@@ -40,11 +40,19 @@ pub struct KubeContext {
     pub current: bool,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppContext {
     pub az: AzState,
     pub pac: PacState,
     pub kube: KubeState,
+    /// True when an organization policy production rule elevates the active context to production.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub policy_production: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -93,6 +101,11 @@ impl Contexts {
         }
     }
 
+    /// Returns the last context the UI saw, if any (used for synchronous policy production checks).
+    pub fn last_state(&self) -> Option<AppContext> {
+        self.last.lock().ok().and_then(|l| l.clone())
+    }
+
     pub fn snapshot(&self) -> serde_json::Value {
         let Ok(l) = self.last.lock() else { return serde_json::json!({}) };
         let Some(ctx) = l.as_ref() else { return serde_json::json!({}) };
@@ -127,6 +140,7 @@ mod tests {
             },
             pac: PacState::SignedOut,
             kube: KubeState::Active { context: "aks-prod".into(), cluster: Some("c1".into()), namespace: None },
+            policy_production: false,
         };
         let v = serde_json::to_value(&ctx).unwrap();
         assert_eq!(v["az"]["state"], "signedIn");
@@ -151,6 +165,7 @@ mod tests {
             },
             pac: PacState::SignedIn { profile_name: None, user: "u".into(), environment_name: Some("Dev".into()), environment_url: None },
             kube: KubeState::Active { context: "aks-prod".into(), cluster: None, namespace: None },
+            policy_production: false,
         });
         let s = c.snapshot();
         assert_eq!(s["tenant"], "Northwind");

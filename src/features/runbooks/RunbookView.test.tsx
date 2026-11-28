@@ -616,3 +616,17 @@ test("a value can use an existing variable", async () => {
   expect((parse(lastSaved()) as RunbookFile).steps[0]?.argv[4]).toBe("${vault}");
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
+
+test("a policy-blocked step disables Run and Run all and shows the org reason", async () => {
+  await mount(LITERAL);
+  act(() => {
+    const open = useRunbook.getState().open!;
+    useRunbook.setState({
+      open: { ...open, steps: [{ ...open.steps[0]!, blockedReason: "Blocked by IT policy." }] },
+    });
+  });
+  expect(screen.getByText("Blocked")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Blocked by IT policy.");
+  expect(runButtons()[0]).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Run all…" })).toBeDisabled();
+});

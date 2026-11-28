@@ -161,3 +161,14 @@ test("typeName keeps afterExit for the confirmed run", async () => {
   const c = useBridge.getState().confirm;
   expect(c?.kind === "typeName" && c.afterExit).toBe(afterExit);
 });
+
+test("a policy-blocked gate returns the error and never runs even when covered", async () => {
+  useBridge.setState({ activeContext: ctxA });
+  gate = { kind: "blocked", reason: "Use PIM for role changes." };
+  expect(await gateAndRun(req)).toEqual({ error: "Use PIM for role changes." });
+  expect(await gateAndRun({ ...req, armConfirm: false, covered: { level: "typeName", contextId: "a" } })).toEqual({
+    error: "Use PIM for role changes.",
+  });
+  expect(runInTerminal).not.toHaveBeenCalled();
+  expect(useBridge.getState().confirm).toBeNull();
+});

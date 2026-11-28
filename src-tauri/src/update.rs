@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::error::{poisoned, AppError, AppResult};
-use crate::policy::{self, Policy};
+use crate::policy::{self, UpdatePolicy as Policy};
 use crate::settings::{update_config, SettingsStore, UpdateConfig};
 
 /// The updater's minisign public key, compiled in from `BRIDGE_UPDATER_PUBKEY`. Empty means this build can't update.

@@ -3,6 +3,7 @@ import * as Collapsible from "@radix-ui/react-collapsible";
 import { create } from "zustand";
 import { CaretRight, ListPlus, Play, X } from "@phosphor-icons/react";
 import { buildCommand, canShowTable, exampleToValues, formatForDisplay, tableArgs } from "../../lib/argv";
+import { ipc } from "../../lib/ipc";
 import type { ParamSchema } from "../../lib/schema";
 import { modLabel } from "../../lib/platform";
 import { useBridge } from "../../lib/store";
@@ -84,8 +85,30 @@ export function CommandForm() {
   const tableSwitchId = useId();
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState(false);
+  const [policyBlocked, setPolicyBlocked] = useState<string | null>(null);
   const fieldsRef = useRef<HTMLDivElement>(null);
   const commandId = command?.id;
+  const commandCli = command?.cli;
+  const commandPathKey = command?.path.join("\0") ?? "";
+
+  useEffect(() => {
+    if (!commandId || !commandCli) {
+      setPolicyBlocked(null);
+      return;
+    }
+    let cancelled = false;
+    const argv = commandPathKey ? [commandCli, ...commandPathKey.split("\0")] : [commandCli];
+    Promise.resolve(ipc.commandBlock?.(commandId, argv) ?? null)
+      .then((reason) => {
+        if (!cancelled) setPolicyBlocked(reason ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setPolicyBlocked(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [commandId, commandCli, commandPathKey]);
 
   // Keyboard flow (Ctrl+K, pick, type, Ctrl+Enter): a newly selected command focuses its first field.
   useEffect(() => {
@@ -140,7 +163,7 @@ export function CommandForm() {
     failedRun && failedRun.runId !== dismissedRunId && (failedRun.commandId === command.id || failedRun.commandId === whatIfId)
       ? (failedRun.error ?? null)
       : null;
-  const error = gateError ?? runError;
+  const error = policyBlocked ?? gateError ?? runError;
   const field = (p: ParamSchema) => (
     <Field
       key={p.name}
@@ -169,6 +192,11 @@ export function CommandForm() {
               <span className="ml-2">
                 <RiskTag risk={command.risk} />
               </span>
+              {policyBlocked && (
+                <span className="ml-2 rounded-ctl bg-danger px-1.5 py-0.5 font-sans text-[11px] font-semibold tracking-wide text-on-danger">
+                  Blocked by policy
+                </span>
+              )}
             </p>
           </div>
           <button type="button" onClick={clearCommand} aria-label="Close command" className="rounded-ctl p-1 text-faint hover:bg-raised hover:text-muted">
@@ -261,7 +289,7 @@ export function CommandForm() {
           <button
             type="button"
             onClick={() => void runCurrentCommand()}
-            disabled={!!blocked || running}
+            disabled={!!blocked || !!policyBlocked || running}
             className={`flex items-center gap-2 rounded-ctl px-3.5 py-1.5 font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
               arming ? "bg-danger text-on-danger" : "bg-accent text-on-accent"
             }`}
@@ -273,7 +301,7 @@ export function CommandForm() {
           {whatIfId && (
             <button
               type="button"
-              disabled={!!blocked || running}
+              disabled={!!blocked || !!policyBlocked || running}
               onClick={() => {
                 dismissErrors();
                 if (useBridge.getState().confirm?.kind === "repeat") useBridge.getState().setConfirm(null);

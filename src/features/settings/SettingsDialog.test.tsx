@@ -188,3 +188,42 @@ test("a shell save failure restores the previous selection and shows the error",
   expect(await screen.findByText("Choose one of the installed shells.")).toBeInTheDocument();
   expect(select).toHaveValue("");
 });
+
+test("shows the read-only Organization policy summary when active or corrupt", async () => {
+  settings.current = {
+    ...base,
+    policy: {
+      active: true,
+      corrupt: false,
+      blockedCount: 2,
+      confirmCount: 1,
+      productionRuleCount: 3,
+      aiLockedOff: true,
+      allowedAiEndpointsCount: 1,
+      runbookLibraryCount: 1,
+    },
+  };
+  const { unmount } = render(<Dialog />);
+  expect(await screen.findByText("2 blocked command rules")).toBeInTheDocument();
+  expect(screen.getByText("1 typed-confirmation rule")).toBeInTheDocument();
+  expect(screen.getByText("3 automatic production rules")).toBeInTheDocument();
+  expect(screen.getByText("AI assist disabled by policy")).toBeInTheDocument();
+  expect(screen.getByText("1 managed runbook library")).toBeInTheDocument();
+  unmount();
+
+  settings.current = {
+    ...base,
+    policy: {
+      active: true,
+      corrupt: true,
+      blockedCount: 0,
+      confirmCount: 0,
+      productionRuleCount: 0,
+      aiLockedOff: true,
+      allowedAiEndpointsCount: 0,
+      runbookLibraryCount: 0,
+    },
+  };
+  render(<Dialog />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your organization's policy file couldn't be read.");
+});

@@ -1,6 +1,6 @@
 //! The runbook folder: one `<slug>.yaml` per runbook. Text in, text out: the store never re-serializes
 //! a file, so hand-written comments and layout survive every save.
-use super::inspect::{inspect, StepInfo};
+use super::inspect::{inspect_with_policy, StepInfo};
 use super::{parse_yaml, slugify, valid_slug, validate, yaml_str, RunbookFile};
 use crate::catalog::schema::{CommandSchema, Risk};
 use crate::error::{AppError, AppResult};
@@ -27,6 +27,10 @@ pub struct LoadedRunbook {
     pub modified: u64,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RunbookSummary {
@@ -36,6 +40,8 @@ pub struct RunbookSummary {
     pub description: Option<String>,
     pub step_count: usize,
     pub has_high_risk: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_blocked: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -66,7 +72,8 @@ fn check(text: &str, command: Command) -> AppResult<(RunbookFile, Vec<StepInfo>,
         return Err(invalid(TOO_BIG));
     }
     let rb = parse_yaml(text).map_err(invalid)?;
-    let (steps, warnings) = inspect(&rb, command).map_err(invalid)?;
+    let policy = crate::policy::read_admin_policy();
+    let (steps, warnings) = inspect_with_policy(&rb, command, &policy).map_err(invalid)?;
     Ok((rb, steps, warnings))
 }
 
@@ -132,6 +139,7 @@ impl RunbookStore {
                     description: l.runbook.description.clone(),
                     step_count: l.runbook.steps.len(),
                     has_high_risk: l.steps.iter().any(|s| s.risk == Risk::High),
+                    has_blocked: l.steps.iter().any(|s| s.blocked_reason.is_some()),
                 }),
                 Err(e) => skipped.push(format!("{file}: {e}")),
             }

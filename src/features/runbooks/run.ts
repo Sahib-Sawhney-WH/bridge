@@ -266,6 +266,7 @@ async function gateLoopStep(open: LoadedRunbook, i: number, forEach: string): Pr
   const bridge = useBridge.getState();
   const current = ready.prepared.every((p) => p.isCurrent());
   if (bridge.paletteOpen || bridge.modalOpen || !current) return "stale";
+  if (ready.gate.kind === "blocked") return { error: ready.gate.reason };
   const covered: Covered = { level: ready.gate.kind, contextId };
   if (ready.gate.kind === "none") {
     void runLoop(open, i, ready, { covered });
@@ -448,7 +449,8 @@ export async function runAll(): Promise<void> {
       if (!live()) return;
       if (useRunbook.getState().runAllState?.stopping) return update({ message: `Run all stopped before step ${n}.` });
       if ("error" in ready) return update({ message: before(n, ready.error === flagItem(forEach) ? lowerFirst(ready.error) : ready.error) });
-      // Run all never asks: a loop that needs confirmation runs only on its own.
+      // Run all never asks: a blocked step stops with its reason; one needing confirmation runs on its own.
+      if (ready.gate.kind === "blocked") return update({ message: before(n, ready.gate.reason) });
       if (ready.gate.kind !== "none") return update({ message: before(n, "this step needs confirmation. Run it on its own.") });
       const sum = await runLoop(open, i, ready, { covered: { level: "none", contextId }, extraCheck: sameContext });
       if (!live()) return;

@@ -249,6 +249,25 @@ test("the Default context can't be deleted", async () => {
   expect(screen.queryByRole("button", { name: "Delete context" })).not.toBeInTheDocument();
 });
 
+test("a non-production context shows PROD when elevated by organization policy", async () => {
+  active = defaultCtx;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["context"], {
+    az: { state: "signedOut" },
+    pac: { state: "signedOut" },
+    kube: { state: "active", context: "aks-east-prod", cluster: null, namespace: null },
+    policyProduction: true,
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <ContextSwitcher />
+    </QueryClientProvider>,
+  );
+  const trigger = await screen.findByRole("button", { name: "Context: Default, production" });
+  expect(trigger).toHaveTextContent("PROD");
+  expect(screen.getByTitle("Marked production by your organization's policy.")).toBeInTheDocument();
+});
+
 test("a new context needs a name and doesn't switch", async () => {
   const user = userEvent.setup();
   renderSwitcher();

@@ -12,6 +12,8 @@ pub enum AppError {
     NotFound(String),
     #[error("This is a high-risk command in a production context. Type the {0} to confirm.")]
     ConfirmationRequired(String),
+    #[error("{0}")]
+    PolicyBlocked(String),
     #[error("It took longer than {0} seconds.")]
     Timeout(u64),
     #[error(transparent)]

@@ -241,6 +241,53 @@ function Form({ settings }: { settings: Settings }) {
           {urlMessage?.text ?? ""}
         </p>
       </form>
+
+      {settings.policy?.active && (
+        <section aria-label="Organization policy" className="grid gap-1.5 border-t border-line pt-4">
+          <h3 className="text-[12px] font-medium text-muted">Organization policy</h3>
+          {settings.policy.corrupt ? (
+            <p role="alert" className="text-[12px] text-danger">
+              Your organization's policy file couldn't be read. Commands are blocked until it is fixed. Contact your administrator.
+            </p>
+          ) : (
+            <ul className="grid gap-1 text-[12px] text-muted">
+              {settings.policy.blockedCount > 0 && (
+                <li>
+                  {settings.policy.blockedCount} blocked command {settings.policy.blockedCount === 1 ? "rule" : "rules"}
+                </li>
+              )}
+              {settings.policy.confirmCount > 0 && (
+                <li>
+                  {settings.policy.confirmCount} typed-confirmation {settings.policy.confirmCount === 1 ? "rule" : "rules"}
+                </li>
+              )}
+              {settings.policy.productionRuleCount > 0 && (
+                <li>
+                  {settings.policy.productionRuleCount} automatic production {settings.policy.productionRuleCount === 1 ? "rule" : "rules"}
+                </li>
+              )}
+              {settings.policy.aiLockedOff && <li>AI assist disabled by policy</li>}
+              {settings.policy.allowedAiEndpointsCount > 0 && (
+                <li>
+                  AI assist restricted to {settings.policy.allowedAiEndpointsCount} approved{" "}
+                  {settings.policy.allowedAiEndpointsCount === 1 ? "endpoint" : "endpoints"}
+                </li>
+              )}
+              {settings.policy.runbookLibraryCount > 0 && (
+                <li>
+                  {settings.policy.runbookLibraryCount} managed runbook {settings.policy.runbookLibraryCount === 1 ? "library" : "libraries"}
+                </li>
+              )}
+              {settings.policy.blockedCount === 0 &&
+                settings.policy.confirmCount === 0 &&
+                settings.policy.productionRuleCount === 0 &&
+                !settings.policy.aiLockedOff &&
+                settings.policy.allowedAiEndpointsCount === 0 &&
+                settings.policy.runbookLibraryCount === 0 && <li>Active (update policy configured)</li>}
+            </ul>
+          )}
+        </section>
+      )}
     </div>
   );
 }

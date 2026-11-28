@@ -160,9 +160,10 @@ Set these environment variables before `pnpm release`. Never commit certificates
 - **Off by default.** With no update address, Bridge makes no network calls of its own.
 - Turn them on by typing an address in **Settings, Check for updates from** (it must start with `https://`). Bridge then checks at startup and every 24 hours, and shows **Update available** in the bar at the top. **Check now** in Settings checks right away. Nothing installs until you click **Install and restart**, and never during a run. Installing closes Bridge, including the terminal session.
 - **Policy:**
-  - Windows: set `HKLM\Software\Policies\Bridge\UpdateUrl` (`REG_SZ`).
-  - macOS and Linux: write `{"updateUrl": "https://..."}` in `/etc/bridge/policy.json`.
-  - On all platforms, policy wins and locks the field. An empty, invalid or unreadable policy turns updates off and locks the field.
+  - Windows: `%ProgramData%\Bridge\policy.json` (or set `HKLM\Software\Policies\Bridge\PolicyPath` to point to another file; `HKLM\Software\Policies\Bridge\UpdateUrl` also remains supported and overrides `updateUrl`).
+  - macOS and Linux: `/etc/bridge/policy.json`.
+  - Supported fields (`"version": 1`): `updateUrl`, `blockedCommands` (`[{ "pattern": "az role assignment delete", "reason": "..." }]`), `requireTypedConfirm`, `productionTenants`, `productionSubscriptions`, `productionKubeContexts` (supports `*` wildcards), `allowAi`, `allowedAiEndpoints`, and `runbookLibraries`.
+  - On all platforms, policy wins and locks managed fields. A present but unreadable or invalid policy file fails closed (updates off, AI off, and commands blocked until fixed).
 - **Keys:** generate them with `pnpm tauri signer generate -w ~/.tauri/bridge.key`. Keep the private key out of the repo. Set `BRIDGE_UPDATER_PUBKEY` to the content of the `.pub` file when you build.
 - **Update server:** serve Tauri's static JSON over https: `version`, then per-platform `.url` and `.signature` entries (`windows-x86_64`, `darwin-aarch64`/`darwin-x86_64`, `linux-x86_64`, `linux-x86_64-deb`).
 - **Per-machine MSI:** updating needs admin rights, so Windows shows a UAC prompt. Intune-managed fleets should leave the update address empty and push updates through Intune.

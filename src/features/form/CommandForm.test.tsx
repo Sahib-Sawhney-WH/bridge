@@ -11,10 +11,15 @@ const run = vi.fn((..._args: unknown[]) => Promise.resolve());
 vi.mock("../terminal/runInTerminal", () => ({ runInTerminal: (...a: unknown[]) => run(...a) }));
 
 let gate: Gate = { kind: "none" };
+let blockedReason: string | null = null;
 const runGate = vi.fn((_id: string | null, _argv: string[]) => Promise.resolve(gate));
 const resolve = vi.fn((..._a: unknown[]) => Promise.resolve({ options: [] }));
 vi.mock("../../lib/ipc", () => ({
-  ipc: { runGate: (id: string | null, argv: string[]) => runGate(id, argv), resolve: (...a: unknown[]) => resolve(...a) },
+  ipc: {
+    runGate: (id: string | null, argv: string[]) => runGate(id, argv),
+    resolve: (...a: unknown[]) => resolve(...a),
+    commandBlock: () => Promise.resolve(blockedReason),
+  },
 }));
 
 const schema = fixture as CommandSchema;
@@ -26,6 +31,7 @@ beforeEach(() => {
   runGate.mockClear();
   resolve.mockClear();
   gate = { kind: "none" };
+  blockedReason = null;
   useBridge.setState({ command: schema, values: {}, asTable: false, run: null, confirm: null, paletteOpen: false, modalOpen: false });
 });
 
@@ -368,4 +374,13 @@ test("Add to runbook is disabled while a command is running", () => {
   });
   render(<CommandForm />);
   expect(screen.getByRole("button", { name: "Add to runbook" })).toBeDisabled();
+});
+
+test("a policy-blocked command shows the reason and disables Run", async () => {
+  blockedReason = "Blocked by IT policy.";
+  useBridge.setState({ values: filled });
+  render(<CommandForm />);
+  expect(await screen.findByText("Blocked by policy")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Blocked by IT policy.");
+  expect(screen.getByRole("button", { name: /^Run/ })).toBeDisabled();
 });

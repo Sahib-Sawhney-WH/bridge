@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppContext, CatalogStatus, CommandSchema, Context, ContextPatch, EnvironmentType, ExportPreview, ExportTarget, Gate,
-  HistoryEntry, IndexEntry, KubeContext, LoadedRunbook, PacProfile, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
+  HistoryEntry, IndexEntry, KubeContext, LoadedRunbook, PacProfile, PolicySummary, ResolveResult, RunbookList, RunbookTag, Settings, SettingsPatch, Subscription, SwitchResult, UpdateInfo,
 } from "./schema";
 
 export type Unlisten = () => void;
@@ -59,6 +59,8 @@ export const ipc = {
 
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (patch: SettingsPatch) => invoke<Settings>("set_settings", { patch }),
+  policyStatus: () => invoke<PolicySummary>("policy_status"),
+  commandBlock: (commandId: string | null, argv: string[]) => invoke<string | null>("command_block", { commandId, argv }),
 
   /** The update the last check found, or null. Never makes a network call. */
   updateStatus: () => invoke<UpdateInfo | null>("update_status"),

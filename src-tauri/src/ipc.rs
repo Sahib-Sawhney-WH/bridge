@@ -131,21 +131,28 @@ pub fn run_command(
         .and_then(|p| Cli::from_program(p))
         .ok_or_else(|| AppError::Invalid("Only az, pac, azd, func and kubectl commands can run from Bridge.".into()))?;
     check_path(&state.catalog, &argv)?;
-    // Snapshot the active context once so the confirmation gate, launcher env, and history row agree.
+    // Snapshot the active context, live sign-in state, and policy once so the gate, launcher, and history row agree.
     let ctx = state.store.active();
+    let app_ctx = state.contexts.last_state();
+    let policy = policy::read_admin_policy();
     // A refused run is not recorded in history: nothing ran.
-    check_confirmation(&gate_with(&state.catalog, &ctx, command_id.as_deref(), &argv), confirmation.as_deref())?;
+    check_confirmation(
+        &gate_with(&state.catalog, &ctx, app_ctx.as_ref(), &policy, command_id.as_deref(), &argv),
+        confirmation.as_deref(),
+    )?;
     let launcher = launcher_for_ctx(&state, cli, &ctx)?;
     let matched_id = crate::guardrails::match_catalog_id(&argv, |id| state.catalog.command(id).is_some());
     let schema = command_id
         .as_deref()
         .and_then(|id| state.catalog.command(id))
         .or_else(|| matched_id.as_deref().and_then(|id| state.catalog.command(id)));
+    let effective_production = ctx.production
+        || app_ctx.as_ref().is_some_and(|c| policy.is_policy_production(&c.az, &c.kube));
     let mut context = state.contexts.snapshot();
     if let Some(obj) = context.as_object_mut() {
         obj.insert("contextId".into(), ctx.id.clone().into());
         obj.insert("contextName".into(), ctx.name.clone().into());
-        obj.insert("production".into(), ctx.production.into());
+        obj.insert("production".into(), effective_production.into());
     }
     let context = with_runbook(context, runbook.as_ref());
     // Built before the run so a spawn failure is recorded too. Only redacted logical argv is stored.
@@ -190,9 +197,10 @@ pub fn refuse_if_installing(updates: &crate::update::UpdateState) -> AppResult<(
 }
 
 /// The confirmation check `run_command` applies before spawning. `Repeat` is a UI step only:
-/// a second click proves nothing to the backend.
+/// a second click proves nothing to the backend. `Blocked` always refuses.
 pub fn check_confirmation(gate: &crate::guardrails::Gate, confirmation: Option<&str>) -> AppResult<()> {
     match gate {
+        crate::guardrails::Gate::Blocked { reason } => Err(AppError::PolicyBlocked(reason.clone())),
         crate::guardrails::Gate::TypeName { expected, hint } if confirmation != Some(expected.as_str()) => {
             Err(AppError::ConfirmationRequired(hint.clone()))
         }
@@ -211,13 +219,29 @@ fn check_path(catalog: &CatalogService, argv: &[String]) -> AppResult<()> {
 }
 
 fn gate_for(state: &AppState, command_id: Option<&str>, argv: &[String]) -> crate::guardrails::Gate {
-    gate_with(&state.catalog, &state.store.active(), command_id, argv)
+    let policy = policy::read_admin_policy();
+    gate_with(&state.catalog, &state.store.active(), state.contexts.last_state().as_ref(), &policy, command_id, argv)
 }
 
-/// The gate for `argv` in `ctx`. Testable without Tauri state.
-fn gate_with(catalog: &CatalogService, ctx: &Context, command_id: Option<&str>, argv: &[String]) -> crate::guardrails::Gate {
+/// The gate for `argv` in `ctx` under `policy`. Testable without Tauri state.
+fn gate_with(
+    catalog: &CatalogService,
+    ctx: &Context,
+    app_ctx: Option<&AppContext>,
+    policy: &policy::AdminPolicy,
+    command_id: Option<&str>,
+    argv: &[String],
+) -> crate::guardrails::Gate {
+    if let Some(reason) = policy.blocked_reason(command_id, argv) {
+        return crate::guardrails::Gate::Blocked { reason };
+    }
+    if policy.requires_typed_confirm(command_id, argv).is_some() {
+        return crate::guardrails::typed_confirm_gate(argv, &ctx.name);
+    }
+    let effective_production = ctx.production
+        || app_ctx.is_some_and(|c| policy.is_policy_production(&c.az, &c.kube));
     let risk = crate::guardrails::effective_risk(command_id, argv, |id| catalog.command(id).map(|c| c.risk));
-    crate::guardrails::gate(risk, ctx.production, argv, &ctx.name)
+    crate::guardrails::gate(risk, effective_production, argv, &ctx.name)
 }
 
 #[tauri::command]
@@ -349,11 +373,11 @@ pub async fn get_context(state: State<'_, AppState>) -> AppResult<AppContext> {
     let az_task = tauri::async_runtime::spawn_blocking(move || contexts::az::state(az.as_ref()));
     let pac_task = tauri::async_runtime::spawn_blocking(move || contexts::pac::state(pac.as_ref()));
     let kube_task = tauri::async_runtime::spawn_blocking(move || contexts::kube::state(kube.as_ref()));
-    let result = AppContext {
-        az: az_task.await.map_err(|e| AppError::Process(e.to_string()))?,
-        pac: pac_task.await.map_err(|e| AppError::Process(e.to_string()))?,
-        kube: kube_task.await.map_err(|e| AppError::Process(e.to_string()))?,
-    };
+    let az = az_task.await.map_err(|e| AppError::Process(e.to_string()))?;
+    let pac = pac_task.await.map_err(|e| AppError::Process(e.to_string()))?;
+    let kube = kube_task.await.map_err(|e| AppError::Process(e.to_string()))?;
+    let policy_production = policy::read_admin_policy().is_policy_production(&az, &kube);
+    let result = AppContext { az, pac, kube, policy_production };
     // Never overwrite the remembered context if a switch began or finished while probing the old one.
     if state.resolver_epoch.load(Ordering::SeqCst) == started && !state.switch_in_progress.load(Ordering::SeqCst) {
         state.contexts.remember(&result);
@@ -691,7 +715,7 @@ pub async fn import_runbook(app: AppHandle, state: State<'_, AppState>) -> AppRe
 
 // ---- Settings ----
 
-use crate::policy::{self, Policy};
+use crate::policy::{self, AdminPolicy, PolicySummary};
 use crate::settings::{update_config, Settings, SettingsPatch, SettingsStore, Theme};
 
 pub struct SettingsState {
@@ -709,11 +733,12 @@ pub struct SettingsView {
     pub default_shell: Option<String>,
     pub available_shells: Vec<crate::runner::shell::ShellChoice>,
     pub active_shell_label: String,
+    pub policy: PolicySummary,
 }
 
 /// Never fails: an unreadable exe path only means this process can't update.
-fn view(settings: &Settings, policy: &Policy) -> SettingsView {
-    let config = update_config(settings, policy);
+fn view(settings: &Settings, policy: &AdminPolicy) -> SettingsView {
+    let config = update_config(settings, &policy.update);
     let resolved = crate::runner::shell::resolve_shell(settings.default_shell.as_deref(), vec![]);
     SettingsView {
         theme: settings.theme,
@@ -723,6 +748,7 @@ fn view(settings: &Settings, policy: &Policy) -> SettingsView {
         default_shell: settings.default_shell.clone(),
         available_shells: crate::runner::shell::available_shells(),
         active_shell_label: resolved.label,
+        policy: policy.summary(),
     }
 }
 
@@ -740,7 +766,17 @@ pub fn apply_window_theme(app: &AppHandle, theme: Theme) {
 
 #[tauri::command]
 pub fn get_settings(settings: State<'_, SettingsState>) -> AppResult<SettingsView> {
-    Ok(view(&settings.store.get()?, &policy::read_policy()))
+    Ok(view(&settings.store.get()?, &policy::read_admin_policy()))
+}
+
+#[tauri::command]
+pub fn policy_status() -> PolicySummary {
+    policy::read_admin_policy().summary()
+}
+
+#[tauri::command]
+pub fn command_block(command_id: Option<String>, argv: Vec<String>) -> Option<String> {
+    policy::read_admin_policy().blocked_reason(command_id.as_deref(), &argv)
 }
 
 #[tauri::command]
@@ -751,13 +787,13 @@ pub fn set_settings(
     updates: State<'_, UpdateState>,
     patch: SettingsPatch,
 ) -> AppResult<SettingsView> {
-    let policy = policy::read_policy();
+    let policy = policy::read_admin_policy();
     let current = settings.store.get()?;
-    let before = update_config(&current, &policy).url;
+    let before = update_config(&current, &policy.update).url;
     let before_shell = current.default_shell.clone();
     let shells = crate::runner::shell::available_shells();
     let allowed: Vec<&str> = shells.iter().map(|s| s.id.as_str()).collect();
-    let updated = settings.store.update(patch, &policy, &allowed)?;
+    let updated = settings.store.update(patch, &policy.update, &allowed)?;
     apply_window_theme(&app, updated.theme);
     let result = view(&updated, &policy);
     if before_shell != updated.default_shell {
@@ -765,7 +801,7 @@ pub fn set_settings(
         let _ = app.emit("shell://restarting", ShellRestarting { label: result.active_shell_label.clone() });
         let _ = state.runner.stop_shell();
     }
-    let after = update_config(&updated, &policy).url;
+    let after = update_config(&updated, &policy.update).url;
     if before != after {
         // An update found at the old address must never be offered or installed. The settings are
         // already saved, so a poisoned lock is logged rather than reported as a failed save.
@@ -835,10 +871,11 @@ mod tests {
 
     #[test]
     fn settings_view_serializes_available_shells_and_active_label() {
-        let v = view(&Settings::default(), &Policy::Unset);
+        let v = view(&Settings::default(), &AdminPolicy::unset());
         let j = serde_json::to_value(&v).unwrap();
         assert!(j["availableShells"].is_array());
         assert!(j["activeShellLabel"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(j["policy"]["active"], false);
     }
 
     #[test]
@@ -974,10 +1011,11 @@ mod tests {
         use crate::guardrails::Gate;
         let dir = tempfile::tempdir().unwrap();
         let svc = catalog(dir.path());
+        let p = AdminPolicy::unset();
         let argv = v(&["az", "group", "delete", "--name", "rg-x"]);
-        assert_eq!(gate_with(&svc, &prod(), Some("az group list"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+        assert_eq!(gate_with(&svc, &prod(), None, &p, Some("az group list"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
         // An id the catalog doesn't know falls back to the argv's own command.
-        assert_eq!(gate_with(&svc, &prod(), Some("az nope"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
+        assert_eq!(gate_with(&svc, &prod(), None, &p, Some("az nope"), &argv), Gate::TypeName { expected: "rg-x".into(), hint: "--name".into() });
     }
 
     #[test]
@@ -985,11 +1023,46 @@ mod tests {
         use crate::guardrails::Gate;
         let dir = tempfile::tempdir().unwrap();
         let svc = catalog(dir.path());
+        let p = AdminPolicy::unset();
         assert_eq!(svc.command("az keyvault secret show").map(|c| c.risk), Some(Risk::High), "overlay must apply");
         let argv = v(&["az", "keyvault", "secret", "show", "--vault-name", "kv", "--name", "s1"]);
-        assert_eq!(gate_with(&svc, &prod(), None, &argv), Gate::TypeName { expected: "s1".into(), hint: "--name".into() });
+        assert_eq!(gate_with(&svc, &prod(), None, &p, None, &argv), Gate::TypeName { expected: "s1".into(), hint: "--name".into() });
         // A low-risk command still runs without a gate.
-        assert_eq!(gate_with(&svc, &prod(), Some("az group list"), &v(&["az", "group", "list"])), Gate::None);
+        assert_eq!(gate_with(&svc, &prod(), None, &p, Some("az group list"), &v(&["az", "group", "list"])), Gate::None);
+    }
+
+    #[test]
+    fn policy_blocks_escalates_and_elevates_production() {
+        use crate::guardrails::Gate;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = catalog(dir.path());
+        let dev = Context { production: false, name: "Default".into(), ..prod() };
+        let p = policy::parse_policy_json(
+            br#"{
+                "version": 1,
+                "blockedCommands": [{ "pattern": "az group list", "reason": "No listing." }],
+                "requireTypedConfirm": ["az keyvault secret show"],
+                "productionKubeContexts": ["aks-*-prod"]
+            }"#,
+        );
+        // Blocked takes priority and check_confirmation rejects it even if a confirmation string is supplied.
+        let blocked = gate_with(&svc, &dev, None, &p, Some("az group list"), &v(&["az", "group", "list"]));
+        assert_eq!(blocked, Gate::Blocked { reason: "No listing.".into() });
+        assert_eq!(check_confirmation(&blocked, Some("Default")).unwrap_err().to_string(), "No listing.");
+
+        // requireTypedConfirm escalates even in non-PROD context.
+        let escalated = gate_with(&svc, &dev, None, &p, Some("az keyvault secret show"), &v(&["az", "keyvault", "secret", "show", "--name", "s1"]));
+        assert_eq!(escalated, Gate::TypeName { expected: "s1".into(), hint: "--name".into() });
+
+        // Policy production kube context elevates a non-PROD Bridge context to TypeName for high-risk commands.
+        let live_prod_kube = AppContext {
+            az: contexts::AzState::SignedOut,
+            pac: contexts::PacState::SignedOut,
+            kube: contexts::KubeState::Active { context: "aks-east-prod".into(), cluster: None, namespace: None },
+            policy_production: true,
+        };
+        let elevated = gate_with(&svc, &dev, Some(&live_prod_kube), &p, Some("az group delete"), &v(&["az", "group", "delete", "--name", "rg-1"]));
+        assert_eq!(elevated, Gate::TypeName { expected: "rg-1".into(), hint: "--name".into() });
     }
 
     #[test]
@@ -1118,8 +1191,8 @@ mod tests {
 ".into(),
             runbook: RunbookFile { name: "R".into(), description: None, variables: Default::default(), steps: vec![step(false), step(true)] },
             steps: vec![
-                StepInfo { command_id: Some("az group delete".into()), risk: Risk::High },
-                StepInfo { command_id: None, risk: Risk::Low },
+                StepInfo { command_id: Some("az group delete".into()), risk: Risk::High, blocked_reason: None },
+                StepInfo { command_id: None, risk: Risk::Low, blocked_reason: None },
             ],
             warnings: vec![],
             modified: 5,

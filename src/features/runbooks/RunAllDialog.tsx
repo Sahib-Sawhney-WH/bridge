@@ -11,15 +11,17 @@ import { loopDisplays, runAll } from "./run";
 import { useRunbook } from "./store";
 
 export const HIGH_RISK_TEXT = "This runbook has high-risk steps. Run it step by step.";
+export const POLICY_BLOCKED_TEXT = "This runbook has steps blocked by your organization's policy.";
 
 /** A stand-in for a kept value: an earlier step fills it in during the run, and the step's own check runs then. */
 const KEPT_LATER = "kept";
 
 /**
- * Why run all can't start, or null. High risk first, then the first empty variable in step order.
+ * Why run all can't start, or null. Policy block and high risk first, then the first empty variable in step order.
  * Kept variables don't count (earlier steps fill them in); a typed list needs at least one item.
  */
 export function runAllBlocked(open: LoadedRunbook, values: Record<string, string>): string | null {
+  if (open.steps.some((s) => s.blockedReason !== undefined)) return POLICY_BLOCKED_TEXT;
   if (open.steps.some((s) => s.risk === "high")) return HIGH_RISK_TEXT;
   if (open.runbook.steps.length === 0) return "This runbook has no steps yet.";
   const ready: Record<string, string> = { ...values };
