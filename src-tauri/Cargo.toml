@@ -1,6 +1,7 @@
 [package]
 name = "bridge"
 version = "1.0.0"
+license = "MIT"
 authors = ["Sahib Sawhney"]
 edition = "2021"
 default-run = "bridge"
