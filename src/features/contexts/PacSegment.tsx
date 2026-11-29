@@ -58,25 +58,25 @@ export function PacSegment({ pac }: { pac: PacState }) {
         if (o) setError(null);
       }}
     >
-      <Popover.Trigger aria-label={`Power Platform: ${label}`} className={segmentClass}>
+      <Popover.Trigger aria-label={`Power Platform: ${label}`} title={`Power Platform: ${label}`} className={segmentClass}>
         {missing ? (
           <>
-            <Warning size={14} className="text-warn" />
-            <span className="text-warn">{missing}</span>
+            <Warning size={14} className="shrink-0 text-warn" />
+            <span className="truncate text-warn">{missing}</span>
           </>
         ) : pac.state === "signedIn" ? (
           <>
-            <span className="text-muted">Environment</span>
-            <span className="text-fg">{label}</span>
+            <span className="shrink-0 text-muted">Environment</span>
+            <span className="min-w-0 truncate text-fg">{label}</span>
           </>
         ) : (
           <>
-            <CloudSlash size={14} className="text-warn" />
-            {pac.state === "signedOut" && <span className="text-muted">Power Platform</span>}
-            <span className="text-warn">{label}</span>
+            <CloudSlash size={14} className="shrink-0 text-warn" />
+            {pac.state === "signedOut" && <span className="shrink-0 text-muted">Power Platform</span>}
+            <span className="truncate text-warn">{label}</span>
           </>
         )}
-        <CaretDown size={12} className="text-faint" />
+        <CaretDown size={12} className="shrink-0 text-faint" />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content align="start" sideOffset={6} className={popoverClass}>

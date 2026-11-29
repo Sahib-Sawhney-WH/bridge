@@ -43,21 +43,25 @@ export function AzSegment({ az }: { az: AzState }) {
         if (o) setError(null);
       }}
     >
-      <Popover.Trigger aria-label={`Azure: ${label}`} className={segmentClass}>
+      <Popover.Trigger
+        aria-label={`Azure: ${label}`}
+        title={az.state === "signedIn" ? `${az.tenantName ?? az.tenantId} / ${az.subscriptionName}` : `Azure: ${label}`}
+        className={segmentClass}
+      >
         {az.state === "signedIn" ? (
           <>
-            <span className="text-muted">{az.tenantName ?? az.tenantId.slice(0, 8)}</span>
-            <span className="text-faint">/</span>
-            <span className="text-fg">{az.subscriptionName}</span>
+            <span className="min-w-0 truncate text-muted">{az.tenantName ?? az.tenantId.slice(0, 8)}</span>
+            <span className="shrink-0 text-faint">/</span>
+            <span className="min-w-0 truncate text-fg">{az.subscriptionName}</span>
           </>
         ) : (
           <>
-            <CloudSlash size={14} className="text-warn" />
-            {az.state === "signedOut" && <span className="text-muted">Azure</span>}
-            <span className="text-warn">{label}</span>
+            <CloudSlash size={14} className="shrink-0 text-warn" />
+            {az.state === "signedOut" && <span className="shrink-0 text-muted">Azure</span>}
+            <span className="truncate text-warn">{label}</span>
           </>
         )}
-        <CaretDown size={12} className="text-faint" />
+        <CaretDown size={12} className="shrink-0 text-faint" />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content align="start" sideOffset={6} className={popoverClass}>

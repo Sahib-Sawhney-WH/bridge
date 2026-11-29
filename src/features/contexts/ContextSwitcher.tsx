@@ -85,16 +85,16 @@ export function ContextSwitcher() {
         <DropdownMenu.Trigger
           ref={triggerRef}
           disabled={running}
-          title={running ? "Wait for the current run to finish" : undefined}
+          title={running ? "Wait for the current run to finish" : current.name}
           aria-label={`Context: ${current.name}${effectiveProduction ? ", production" : ""}`}
-          className={`${segmentClass} disabled:opacity-50 disabled:hover:bg-transparent`}
+          className={`${segmentClass} shrink-0 max-w-48 disabled:opacity-50 disabled:hover:bg-transparent`}
         >
-          <Stack size={14} className="text-faint" />
-          <span className="text-fg">{current.name}</span>
+          <Stack size={14} className="shrink-0 text-faint" />
+          <span className="truncate text-fg">{current.name}</span>
           {effectiveProduction && (
             <ProdBadge title={!current.production && policyProduction ? "Marked production by your organization's policy." : undefined} />
           )}
-          <CaretDown size={12} className="text-faint" />
+          <CaretDown size={12} className="shrink-0 text-faint" />
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
           <DropdownMenu.Content align="start" sideOffset={6} className={popoverClass}>

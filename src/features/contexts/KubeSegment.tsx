@@ -47,20 +47,20 @@ export function KubeSegment({ kube }: { kube: KubeState }) {
         if (o) setError(null);
       }}
     >
-      <Popover.Trigger aria-label={`Kubernetes: ${label}`} className={segmentClass}>
+      <Popover.Trigger aria-label={`Kubernetes: ${label}`} title={`Kubernetes: ${label}`} className={segmentClass}>
         {kube.state === "active" ? (
           <>
-            <span className="text-muted">Cluster</span>
-            <span className="text-fg">{kube.context}</span>
+            <span className="shrink-0 text-muted">Cluster</span>
+            <span className="min-w-0 truncate text-fg">{kube.context}</span>
           </>
         ) : (
           <>
-            <CloudSlash size={14} weight="regular" aria-hidden className="text-warn" />
-            <span className="text-muted">Kubernetes</span>
-            <span className="text-warn">{label}</span>
+            <CloudSlash size={14} weight="regular" aria-hidden className="shrink-0 text-warn" />
+            <span className="shrink-0 text-muted">Kubernetes</span>
+            <span className="truncate text-warn">{label}</span>
           </>
         )}
-        <CaretDown size={12} weight="regular" aria-hidden className="text-faint" />
+        <CaretDown size={12} weight="regular" aria-hidden className="shrink-0 text-faint" />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content align="start" sideOffset={6} className={popoverClass}>
