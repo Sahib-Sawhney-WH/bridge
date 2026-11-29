@@ -15,7 +15,9 @@ Pre-built installers for **Windows 11**, **macOS 12+ (Apple Silicon)** and **Lin
 
 Every release includes `SHA256SUMS.txt` so you can verify downloads before installing.
 
-> **Note on unsigned builds:** Community releases built without code-signing certificates will trigger Windows SmartScreen ("More info → Run anyway") or macOS Gatekeeper (`xattr -dr com.apple.quarantine /Applications/Bridge.app`) on first launch. Organizations deploying Bridge can build and sign installers in their own CI using the [Signing](#signing) variables below.
+> **Code signing:** Free code signing for Windows open-source releases is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) *(application pending — until signed releases are live, Windows SmartScreen will prompt "More info → Run anyway" and macOS Gatekeeper may require `xattr -dr com.apple.quarantine /Applications/Bridge.app` on first launch)*. Organizations deploying Bridge internally can also sign builds in their own CI using the [Signing](#signing) variables below.
+>
+> **Code signing policy & privacy:** Official release binaries are built solely from this public repository via GitHub Actions. Committers, reviewers, and approvers: **Sahib Sawhney (`Sahib-Sawhney-WH`)**. Bridge collects zero telemetry — see [PRIVACY.md](PRIVACY.md).
 
 ## Requirements
 
