@@ -8,8 +8,7 @@ Pre-built installers for **Windows 11**, **macOS 12+ (Apple Silicon)** and **Lin
 
 | Platform | File | Notes |
 |---|---|---|
-| **Windows 11 (x64)** | `Bridge_<version>_x64_en-US.msi` | Per-machine installer (bundles WebView2 offline; suited to Intune) |
-| **Windows 11 (x64)** | `Bridge_<version>.0_x64.msix` | Packaged MSIX installer |
+| **Windows 11 (x64)** | `Bridge_<version>_x64_en-US.msi` | Per-machine installer (~10 MB; uses Windows 11's built-in WebView2, suited to Intune) |
 | **macOS 12+ (Apple Silicon)** | `Bridge_<version>_aarch64.dmg` | Drag **Bridge** to Applications |
 | **Linux (x86_64)** | `Bridge_<version>_amd64.deb` | Debian / Ubuntu: `sudo apt install ./Bridge_<version>_amd64.deb` |
 | **Linux (x86_64)** | `Bridge_<version>_amd64.AppImage` | Portable: `chmod +x Bridge_*.AppImage && ./Bridge_*.AppImage` |
@@ -152,7 +151,7 @@ A step can keep one part of its result for the steps after it, and a later step 
 
 `pnpm release` (Node 24 and Rust) builds platform installers under `src-tauri/target/release/bundle/`:
 
-- **Windows:** `msi/` (per-machine MSI bundling WebView2 offline, ~210 MB, suited to Intune) and `msix/` (built by `scripts/package-msix.ps1`).
+- **Windows:** `msi/` (per-machine MSI with embedded WebView2 bootstrapper, ~10 MB, suited to Intune) and `msix/` (built by `scripts/package-msix.ps1`; published in CI only when signing is enabled, because Windows rejects unsigned MSIX packages).
 - **macOS:** `dmg/` and `macos/` (`.app`, plus `.app.tar.gz` when updater signing keys are set).
 - **Linux:** `appimage/` (`.AppImage`) and `deb/` (`.deb`).
 

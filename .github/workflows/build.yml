@@ -100,7 +100,14 @@ jobs:
           path: |
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/msi/*.sig
-            src-tauri/target/release/bundle/msix/*.msix
+          if-no-files-found: error
+      # Windows refuses to install unsigned MSIX packages (0x800B010A), so only publish MSIX when signed.
+      - uses: actions/upload-artifact@v4
+        if: env.BRIDGE_SIGN_MODE != ''
+        with:
+          name: bridge-windows-msix
+          retention-days: 14
+          path: src-tauri/target/release/bundle/msix/*.msix
           if-no-files-found: error
 
   macos:

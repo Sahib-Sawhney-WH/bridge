@@ -57,7 +57,7 @@
       "minimumSystemVersion": "12.0"
     },
     "windows": {
-      "webviewInstallMode": { "type": "offlineInstaller" },
+      "webviewInstallMode": { "type": "embedBootstrapper" },
       "wix": { "upgradeCode": "6f1d2c4e-8a3b-4f57-9c2e-1b7d5e9a0c43" }
     }
   }
