@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretDown, Check, Stack } from "@phosphor-icons/react";
 import { ipc } from "../../lib/ipc";
 import type { AppContext } from "../../lib/schema";
@@ -24,9 +24,13 @@ export function ContextSwitcher() {
   const contexts = useQuery({ queryKey: ["contexts"], queryFn: ipc.listContexts });
   const active = useQuery({ queryKey: ["activeContext"], queryFn: ipc.activeContext });
   // Reads the cached live context (populated by ContextBar) without triggering an extra CLI probe.
+  // Keeping `queryFn: ipc.getContext` with `enabled: false` (instead of `skipToken`) ensures
+  // `invalidateQueries({ queryKey: ["context"] })` never fails with `Missing queryFn`.
   const liveContext = useQuery<AppContext>({
     queryKey: ["context"],
-    queryFn: skipToken,
+    queryFn: () => ipc.getContext(),
+    staleTime: 60_000,
+    enabled: false,
   });
   const running = useBridge((s) => s.run?.status === "running");
   const [open, setOpen] = useState(false);

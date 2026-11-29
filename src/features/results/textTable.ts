@@ -1,4 +1,4 @@
-import { joinWrapped, stripAnsi } from "./parse";
+import { joinWrapped, stripAnsi, unwrapConpty } from "./parse";
 import type { Cell, TableRow } from "./table";
 
 /**
@@ -109,6 +109,6 @@ export function parseTextTable(text: string): TextTable | null {
 
 /** A table in a run's raw terminal output. Wrapped lines are joined first when `cols > 0`. */
 export function extractTextTable(raw: string, cols: number): TextTable | null {
-  const text = stripAnsi(raw);
+  const text = stripAnsi(unwrapConpty(raw, cols));
   return parseTextTable(cols > 0 ? joinWrapped(text, cols) : text);
 }

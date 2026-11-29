@@ -53,6 +53,35 @@ test("a table hard-wrapped at 80 columns parses the same", () => {
   expect(extractTextTable(wrap(adminList, 80), 80)).toEqual(extractTextTable(adminList, 0));
 });
 
+test("ConPTY last-row wraps and CUP-indented blank Active cells keep rows and headers intact", () => {
+  const cols = 80;
+  // Simulate ConPTY: header wraps across 2 terminal lines (> cols once unwrapped), then rows on the
+  // bottom row wrap with `\r\n\x1b[30;80H` at cols-1 and start blank Active cells with `\x1b[30;8H`.
+  const lines = envList.replace(/\r\n?/g, "\n").trimEnd().split("\n");
+  const conptyWrap = (line: string) => {
+    let out = "";
+    let i = 0;
+    while (i + cols - 1 < line.length) {
+      out += line.slice(i, i + cols - 1) + `\r\n\x1b[30;${cols}H` + line.slice(i + cols - 1, i + cols);
+      i += cols;
+    }
+    return out + line.slice(i);
+  };
+  const raw = [
+    `\x1b[1;1H${lines[0]}`,
+    `\x1b[2;1H${lines[1]}`,
+    // Row 0 starts with 7 spaces -> ConPTY moves straight to col 8.
+    `\r\n\x1b[30;8H${conptyWrap(lines[2]!.slice(7))}`,
+    `\r\n${conptyWrap(lines[3]!)}`,
+    `\r\n\x1b[30;8H${conptyWrap(lines[4]!.slice(7))}`,
+    `\r\n\x1b[30;8H${conptyWrap(lines[5]!.slice(7))}`,
+  ].join("");
+  const parsed = extractTextTable(raw, cols);
+  const expected = extractTextTable(envList, 0);
+  expect(parsed?.columns).toEqual(expected?.columns);
+  expect(parsed?.rows).toEqual(expected?.rows);
+});
+
 test("ANSI colours and ConPTY cursor moves are ignored", () => {
   const raw = "\x1b[?25l\x1b[HConnected as a@contoso.com\r\nName\x1b[3CKind\r\n\x1b[32mcontoso\x1b[0m  dev\r\n\x1b[?25h";
   expect(extractTextTable(raw, 120)).toEqual({ columns: ["Name", "Kind"], rows: [{ index: 0, cells: { Name: "contoso", Kind: "dev" } }] });

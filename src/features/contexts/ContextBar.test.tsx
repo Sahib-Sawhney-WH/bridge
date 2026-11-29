@@ -116,6 +116,19 @@ test("kube segment appears only when kubectl is installed", async () => {
   expect(await screen.findByRole("button", { name: "Kubernetes: aks-northwind-prod" })).toBeInTheDocument();
 });
 
+test("invalidating ['context'] refetches without Missing queryFn errors", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><ContextBar /></QueryClientProvider>);
+  expect(await screen.findByText("Northwind Traders")).toBeInTheDocument();
+  context = {
+    ...signedIn,
+    az: { state: "signedIn", tenantId: "t", tenantName: "Contoso Updated", subscriptionId: "s2", subscriptionName: "Contoso-Dev", user: "ines@northwind.com" },
+  };
+  await client.invalidateQueries({ queryKey: ["context"] });
+  expect(await screen.findByText("Contoso Updated")).toBeInTheDocument();
+  expect(screen.queryByText(/Missing queryFn|Couldn't read sign-in state/)).toBeNull();
+});
+
 test("shows an error when subscriptions fail to load", async () => {
   listSubscriptions.mockRejectedValue(new Error("az exploded"));
   renderBar();

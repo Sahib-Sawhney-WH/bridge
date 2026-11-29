@@ -59,6 +59,13 @@ test("extractJson returns undefined for plain text and broken JSON", () => {
 test("joinWrapped joins only lines exactly as wide as the terminal", () => {
   expect(joinWrapped("abcd\nef\ngh", 4)).toBe("abcdef\ngh");
   expect(joinWrapped("abc\nde", 4)).toBe("abc\nde");
+  // Lines already wider than `cols` (e.g. unwrapped from ConPTY) must never merge into the next row.
+  expect(joinWrapped("abcdef\ngh", 4)).toBe("abcdef\ngh");
+});
+
+test("stripAnsi preserves ConPTY cursor-position column indents and same-row jumps", () => {
+  expect(stripAnsi("\x1b[2;1HActive Display Name\x1b[3;8HContoso\x1b[3;20H123")).toBe("Active Display Name\n       Contoso     123");
+  expect(stripAnsi("row1\r\n\x1b[35;8Hrow2")).toBe("row1\n       row2");
 });
 
 test("toObjects accepts an object or an array of objects only", () => {
